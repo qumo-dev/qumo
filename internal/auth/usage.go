@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"math"
 	"sync"
 	"time"
@@ -11,14 +10,9 @@ import (
 	"github.com/qumo-dev/qumo/usage"
 )
 
-const (
-	// sessionGrace is how long a session is remembered after it was last
-	// heard of, at connect or a revalidate, for an end that arrives late.
-	sessionGrace = 5 * time.Minute
-	// forgetInterval is how often sessions whose end never came are looked
-	// for.
-	forgetInterval = 10 * time.Second
-)
+// sessionGrace is how long a session is remembered after it was last heard
+// of, at connect or a revalidate, for an end that arrives late.
+const sessionGrace = 5 * time.Minute
 
 // usageSession is what the reporter remembers of a verified session.
 type usageSession struct {
@@ -58,17 +52,20 @@ type usageReporter struct {
 }
 
 func newUsageReporter(rawURL, bearer string, signer *reqsign.Signer) (*usageReporter, error) {
-	m, err := meter.New(meter.Config{Name: "relay", URL: rawURL, Token: bearer, Signer: signer})
-	if err != nil {
-		return nil, err
-	}
-	return &usageReporter{
-		meter:    m,
+	r := &usageReporter{
 		now:      time.Now,
 		sessions: map[string]usageSession{},
 		viewers:  map[string]Bytes{},
 		closed:   map[string]time.Time{},
-	}, nil
+	}
+	m, err := meter.New(meter.Config{
+		Name: "relay", URL: rawURL, Token: bearer, Signer: signer, BeforeFlush: r.forgetStale,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.meter = m
+	return r, nil
 }
 
 // open records a session admitted at connect, or bound to a key by the first
@@ -171,26 +168,6 @@ func clampInt64(v uint64) int64 {
 		return math.MaxInt64
 	}
 	return int64(v)
-}
-
-// run sends usage until ctx ends, then once more, forgetting sessions whose
-// end never came as it goes.
-func (r *usageReporter) run(ctx context.Context) {
-	var wg sync.WaitGroup
-	wg.Go(func() { r.meter.Run(ctx) })
-	wg.Go(func() {
-		ticker := time.NewTicker(forgetInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				r.forgetStale()
-			}
-		}
-	})
-	wg.Wait()
 }
 
 // forgetStale drops sessions whose end never came: those not heard of for

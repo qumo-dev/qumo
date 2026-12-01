@@ -257,6 +257,7 @@ func TestSigner_Rotate(t *testing.T) {
 		})
 	}
 }
+
 func TestCheckURL(t *testing.T) {
 	tests := map[string]struct {
 		url         string
