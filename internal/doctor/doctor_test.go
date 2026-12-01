@@ -53,7 +53,7 @@ func TestReport_Capacity(t *testing.T) {
 	}{
 		"nothing set → no limits": {
 			env:         capacityEnv{},
-			wantContain: []string{"MAX_CLIENT_SESSIONS = (unset)", "MAX_EGRESS_KBPS     = (unset)", "Client sessions: no limit", "Egress:          no limit"},
+			wantContain: []string{"MAX_CLIENT_SESSIONS = (unset)", "MAX_EGRESS_KBPS     = (unset)", "MAX_CPU_PERCENT     = (unset)", "Client sessions: no limit", "Egress:          no limit", "Host CPU:        no limit"},
 		},
 		"both set → full, room and ceiling": {
 			env: capacityEnv{maxClientSessions: "500", maxEgressKbps: "80000"},

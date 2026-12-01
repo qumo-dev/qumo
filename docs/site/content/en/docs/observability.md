@@ -64,8 +64,9 @@ All metrics are under the `qumo_relay_` prefix.
 | Metric | Type | Description |
 |---|---|---|
 | `qumo_relay_sessions_active` | Gauge | Current number of active MoQT relay sessions. |
-| `qumo_relay_full` | Gauge | 1 while the relay is full: client sessions or egress at their watermark (`MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS`), until back down to 90% of it. |
+| `qumo_relay_full` | Gauge | 1 while the relay is full: client sessions, egress or host CPU at their watermark (`MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`), until back down to 90% of it. |
 | `qumo_relay_egress_kbps` | Gauge | Media sent to subscribers, clients and peers alike, in kbit/s over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. |
+| `qumo_relay_host_cpu_percent` | Gauge | Busy share of the host's CPU, steal included, in percent of all of it over the last 10 s: what `MAX_CPU_PERCENT` is judged by. Measured only while that is set; 0 otherwise. |
 | `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused at connect for the relay's own reasons: `full`, at its ceiling (10% above a watermark). |
 | `qumo_relay_cert_reloads_total{cert,result}` | Counter | Certificate files read anew (`cert`: `public` for `CERT_FILE`, `peer` for `PEER_CERT_FILE` and `CA_FILE`): `ok` when taken, `error` when refused and the certificate in use kept, counted at every read that fails (the log says so once per distinct error). Files that hold what is in use count nothing. |
 | `qumo_relay_cert_not_after_seconds{cert}` | Gauge | When the certificate in use expires, in unix seconds (`public`, `peer`; unset without a peer identity). Alert on this, not on reload errors ([Certificate renewal]({{< relref "deployment/tls" >}}#certificate-renewal)). |
