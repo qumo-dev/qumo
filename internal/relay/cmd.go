@@ -29,6 +29,7 @@ import (
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
 	"github.com/qumo-dev/qumo/internal/gctune"
+	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
@@ -139,6 +140,16 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	maxCPUPercent, err := watermark.FromEnv(watermark.EnvMaxCPUPercent)
+	if err != nil {
+		return err
+	}
+	// A watermark the relay can't keep stops it, as one it can't read does.
+	if maxCPUPercent > 0 {
+		if _, err := hostcpu.Read(); err != nil {
+			return fmt.Errorf("%s needs the host's CPU times: %w", watermark.EnvMaxCPUPercent, err)
+		}
+	}
 	quicConfig, err := quicConfigFromEnv()
 	if err != nil {
 		return err
@@ -241,6 +252,7 @@ func Run(args []string) error {
 
 		MaxClientSessions: maxClientSessions,
 		MaxEgressKbps:     maxEgressKbps,
+		MaxCPUPercent:     maxCPUPercent,
 	}
 
 	// Setup signal handling for graceful shutdown
