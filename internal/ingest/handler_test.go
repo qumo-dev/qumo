@@ -625,7 +625,7 @@ func TestSession_PushMultipleKeyframes(t *testing.T) {
 }
 
 // Every frame a session pushes carries its presentation timestamp as the
-// moq-lite timestamp, in the timescale the track declares.
+// moq-lite timestamp, in microseconds (TestIngestHandler_TrackInfo).
 func TestSession_Push_SetsFrameTimestamps(t *testing.T) {
 	sess, err := NewSession(moqt.NewTrackMux(0), "/live/timestamps")
 	require.NoError(t, err)
@@ -645,11 +645,6 @@ func TestSession_Push_SetsFrameTimestamps(t *testing.T) {
 	assert.Equal(t, []uint64{100_000, 33_000}, timestamps(sess.handler.video.buf.get(1)))
 	assert.Equal(t, []uint64{21_333}, timestamps(sess.handler.audio.buf.get(1)))
 	assert.Equal(t, []uint64{42_666, 64_000}, timestamps(sess.handler.audio.buf.get(2)))
-	for _, name := range []moqt.TrackName{"video", "audio"} {
-		info, ok := sess.handler.TrackInfo(name)
-		require.True(t, ok)
-		assert.Equal(t, uint64(1_000_000), info.Timescale, "%s timestamps are in microseconds", name)
-	}
 }
 
 func TestSession_AudioIndependentGroups(t *testing.T) {

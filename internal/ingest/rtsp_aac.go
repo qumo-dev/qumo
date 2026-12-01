@@ -90,7 +90,7 @@ func newAACDepacketizer(fmtp string, clockRate int) *aacDepacketizer {
 // depacketize extracts the AAC access units carried by a single mpeg4-generic
 // RTP payload. The supplied timestamp applies to the first access unit; each
 // subsequent access unit is one AAC frame (aacFrameSamples samples) later.
-func (d *aacDepacketizer) depacketize(payload []byte, ts uint32) ([]aacAccessUnit, error) {
+func (d *aacDepacketizer) depacketize(payload []byte, ts int64) ([]aacAccessUnit, error) {
 	if len(payload) < 2 {
 		return nil, errShortRTPPayload
 	}
@@ -151,11 +151,11 @@ func (d *aacDepacketizer) depacketize(payload []byte, ts uint32) ([]aacAccessUni
 }
 
 // toMicros maps an RTP timestamp (in audio clock ticks) to microseconds.
-func (d *aacDepacketizer) toMicros(ts uint32) int64 {
+func (d *aacDepacketizer) toMicros(ts int64) int64 {
 	if d.clockRate <= 0 {
 		return 0
 	}
-	return int64(ts) * 1_000_000 / int64(d.clockRate)
+	return ts * 1_000_000 / int64(d.clockRate)
 }
 
 // aacFrameDurationMicros is the duration of one AAC-LC frame at clockRate,

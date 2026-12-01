@@ -35,6 +35,10 @@ func buildMediaFrame(timestampUS int64, data []byte) []byte {
 	return buf
 }
 
+// maxFrameTimestamp is the largest timestamp any frame can carry: a group's
+// first frame sends it as a zigzag delta from 0 in a 62-bit varint.
+const maxFrameTimestamp = 1<<61 - 1
+
 // writeMediaFrame writes the MediaFrame envelope (the same layout as
 // encodeMediaFrame) directly into a pre-sized *moqt.Frame, avoiding the
 // intermediate payload slice that buildMediaFrame would allocate. The caller
@@ -43,10 +47,11 @@ func buildMediaFrame(timestampUS int64, data []byte) []byte {
 //
 // It also sets the frame's moq-lite timestamp, in the timescale TrackInfo
 // declares for the media tracks (microseconds). A negative timestamp, which a
-// negative composition offset or a wrapped source clock can produce, becomes 0:
-// moq-lite cannot carry it, and a frame it refuses would end the subscription.
+// negative composition offset can produce, becomes 0: moq-lite cannot carry it,
+// and a frame it refuses would end the subscription. One past
+// maxFrameTimestamp, which only a broken source reaches, becomes it.
 func writeMediaFrame(f *moqt.Frame, timestampUS int64, data []byte) {
-	f.Timestamp = uint64(max(timestampUS, 0))
+	f.Timestamp = uint64(min(max(timestampUS, 0), maxFrameTimestamp))
 
 	var tmp [8]byte
 	n := putQuicVarint(tmp[:], uint64(timestampUS))
