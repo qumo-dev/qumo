@@ -104,9 +104,9 @@ type Server struct {
 	samplerCancel context.CancelFunc
 
 	// load is what the relay knows of its own load, against
-	// Config.MaxClientSessions and Config.MaxEgressKbps: whether it is full,
-	// and whether a new client session is refused (load.go). Created and
-	// started with the sampler.
+	// Config.MaxClientSessions, Config.MaxEgressKbps and Config.MaxCPUPercent:
+	// whether it is full, and whether a new client session is refused
+	// (load.go). Created and started with the sampler.
 	load *loadMonitor
 
 	// sessionEnds counts checked sessions whose end report hasn't been sent

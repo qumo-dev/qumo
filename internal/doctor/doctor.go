@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/qumo-dev/qumo/internal/gctune"
+	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
 
@@ -31,13 +32,18 @@ type capacityEnv struct {
 	maxClientSessions string
 	maxEgressKbps     string
 	maxCPUPercent     string
+	// cpuErr is why the host's CPU times can't be read here, if they can't:
+	// a relay with a CPU watermark then does not start.
+	cpuErr error
 }
 
 func capacityEnvFromOS() capacityEnv {
+	_, cpuErr := hostcpu.Read()
 	return capacityEnv{
 		maxClientSessions: os.Getenv(watermark.EnvMaxClientSessions),
 		maxEgressKbps:     os.Getenv(watermark.EnvMaxEgressKbps),
 		maxCPUPercent:     os.Getenv(watermark.EnvMaxCPUPercent),
+		cpuErr:            cpuErr,
 	}
 }
 
@@ -64,6 +70,9 @@ func capacitySection(ew *errWriter, env capacityEnv) {
 	limitLine(ew, "Client sessions:", watermark.EnvMaxClientSessions, env.maxClientSessions, "")
 	limitLine(ew, "Egress:         ", watermark.EnvMaxEgressKbps, env.maxEgressKbps, " kbit/s")
 	limitLine(ew, "Host CPU:       ", watermark.EnvMaxCPUPercent, env.maxCPUPercent, "%")
+	if limit, err := watermark.Parse(watermark.EnvMaxCPUPercent, env.maxCPUPercent); err == nil && limit > 0 && env.cpuErr != nil {
+		ew.printf("  Warning:      %s needs the host's CPU times (%v): the relay will not start with it\n", watermark.EnvMaxCPUPercent, env.cpuErr)
+	}
 	ew.printf("  Guidance:     Full is reported as qumo_relay_full: a control plane that reads it\n")
 	ew.printf("                offers the relay last. At the ceiling, 10%% above, the relay refuses\n")
 	ew.printf("                new client sessions at connect (503, or a close with \"full\") and the\n")

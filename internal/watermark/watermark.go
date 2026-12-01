@@ -1,7 +1,7 @@
 // Package watermark holds the relay's capacity watermarks
 // (MAX_CLIENT_SESSIONS, MAX_EGRESS_KBPS, MAX_CPU_PERCENT): how they are read
-// and where they put the relay's thresholds. The relay enforces them (internal/relay) and
-// `qumo doctor` explains them, from this one definition.
+// and where they put the relay's thresholds. The relay enforces them
+// (internal/relay) and `qumo doctor` explains them, from this one definition.
 package watermark
 
 import (

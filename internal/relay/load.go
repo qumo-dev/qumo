@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
 
@@ -24,7 +26,7 @@ const (
 	// loadWindow is the span the egress rate and the CPU share are measured
 	// over. Egress is counted as each group is delivered, so a window of a
 	// few groups keeps a rate that does not jump with every group; CPU jumps
-	// as much from one second to the next.
+	// as much from one second to the next (cpu.go).
 	loadWindow = 10 * time.Second
 	// fullRetryAfter is the Retry-After a refused WebTransport client gets:
 	// about when the relay may have room again. A client with another relay
@@ -64,21 +66,20 @@ func (l limit) refuses(value int64) bool {
 	return l.max > 0 && value >= l.ceiling()
 }
 
-// loadSample is the relay's egress byte total at a time, and its host's CPU
-// times then (zero while they are not measured).
-type loadSample struct {
+// egressSample is the relay's egress byte total at a time.
+type egressSample struct {
 	at    time.Time
 	bytes int64
-	cpu   cpuTimes
 }
 
 // loadMonitor is what the relay knows of its own load: the client sessions
 // it holds, the rate it sends at and how busy its host's CPU is, against
 // their watermarks (Config.MaxClientSessions, Config.MaxEgressKbps,
-// Config.MaxCPUPercent). It decides whether the relay is full, exported as qumo_relay_full for a control plane to read
-// (qumo-deploy's heartbeat reports it, and its placement then offers the
-// relay last), and whether a new client session is refused. A relay peer is never
-// refused: peering carries what clients elsewhere watch.
+// Config.MaxCPUPercent). It decides whether the relay is full, exported as
+// qumo_relay_full for a control plane to read (qumo-deploy's heartbeat
+// reports it, and its placement then offers the relay last), and whether a
+// new client session is refused. A relay peer is never refused: peering
+// carries what clients elsewhere watch.
 //
 // The egress rate counts the media the relay sends to subscribers, clients
 // and peers alike (statsSampler.addEgress): the line every relay shares is
@@ -102,10 +103,6 @@ type loadMonitor struct {
 	// full is set while any resource is full.
 	full atomic.Bool
 
-	// readCPU reads the host's CPU times; nil while they are not measured
-	// (no CPU watermark).
-	readCPU func() (cpuTimes, error)
-
 	// fullGauge, egressGauge and cpuGauge are where tick exports what it
 	// judged: qumo_relay_full, qumo_relay_egress_kbps and
 	// qumo_relay_host_cpu_percent.
@@ -117,9 +114,9 @@ type loadMonitor struct {
 	sessions limit
 	egress   limit
 	cpu      limit
-	samples  []loadSample
-	// cpuUnread is set while the CPU times can't be read.
-	cpuUnread bool
+	samples  []egressSample
+	// cpuMeter measures the host's CPU; nil without a CPU watermark.
+	cpuMeter *cpuMeter
 }
 
 func newLoadMonitor(maxClientSessions, maxEgressKbps, maxCPUPercent int64) *loadMonitor {
@@ -133,7 +130,7 @@ func newLoadMonitor(maxClientSessions, maxEgressKbps, maxCPUPercent int64) *load
 		cpuGauge:    metricLoadHostCPUPercent,
 	}
 	if m.cpu.max > 0 {
-		m.readCPU = readCPUTimes
+		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
 	}
 	if sessions.max > 0 {
 		m.sessionCeiling = sessions.ceiling()
@@ -190,7 +187,7 @@ func (m *loadMonitor) run(ctx context.Context, egress func() int64) {
 func (m *loadMonitor) tick(now time.Time, egressBytes int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.samples = append(m.samples, loadSample{at: now, bytes: egressBytes, cpu: m.cpuTimesNow()})
+	m.samples = append(m.samples, egressSample{at: now, bytes: egressBytes})
 	// Keep the newest sample at or before the window's start, so the rate
 	// spans the whole window once there is one.
 	start := 0
@@ -198,9 +195,8 @@ func (m *loadMonitor) tick(now time.Time, egressBytes int64) {
 		start++
 	}
 	m.samples = m.samples[start:]
-	var kbps, cpuPercent int64
+	var kbps int64
 	if first := m.samples[0]; len(m.samples) > 1 {
-		cpuPercent = m.samples[len(m.samples)-1].cpu.percentSince(first.cpu)
 		if elapsed := now.Sub(first.at); elapsed > 0 {
 			kbps = (egressBytes - first.bytes) * 8 * int64(time.Millisecond) / int64(elapsed)
 		}
@@ -210,6 +206,13 @@ func (m *loadMonitor) tick(now time.Time, egressBytes int64) {
 	clients := m.clients.Load()
 	m.sessions.judge(clients)
 	m.egress.judge(kbps)
+	// A relay that can't tell how busy its host is has 0 here, and admits
+	// rather than refuse everyone.
+	var cpuPercent int64
+	cpuKnown := false
+	if m.cpuMeter != nil {
+		cpuPercent, cpuKnown = m.cpuMeter.measure(now)
+	}
 	m.cpu.judge(cpuPercent)
 	full := m.sessions.full || m.egress.full || m.cpu.full
 	refusing := m.egress.refuses(kbps) || m.cpu.refuses(cpuPercent)
@@ -226,27 +229,11 @@ func (m *loadMonitor) tick(now time.Time, egressBytes int64) {
 	}
 	m.fullGauge.Set(boolGauge(full))
 	m.egressGauge.Set(float64(kbps))
-	m.cpuGauge.Set(float64(cpuPercent))
-}
-
-// cpuTimesNow is the host's CPU times, zero while they are not measured.
-// When they can't be read it is the last sample's, so the share falls to 0
-// once the window holds no other: a relay that can't tell how busy its host
-// is admits, rather than refuse everyone. It is logged when that starts and
-// when it ends, not on every tick.
-func (m *loadMonitor) cpuTimesNow() cpuTimes {
-	if m.readCPU == nil {
-		return cpuTimes{}
+	if cpuKnown {
+		m.cpuGauge.Set(float64(cpuPercent))
+	} else {
+		m.cpuGauge.Set(math.NaN())
 	}
-	times, err := m.readCPU()
-	if unread := err != nil; unread != m.cpuUnread {
-		m.cpuUnread = unread
-		slog.Warn("relay: load: reading the host's CPU times changed", "readable", !unread, "err", err)
-	}
-	if err != nil && len(m.samples) > 0 {
-		return m.samples[len(m.samples)-1].cpu
-	}
-	return times
 }
 
 // retryAfter is d as a Retry-After value: whole seconds, rounded up.

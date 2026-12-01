@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/qumo-dev/qumo/internal/gctune"
@@ -50,6 +51,7 @@ func TestReport_Capacity(t *testing.T) {
 	tests := map[string]struct {
 		env         capacityEnv
 		wantContain []string
+		wantMissing string
 	}{
 		"nothing set → no limits": {
 			env:         capacityEnv{},
@@ -74,6 +76,20 @@ func TestReport_Capacity(t *testing.T) {
 			env:         capacityEnv{maxEgressKbps: "80M"},
 			wantContain: []string{"Warning:", `invalid MAX_EGRESS_KBPS "80M"`, "the relay will not start"},
 		},
+		"a CPU watermark": {
+			env:         capacityEnv{maxCPUPercent: "75"},
+			wantContain: []string{"Host CPU:        full at 75%, room again at or below 67, new client sessions refused from 83"},
+			wantMissing: "will not start",
+		},
+		"a CPU watermark where CPU times can't be read": {
+			env:         capacityEnv{maxCPUPercent: "75", cpuErr: errors.New("no /proc/stat")},
+			wantContain: []string{"MAX_CPU_PERCENT needs the host's CPU times (no /proc/stat): the relay will not start with it"},
+		},
+		"no CPU watermark where CPU times can't be read": {
+			env:         capacityEnv{cpuErr: errors.New("no /proc/stat")},
+			wantContain: []string{"Host CPU:        no limit"},
+			wantMissing: "will not start",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -85,6 +101,9 @@ func TestReport_Capacity(t *testing.T) {
 			out := buf.String()
 			for _, want := range tt.wantContain {
 				assert.Contains(t, out, want)
+			}
+			if tt.wantMissing != "" {
+				assert.NotContains(t, out, tt.wantMissing)
 			}
 		})
 	}

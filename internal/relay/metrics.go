@@ -24,8 +24,8 @@ var (
 	})
 
 	// metricLoadFull is 1 while the relay is full (load.go): its client
-	// sessions, its egress or its host's CPU at their watermark, until back down to 90% of
-	// it. A control plane's heartbeat can report it (qumo-deploy's does), so
+	// sessions, its egress or its host's CPU at their watermark, until back
+	// down to 90% of it. A control plane's heartbeat can report it (qumo-deploy's does), so
 	// that placement offers a full relay last.
 	metricLoadFull = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "qumo",
@@ -49,7 +49,7 @@ var (
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "host_cpu_percent",
-		Help:      "Busy share of the host's CPU, steal included, in percent of all of it over the last 10 s. Measured only with MAX_CPU_PERCENT set; 0 otherwise.",
+		Help:      "Busy share of the host's CPU, steal included, in percent of all of it over the last 10 s. NaN while it is not known: without MAX_CPU_PERCENT, until the first 10 s, or when the CPU times can't be read.",
 	})
 
 	// metricSessionsRefused counts client sessions refused at connect for the
