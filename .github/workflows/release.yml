@@ -131,4 +131,5 @@ jobs:
             COMMIT=${{ steps.rev.outputs.sha }}
             BUILD_DATE=${{ steps.rev.outputs.date }}
           cache-from: type=gha
+          no-cache-filters: runtime
           cache-to: type=gha,mode=max
