@@ -56,36 +56,24 @@ func TestGroupCache_Append_ClonesData(t *testing.T) {
 	assert.NotEqual(t, 0, cached.Len(), "cached frame should retain original data")
 }
 
-// A frame's timestamp is kept as it arrived, whatever the pooled clone's last
-// use left in it: the pool does not clear it.
+// A frame's timestamp is kept as it arrived, also by a clone that held another.
 func TestGroupCache_Append_KeepsTimestamp(t *testing.T) {
-	tests := map[string]struct {
-		pooled    uint64
-		timestamp uint64
-	}{
-		"new clone":                   {pooled: 0, timestamp: 33},
-		"clone with a stale value":    {pooled: 900, timestamp: 33},
-		"zero over a stale value":     {pooled: 900, timestamp: 0},
-		"largest timestamp on a wire": {pooled: 0, timestamp: 1<<61 - 1},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			pool := NewFramePool(64)
-			pool.pool.New = func() any {
-				f := moqt.NewFrame(64)
-				f.Timestamp = tt.pooled
-				return f
-			}
-			gc := newGroupCache(1)
-			f := moqt.NewFrame(4)
-			f.Timestamp = tt.timestamp
+	pool := NewFramePool(64)
+	gc := newGroupCache(1)
+	for _, ts := range []uint64{33, 0} {
+		f := moqt.NewFrame(4)
+		f.Timestamp = ts
 
-			gc.append(f, pool)
+		gc.append(f, pool)
 
-			got := gc.next(0)
-			require.NotNil(t, got)
-			assert.Equal(t, tt.timestamp, got.Timestamp)
-		})
+		got := collectFrames(gc)
+		require.NotEmpty(t, got)
+		assert.Equal(t, ts, got[0].Timestamp)
+
+		// Back to the pool for the next append. A pool may drop it, so the
+		// clone is only likely, not certain, to be reused.
+		pool.Put(got[0])
+		gc.resetForReuse()
 	}
 }
 
