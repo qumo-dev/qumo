@@ -45,7 +45,7 @@ func TestServer_HandleWebTransport_WebSocketFull(t *testing.T) {
 // run judges on every tick until its context ends.
 func TestLoadMonitor_Run(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := newLoadMonitor(0, 1000)
+		m := newLoadMonitor(0, 1000, 0)
 		m.egressGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_egress_kbps"})
 		var egressBytes int64
 		egress := func() int64 {
@@ -59,7 +59,7 @@ func TestLoadMonitor_Run(t *testing.T) {
 			m.run(ctx, egress)
 		}()
 
-		time.Sleep(egressWindow + 2*loadTick)
+		time.Sleep(loadWindow + 2*loadTick)
 		synctest.Wait()
 
 		assert.Equal(t, int64(1200), m.egressKbps.Load())
@@ -81,7 +81,7 @@ func TestLoadMonitor_Run(t *testing.T) {
 // Whether the relay is full on sessions is judged on a tick, with the same
 // room at 90% as egress.
 func TestLoadMonitor_Tick_SessionsFull(t *testing.T) {
-	m := newLoadMonitor(10, 0)
+	m := newLoadMonitor(10, 0, 0)
 	at := time.Unix(1_000_000, 0)
 	var releases []func()
 	reserve := func(n int) {
