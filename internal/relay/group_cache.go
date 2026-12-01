@@ -150,6 +150,8 @@ func (gc *groupCache) append(f *moqt.Frame, pool *FramePool) {
 	// Clone before reserving; the clone is reused across CAS retries.
 	clone := pool.Get()
 	_, _ = f.WriteTo(clone)
+	// WriteTo copies the body alone, and a pooled frame keeps its last Timestamp.
+	clone.Timestamp = f.Timestamp
 
 	for {
 		n := int(gc.count.Load())
