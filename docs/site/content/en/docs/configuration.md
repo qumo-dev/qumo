@@ -117,6 +117,7 @@ See [Deployment → TLS & mTLS]({{< relref "deployment/tls" >}}).
 | Variable | Default | Description |
 |---|---|---|
 | `GROUP_CACHE_SIZE` | `8` | Completed groups each track's ring retains for late/backfill subscribers. Raise to absorb longer subscriber startup lag, at the cost of per-track memory. |
+| `MAX_GROUP_BYTES` | `33554432` | Memory one group may take in the cache (32 MiB). A group past it is aborted: the relay stops reading it and resets its streams (`qumo_relay_groups_aborted_total{reason="limit"}`). A frame is charged at least `FRAME_CAPACITY`. |
 | `FRAME_CAPACITY` | `1500` | Frame buffer capacity in bytes (roughly one network MTU). |
 | `MAX_CLIENT_SESSIONS` | `0` | Client sessions at which the relay is full (`qumo_relay_full`): a control plane that reads it offers the relay last. From 10% above it (rounded up) the relay refuses new client sessions at connect. Relay peers are never refused. `0` is no limit. |
 | `MAX_EGRESS_KBPS` | `0` | Egress rate in kbit/s (media sent to subscribers, clients and peers alike, over the last 10 s) at which the relay is full, with the same ceiling 10% above it. It counts everything the relay sends, peers included, since they share its line: past the ceiling the relay takes no more clients, whatever is sending. Set a hub's below an edge's, so that a hub busy feeding its edges sends new clients to them. `0` is no limit. |

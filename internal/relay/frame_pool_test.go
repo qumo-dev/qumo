@@ -37,6 +37,15 @@ func TestFramePoolGetPut(t *testing.T) {
 }
 
 // TestFramePoolReset tests that frames are reset when returned
+func TestFramePool_Put_DropsHugeBuffers(t *testing.T) {
+	pool := NewFramePool(100)
+	for range 100 {
+		pool.Put(moqt.NewFrame(maxPooledFrame + 1))
+	}
+
+	assert.LessOrEqual(t, pool.Get().Cap(), maxPooledFrame)
+}
+
 func TestFramePoolReset(t *testing.T) {
 	pool := NewFramePool(DefaultNewFrameCapacity)
 
