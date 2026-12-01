@@ -40,7 +40,14 @@ func buildMediaFrame(timestampUS int64, data []byte) []byte {
 // intermediate payload slice that buildMediaFrame would allocate. The caller
 // must construct the frame with at least mediaFrameSize(timestampUS, len(data))
 // bytes of capacity so no reallocation occurs on Write.
+//
+// It also sets the frame's moq-lite timestamp, in the timescale TrackInfo
+// declares for the media tracks (microseconds). A negative timestamp, which a
+// negative composition offset or a wrapped source clock can produce, becomes 0:
+// moq-lite cannot carry it, and a frame it refuses would end the subscription.
 func writeMediaFrame(f *moqt.Frame, timestampUS int64, data []byte) {
+	f.Timestamp = uint64(max(timestampUS, 0))
+
 	var tmp [8]byte
 	n := putQuicVarint(tmp[:], uint64(timestampUS))
 	_, _ = f.Write(tmp[:n])

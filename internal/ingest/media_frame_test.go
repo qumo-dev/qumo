@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/qumo-dev/gomoqt/moqt"
@@ -120,6 +121,28 @@ func TestEncodeMediaFrame_ZeroTimestamp(t *testing.T) {
 // TestWriteMediaFrame_EquivalentToBuild proves the direct-to-frame path used by
 // Session.PushVideo/PushAudio produces byte-identical output to buildMediaFrame
 // across varint width boundaries (1/2/4-byte timestamps and data lengths).
+func TestWriteMediaFrame_SetsTimestamp(t *testing.T) {
+	tests := map[string]struct {
+		timestampUS int64
+		want        uint64
+	}{
+		"zero":                            {timestampUS: 0, want: 0},
+		"positive":                        {timestampUS: 33_000, want: 33_000},
+		"last value of a 32-bit ms clock": {timestampUS: (1<<32 - 1) * 1000, want: (1<<32 - 1) * 1000},
+		"negative composition offset":     {timestampUS: -1, want: 0},
+		"smallest":                        {timestampUS: math.MinInt64, want: 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := moqt.NewFrame(32)
+
+			writeMediaFrame(f, tt.timestampUS, []byte{1})
+
+			assert.Equal(t, tt.want, f.Timestamp)
+		})
+	}
+}
+
 func TestWriteMediaFrame_EquivalentToBuild(t *testing.T) {
 	cases := []struct {
 		name string
