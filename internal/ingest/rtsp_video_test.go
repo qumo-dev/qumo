@@ -390,9 +390,6 @@ func registerTestVideo(t *testing.T, sess *Session) {
 	require.NoError(t, sess.RegisterVideo(cfg))
 }
 
-// TestWrapAVCC verifies the AVCC length-prefix framing RTSP pushes for each
-// NAL unit — it must be a 4-byte big-endian length followed by the NALU, the
-// sample-stream format matching the avc1 codec string + initData.
 func TestRTPClock_Extend(t *testing.T) {
 	tests := map[string]struct {
 		in   []uint32
@@ -444,6 +441,9 @@ func TestRTSPTrack_ClockWrap(t *testing.T) {
 	}
 }
 
+// TestWrapAVCC verifies the AVCC length-prefix framing RTSP pushes for each
+// NAL unit — it must be a 4-byte big-endian length followed by the NALU, the
+// sample-stream format matching the avc1 codec string + initData.
 func TestWrapAVCC(t *testing.T) {
 	nalu := []byte{0x65, 0xDE, 0xAD, 0xBE, 0xEF}
 	got := wrapAVCC(nalu)

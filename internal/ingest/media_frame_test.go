@@ -133,6 +133,8 @@ func TestWriteMediaFrame_SetsTimestamp(t *testing.T) {
 			writeMediaFrame(f, tt.timestampUS, []byte{1})
 
 			assert.Equal(t, tt.want, f.Timestamp)
+			envelope, _ := decodeMediaFrameBody(f.Body())
+			assert.Equal(t, int64(tt.want), envelope, "the envelope carries the same timestamp")
 		})
 	}
 }

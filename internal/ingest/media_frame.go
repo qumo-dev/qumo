@@ -47,14 +47,16 @@ const maxFrameTimestamp = 1<<61 - 1
 //
 // It also sets the frame's moq-lite timestamp, in the timescale TrackInfo
 // declares for the media tracks (microseconds). A negative timestamp, which a
-// negative composition offset can produce, becomes 0: moq-lite cannot carry it,
-// and a frame it refuses would end the subscription. One past
+// negative composition offset can produce, becomes 0, in the frame and in the
+// envelope alike: neither can carry it (the envelope's varint would wrap it),
+// and a frame moq-lite refuses would end the subscription. One past
 // maxFrameTimestamp, which only a broken source reaches, becomes it.
 func writeMediaFrame(f *moqt.Frame, timestampUS int64, data []byte) {
-	f.Timestamp = uint64(min(max(timestampUS, 0), maxFrameTimestamp))
+	ts := uint64(min(max(timestampUS, 0), maxFrameTimestamp))
+	f.Timestamp = ts
 
 	var tmp [8]byte
-	n := putQuicVarint(tmp[:], uint64(timestampUS))
+	n := putQuicVarint(tmp[:], ts)
 	_, _ = f.Write(tmp[:n])
 	n = putQuicVarint(tmp[:], uint64(len(data)))
 	_, _ = f.Write(tmp[:n])
