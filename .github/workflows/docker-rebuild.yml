@@ -14,10 +14,11 @@ on:
         required: true
         type: string
       aliases:
-        description: 'Also move the major.minor and major tags (and latest) to the rebuilt image: only for the newest release'
+        description: 'Tags to move to the rebuilt image besides the version: none; minor (major.minor), for the newest release of its minor line; all (major.minor, major and latest), for the newest release'
         required: true
-        type: boolean
-        default: false
+        type: choice
+        options: [none, minor, all]
+        default: none
 
 permissions:
   contents: read
@@ -70,11 +71,11 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
-            latest=${{ inputs.aliases }}
+            latest=${{ inputs.aliases == 'all' }}
           tags: |
             type=semver,pattern={{version}},value=${{ steps.rev.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases }}
-            type=semver,pattern={{major}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases != 'none' }}
+            type=semver,pattern={{major}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases == 'all' }}
             type=raw,value=sha-${{ steps.rev.outputs.short }}
 
       # No cache at all: the tag's Dockerfile may predate the named runtime
