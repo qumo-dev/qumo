@@ -34,8 +34,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -X github.com/qumo-dev/qumo/internal/version.date=${BUILD_DATE}" \
     -o qumo .
 
-# Runtime stage
-FROM alpine:latest
+# Runtime stage. CI and the release build it without the layer cache
+# (no-cache-filters): a cached layer would keep the packages `apk upgrade`
+# installed when it was built.
+FROM alpine:latest AS runtime
 
 ARG VERSION=dev
 ARG COMMIT=none
