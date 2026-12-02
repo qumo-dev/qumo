@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The container image is built with current Alpine packages (`docker`).** CI and the release reused a cached `apk upgrade` layer, so an image could keep packages with published fixes (OpenSSL, CVE-2026-124709). The runtime stage is no longer taken from the layer cache.
 - **Relayed frames keep their moq-lite timestamp (`internal/relay`).** The group cache copied only a frame's body, so subscribers received a timestamp of 0, or the one the pooled frame last held.
+- **RTMP and RTSP ingest set each media frame's moq-lite timestamp (`internal/ingest`).** It was 0, although the tracks declare a timescale of 1,000,000. A negative presentation timestamp is sent as 0, in the frame and in its MediaFrame envelope, whose varint wrapped it before. RTSP timestamps no longer jump back when the source's 32-bit RTP clock wraps.
 - **A subscriber that stops one group keeps its subscription (`internal/relay`).** Egress took any failed write to a group stream for the subscriber leaving and ended its subscription, so a subscriber that stopped one group's stream (STOP_SENDING), as a player gives up a late group or one of a rendition it is leaving, lost the track. A failed write while the subscription is open now abandons that group alone.
 
 ## [v0.21.261118] - 2026-11-18

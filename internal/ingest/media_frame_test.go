@@ -117,6 +117,28 @@ func TestEncodeMediaFrame_ZeroTimestamp(t *testing.T) {
 	assert.Equal(t, byte(0x01), frame[2]) // data
 }
 
+func TestWriteMediaFrame_SetsTimestamp(t *testing.T) {
+	tests := map[string]struct {
+		timestampUS int64
+		want        uint64
+	}{
+		"last value of a 32-bit ms clock": {timestampUS: (1<<32 - 1) * 1000, want: (1<<32 - 1) * 1000},
+		"negative composition offset":     {timestampUS: -1, want: 0},
+		"past what a frame carries":       {timestampUS: 1 << 61, want: 1<<61 - 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := moqt.NewFrame(32)
+
+			writeMediaFrame(f, tt.timestampUS, []byte{1})
+
+			assert.Equal(t, tt.want, f.Timestamp)
+			envelope, _ := decodeMediaFrameBody(f.Body())
+			assert.Equal(t, int64(tt.want), envelope, "the envelope carries the same timestamp")
+		})
+	}
+}
+
 // TestWriteMediaFrame_EquivalentToBuild proves the direct-to-frame path used by
 // Session.PushVideo/PushAudio produces byte-identical output to buildMediaFrame
 // across varint width boundaries (1/2/4-byte timestamps and data lengths).

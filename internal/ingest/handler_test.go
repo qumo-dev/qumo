@@ -624,6 +624,29 @@ func TestSession_PushMultipleKeyframes(t *testing.T) {
 	assert.Equal(t, expected, f.Body())
 }
 
+// Every frame a session pushes carries its presentation timestamp as the
+// moq-lite timestamp, in microseconds (TestIngestHandler_TrackInfo).
+func TestSession_Push_SetsFrameTimestamps(t *testing.T) {
+	sess, err := NewSession(moqt.NewTrackMux(0), "/live/timestamps")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	sess.PushVideo(100_000, []byte{1}, true)
+	sess.PushVideo(33_000, []byte{2}, false) // a B-frame: earlier than the one before it
+	sess.PushAudio(21_333, []byte{3})
+	sess.PushAudioFrames([]int64{42_666, 64_000}, [][]byte{{4}, {5}})
+
+	timestamps := func(g *sourceGroup) (ts []uint64) {
+		for _, f := range g.frames {
+			ts = append(ts, f.Timestamp)
+		}
+		return ts
+	}
+	assert.Equal(t, []uint64{100_000, 33_000}, timestamps(sess.handler.video.buf.get(1)))
+	assert.Equal(t, []uint64{21_333}, timestamps(sess.handler.audio.buf.get(1)))
+	assert.Equal(t, []uint64{42_666, 64_000}, timestamps(sess.handler.audio.buf.get(2)))
+}
+
 func TestSession_AudioIndependentGroups(t *testing.T) {
 	mux := moqt.NewTrackMux(0)
 	sess, err := NewSession(mux, "/live/audio-test")
