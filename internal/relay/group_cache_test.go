@@ -56,6 +56,20 @@ func TestGroupCache_Append_ClonesData(t *testing.T) {
 	assert.NotEqual(t, 0, cached.Len(), "cached frame should retain original data")
 }
 
+// A frame's timestamp is kept as it arrived: the clone copies more than the
+// body WriteTo writes.
+func TestGroupCache_Append_KeepsTimestamp(t *testing.T) {
+	gc := newGroupCache(1)
+	f := moqt.NewFrame(4)
+	f.Timestamp = 33
+
+	gc.append(f, NewFramePool(64))
+
+	got := collectFrames(gc)
+	require.Len(t, got, 1)
+	assert.Equal(t, uint64(33), got[0].Timestamp)
+}
+
 func TestGroupCache_Append_Multiple(t *testing.T) {
 	gc := newGroupCache(1)
 
