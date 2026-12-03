@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/qumo-dev/qumo/internal/reqsign/reqsigntest"
 	"github.com/qumo-dev/qumo/usage"
 )
 
@@ -177,25 +179,28 @@ func TestReporter_ForgottenUsageIsNotResent(t *testing.T) {
 	assert.Equal(t, []string{"usage s1"}, summary(sink.received()[1]))
 }
 
-// BeforeFlush runs before a flush takes its records, not during a send, so a
-// session it forgets still has its usage sent.
-func TestReporter_BeforeFlush(t *testing.T) {
-	sink := &fakeSink{}
+// A session forgotten while a send is in flight keeps its retry: the failed
+// send puts its usage back, the next flush sends it, and only a failure of
+// that one loses it.
+func TestReporter_ForgetDuringASend(t *testing.T) {
+	sink := &fakeSink{statuses: []int{http.StatusBadGateway, http.StatusOK}}
 	r := newTestReporter(t, sink)
-	calls := 0
-	r.beforeFlush = func() {
-		calls++
+	working := r.client
+	r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		r.Forget("s1")
-		assert.Empty(t, sink.received(), "nothing is sent yet")
-	}
+		return nil, errors.New("down")
+	})}
 	r.Open("s1", "k1")
 	r.Report("s1", bytesMetrics(10, 0))
+	assert.Error(t, r.Flush(context.Background()))
+	r.client = working
 
+	assert.Error(t, r.Flush(context.Background()), "the retry, which fails")
 	require.NoError(t, r.Flush(context.Background()))
 
-	assert.Equal(t, 1, calls)
-	require.Len(t, sink.received(), 1)
-	assert.Equal(t, []string{"session_open s1", "usage s1"}, summary(sink.received()[0]))
+	require.Len(t, sink.received(), 2)
+	assert.Equal(t, []string{"session_open s1", "usage s1"}, summary(sink.received()[0]), "the usage is retried once")
+	assert.Equal(t, []string{"session_open s1"}, summary(sink.received()[1]), "and not after its retry failed")
 	assert.Empty(t, r.live)
 }
 
@@ -396,4 +401,45 @@ func TestReporter_NewerUsageDuringAFailedSend(t *testing.T) {
 	require.NoError(t, r.Flush(context.Background()))
 
 	assert.Equal(t, bytesMetrics(20, 0), sink.received()[0][1].Metrics)
+}
+
+// TestReporter_SignsRequests verifies that with a Signer configured, every
+// usage batch POST (including a retry after a failure) carries a valid
+// request signature alongside the bearer token.
+func TestReporter_SignsRequests(t *testing.T) {
+	type seenReq struct {
+		bearer string
+		err    error
+	}
+	var mu sync.Mutex
+	var reqs []seenReq
+	statuses := []int{http.StatusServiceUnavailable, http.StatusOK}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			_, err = reqsigntest.Verify(r, body)
+		}
+		mu.Lock()
+		reqs = append(reqs, seenReq{bearer: r.Header.Get("Authorization"), err: err})
+		status := statuses[0]
+		if len(statuses) > 1 {
+			statuses = statuses[1:]
+		}
+		mu.Unlock()
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	r, err := New(Config{Name: "test", URL: srv.URL, Token: "relay-token", Signer: reqsigntest.Signer(t)})
+	require.NoError(t, err)
+	r.Open("s1", "k1")
+
+	assert.Error(t, r.Flush(t.Context()))
+	require.NoError(t, r.Flush(t.Context()))
+
+	require.Len(t, reqs, 2)
+	for _, got := range reqs {
+		assert.NoError(t, got.err, "the signature verifies over the body sent")
+		assert.Equal(t, "Bearer relay-token", got.bearer)
+	}
 }

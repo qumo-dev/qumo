@@ -661,6 +661,9 @@ func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, erro
 	if outcome == authAdmitted && g.Anonymous() && !s.reservePending() {
 		g, err, outcome = nil, errTooManyPending, authBusy
 	}
+	if outcome == authAdmitted && g.KeyID() != "" {
+		s.usage.open(req.ID, usageSession{kid: g.KeyID(), publishes: g.Publishes()})
+	}
 	metricAuthRequests.WithLabelValues(auth.EventConnect, outcome).Inc()
 	switch outcome {
 	case authBusy:
@@ -697,21 +700,23 @@ func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Gra
 	return g, release, nil
 }
 
-// reportEnd sends the end event of a checked session admitted by req, with
-// its final byte totals and why it ended. ctx is the session's: done by now,
-// so the report keeps its values but not its cancellation. A failed report is
-// recorded and otherwise ignored; End bounds its own wait.
+// reportEnd records the end of a checked session admitted by req, with its
+// final byte totals and why it ended, and sends it to End when set. ctx is
+// the session's: done by now, so the report keeps its values but not its
+// cancellation. A failed report is recorded and otherwise ignored; End bounds
+// its own wait.
 func (s *Server) reportEnd(ctx context.Context, req auth.Request, stats moqt.SessionStats, reason string) {
-	if s.End == nil {
-		return
-	}
-	req.Event = auth.EventEnd
-	req.Bytes = sessionBytes(stats)
-	req.Reason = reason
-	if err := s.End(context.WithoutCancel(ctx), req); err != nil {
-		metricAuthRequests.WithLabelValues(auth.EventEnd, authError).Inc()
-		slog.Warn("relay: end report failed", "id", req.ID, "reason", reason, "error", err)
-		return
+	bytes := sessionBytes(stats)
+	s.usage.close(req.ID, bytes, reason)
+	if s.End != nil {
+		req.Event = auth.EventEnd
+		req.Bytes = bytes
+		req.Reason = reason
+		if err := s.End(context.WithoutCancel(ctx), req); err != nil {
+			metricAuthRequests.WithLabelValues(auth.EventEnd, authError).Inc()
+			slog.Warn("relay: end report failed", "id", req.ID, "reason", reason, "error", err)
+			return
+		}
 	}
 	metricAuthRequests.WithLabelValues(auth.EventEnd, authOK).Inc()
 }
@@ -766,16 +771,12 @@ func refusalReason(err error) string {
 // keyID, the key that signed the session's own credential or that an
 // anonymous session is bound to, and published when the session has been
 // granted what may publish; FirstTicket for the first ticket of an
-// anonymous session no key binds yet, which any trusted key may sign;
-// Trusts while its grant is in force; Bind once a ticket granted on an
-// anonymous session binds it to its key, with whether it publishes; and
-// Publishing once a session is granted one that may publish.
+// anonymous session no key binds yet, which any trusted key may sign; and
+// Trusts while its grant is in force.
 type TicketVerifier interface {
 	Ticket(credential, keyID string, published bool) (*auth.Grant, error)
 	FirstTicket(credential string) (*auth.Grant, error)
 	Trusts(g *auth.Grant) (bool, error)
-	Bind(id, keyID string, publishes bool)
-	Publishing(id string)
 }
 
 const (
@@ -1092,8 +1093,8 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		a.settleRefused()
 	case anonymous:
 		a.settleGranted(publishes,
-			func(publishes bool) { s.Tickets.Bind(a.req.ID, tg.KeyID(), publishes) },
-			func() { s.Tickets.Publishing(a.req.ID) })
+			func(publishes bool) { s.usage.open(a.req.ID, usageSession{kid: tg.KeyID(), publishes: publishes}) },
+			func() { s.usage.publishing(a.req.ID) })
 	}
 	if !current {
 		metricTickets.WithLabelValues(ticketRefused).Inc()
@@ -1103,7 +1104,7 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 	}
 	metricTickets.WithLabelValues(ticketGranted).Inc()
 	if publishes && !anonymous {
-		s.Tickets.Publishing(a.req.ID)
+		s.usage.publishing(a.req.ID)
 	}
 
 	switch hold(ctx, lapses, func() bool {

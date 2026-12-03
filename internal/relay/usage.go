@@ -1,18 +1,24 @@
-package auth
+package relay
 
 import (
+	"context"
 	"math"
 	"sync"
 	"time"
 
+	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/meter"
-	"github.com/qumo-dev/qumo/internal/reqsign"
 	"github.com/qumo-dev/qumo/usage"
 )
 
-// sessionGrace is how long a session is remembered after it was last heard
-// of, at connect or a revalidate, for an end that arrives late.
-const sessionGrace = 5 * time.Minute
+const (
+	// sessionGrace is how long a session is remembered after it was last
+	// heard of, at connect or a revalidate, for an end that arrives late.
+	sessionGrace = 5 * time.Minute
+	// forgetInterval is how often sessions whose end never came are looked
+	// for.
+	forgetInterval = 10 * time.Second
+)
 
 // usageSession is what the reporter remembers of a verified session.
 type usageSession struct {
@@ -27,11 +33,11 @@ type usageSession struct {
 	// counted is how much of a viewer session's bytes its key's viewer total
 	// already holds. A viewer that became a publisher keeps it, and its
 	// usage records carry only what it moved beyond it.
-	counted Bytes
+	counted auth.Bytes
 }
 
-// usageReporter reports the relay's sessions to a usage URL
-// (QUMO_USAGE_URL), through a meter.Reporter.
+// usageReporter reports the relay's sessions through a meter.Reporter.
+// A nil usageReporter ignores every call.
 //
 // A session that may publish is reported by itself: an open when it is
 // admitted, its cumulative bytes at each revalidate, and a close with the
@@ -44,33 +50,29 @@ type usageReporter struct {
 
 	mu       sync.Mutex
 	sessions map[string]usageSession
-	viewers  map[string]Bytes // every viewer session's bytes this run, by kid
+	viewers  map[string]auth.Bytes // every viewer session's bytes this run, by kid
 	// closed is when each session that ended was closed, until it is
 	// forgotten as a stale one would be: an open that comes after its
 	// close, from a ticket granted as the session ended, is ignored.
 	closed map[string]time.Time
 }
 
-func newUsageReporter(rawURL, bearer string, signer *reqsign.Signer) (*usageReporter, error) {
-	r := &usageReporter{
+func newUsageReporter(m *meter.Reporter) *usageReporter {
+	return &usageReporter{
+		meter:    m,
 		now:      time.Now,
 		sessions: map[string]usageSession{},
-		viewers:  map[string]Bytes{},
+		viewers:  map[string]auth.Bytes{},
 		closed:   map[string]time.Time{},
 	}
-	m, err := meter.New(meter.Config{
-		Name: "relay", URL: rawURL, Token: bearer, Signer: signer, BeforeFlush: r.forgetStale,
-	})
-	if err != nil {
-		return nil, err
-	}
-	r.meter = m
-	return r, nil
 }
 
 // open records a session admitted at connect, or bound to a key by the first
 // ticket granted on it. One that was closed already is not brought back.
 func (r *usageReporter) open(id string, s usageSession) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ended := r.closed[id]; ended {
@@ -89,6 +91,9 @@ func (r *usageReporter) open(id string, s usageSession) {
 // its key's viewer total; what it moved since is reported as its usage. A
 // session it doesn't know, or that publishes already, is left as it is.
 func (r *usageReporter) publishing(id string) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
@@ -103,7 +108,10 @@ func (r *usageReporter) publishing(id string) {
 // revalidated records a session's cumulative bytes at a revalidate and, when
 // live is set, that the session is still live. A session it doesn't know is
 // left unknown.
-func (r *usageReporter) revalidated(id string, b Bytes, live bool) {
+func (r *usageReporter) revalidated(id string, b auth.Bytes, live bool) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
@@ -117,14 +125,17 @@ func (r *usageReporter) revalidated(id string, b Bytes, live bool) {
 	case !s.publishes:
 		s = r.countViewer(s, b)
 	case b.Sent > s.counted.Sent || b.Received > s.counted.Received:
-		r.meter.Report(id, usageMetrics(b.since(s.counted)))
+		r.meter.Report(id, usageMetrics(bytesSince(b, s.counted)))
 	}
 	r.sessions[id] = s
 }
 
 // close records a session's end with its final totals and forgets it. It
 // reports false for a session it doesn't know.
-func (r *usageReporter) close(id string, b Bytes, reason string) bool {
+func (r *usageReporter) close(id string, b auth.Bytes, reason string) bool {
+	if r == nil {
+		return false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed[id] = r.now()
@@ -137,14 +148,14 @@ func (r *usageReporter) close(id string, b Bytes, reason string) bool {
 		r.countViewer(s, b)
 		return true
 	}
-	r.meter.Close(id, usageMetrics(b.since(s.counted)), reason)
+	r.meter.Close(id, usageMetrics(bytesSince(b, s.counted)), reason)
 	return true
 }
 
 // countViewer adds what a viewer session moved since it was last counted to
 // its key's viewer total, and returns the session with that recorded. The
 // caller holds mu.
-func (r *usageReporter) countViewer(s usageSession, b Bytes) usageSession {
+func (r *usageReporter) countViewer(s usageSession, b auth.Bytes) usageSession {
 	t := r.viewers[s.kid]
 	if b.Sent > s.counted.Sent {
 		t.Sent += b.Sent - s.counted.Sent
@@ -159,7 +170,7 @@ func (r *usageReporter) countViewer(s usageSession, b Bytes) usageSession {
 	return s
 }
 
-func usageMetrics(b Bytes) map[string]int64 {
+func usageMetrics(b auth.Bytes) map[string]int64 {
 	return map[string]int64{usage.IngressBytes: clampInt64(b.Received), usage.EgressBytes: clampInt64(b.Sent)}
 }
 
@@ -168,6 +179,20 @@ func clampInt64(v uint64) int64 {
 		return math.MaxInt64
 	}
 	return int64(v)
+}
+
+// runForget forgets sessions whose end never came until ctx ends.
+func (r *usageReporter) runForget(ctx context.Context) {
+	ticker := time.NewTicker(forgetInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.forgetStale()
+		}
+	}
 }
 
 // forgetStale drops sessions whose end never came: those not heard of for
@@ -189,7 +214,7 @@ func (r *usageReporter) forgetStale() {
 	}
 }
 
-// since returns what b moved beyond base, each total at least zero.
-func (b Bytes) since(base Bytes) Bytes {
-	return Bytes{Sent: b.Sent - min(b.Sent, base.Sent), Received: b.Received - min(b.Received, base.Received)}
+// bytesSince returns what b moved beyond base, each total at least zero.
+func bytesSince(b, base auth.Bytes) auth.Bytes {
+	return auth.Bytes{Sent: b.Sent - min(b.Sent, base.Sent), Received: b.Received - min(b.Received, base.Received)}
 }

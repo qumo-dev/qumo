@@ -56,9 +56,6 @@ type Config struct {
 	Token string
 	// Signer, when set, signs each request with the server's identity.
 	Signer *reqsign.Signer
-	// BeforeFlush, when set, is called at the start of each Flush: the place
-	// to Forget sessions, as none is then forgotten with its usage in flight.
-	BeforeFlush func()
 }
 
 // total is one key's running total for this run, and what the receiver has
@@ -76,20 +73,21 @@ type Reporter struct {
 	token  string
 	signer *reqsign.Signer // nil: requests are not signed
 	client *http.Client
-	// beforeFlush is Config.BeforeFlush.
-	beforeFlush func()
 	// refusals logs the receiver's 401s, the first of a run only.
 	refusals reqsign.Refusals
 	// runID names this run of the server in its totals: a restarted server
 	// starts new totals rather than lowering old ones.
 	runID string
 
-	mu      sync.Mutex
-	live    map[string]string       // open session id -> kid, until closed or forgotten
-	events  []usage.Record          // opens and closes, in order
-	latest  map[string]usage.Record // latest cumulative report per session
-	totals  map[string]*total       // by kid
-	failing bool                    // the last send failed
+	mu   sync.Mutex
+	live map[string]string // open session id -> kid, until closed or forgotten
+	// forgotten holds the sessions Forget dropped since the last Flush began,
+	// whose usage a send already in flight still puts back if it fails.
+	forgotten map[string]bool
+	events    []usage.Record          // opens and closes, in order
+	latest    map[string]usage.Record // latest cumulative report per session
+	totals    map[string]*total       // by kid
+	failing   bool                    // the last send failed
 }
 
 // New returns a Reporter sending to cfg.URL. Run sends its records.
@@ -98,16 +96,16 @@ func New(cfg Config) (*Reporter, error) {
 		return nil, err
 	}
 	return &Reporter{
-		name:        cfg.Name,
-		url:         cfg.URL,
-		token:       cfg.Token,
-		signer:      cfg.Signer,
-		client:      reqsign.NoRedirectClient(sendTimeout),
-		beforeFlush: cfg.BeforeFlush,
-		runID:       rand.Text(),
-		live:        map[string]string{},
-		latest:      map[string]usage.Record{},
-		totals:      map[string]*total{},
+		name:      cfg.Name,
+		url:       cfg.URL,
+		token:     cfg.Token,
+		signer:    cfg.Signer,
+		client:    reqsign.NoRedirectClient(sendTimeout),
+		runID:     rand.Text(),
+		live:      map[string]string{},
+		forgotten: map[string]bool{},
+		latest:    map[string]usage.Record{},
+		totals:    map[string]*total{},
 	}, nil
 }
 
@@ -151,12 +149,17 @@ func (r *Reporter) Close(id string, metrics map[string]int64, reason string) {
 	r.appendEvent(rec)
 }
 
-// Forget drops session id without a close, for one whose end never came. Its
-// usage not yet sent still goes, but is not sent again after a failure.
+// Forget drops session id without a close, for one whose end never came:
+// later usage and a close for it are ignored. Its usage not yet sent goes in
+// the next flush, and is not sent again if that fails; a send already in
+// flight still puts it back if it fails, so a Forget never costs a retry.
 func (r *Reporter) Forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.live, id)
+	if _, ok := r.live[id]; ok {
+		delete(r.live, id)
+		r.forgotten[id] = true
+	}
 }
 
 // Total records the running total of key kid for this run: a total record
@@ -247,10 +250,8 @@ var errMalformed = errors.New("usage batch malformed")
 // the unsent records back, unless newer ones replaced them, to try again
 // next time.
 func (r *Reporter) Flush(ctx context.Context) error {
-	if r.beforeFlush != nil {
-		r.beforeFlush()
-	}
 	r.mu.Lock()
+	clear(r.forgotten)
 	events, latest := r.events, r.latest
 	r.events, r.latest = nil, map[string]usage.Record{}
 	// A total is sent when it has changed since the receiver last
@@ -339,7 +340,7 @@ func (r *Reporter) requeue(unsent []usage.Record) {
 		if _, newer := r.latest[rec.SessionID]; newer {
 			continue
 		}
-		if _, live := r.live[rec.SessionID]; live {
+		if _, live := r.live[rec.SessionID]; live || r.forgotten[rec.SessionID] {
 			r.latest[rec.SessionID] = rec
 		}
 	}

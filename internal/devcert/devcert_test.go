@@ -11,12 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The magefile can't import the relay, so the name is repeated in this
-// package; this keeps the two from drifting.
-func TestPeeringName(t *testing.T) {
-	assert.Equal(t, relay.PeeringName, PeeringName)
-}
-
 func TestCA_Issue(t *testing.T) {
 	ca, err := NewCA("test relay CA", time.Hour)
 	require.NoError(t, err)

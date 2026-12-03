@@ -14,6 +14,7 @@ import (
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cors"
+	"github.com/qumo-dev/qumo/internal/meter"
 )
 
 type Server struct {
@@ -62,15 +63,24 @@ type Server struct {
 	// asked.
 	Authorize func(ctx context.Context, req auth.Request) (*auth.Grant, error)
 
-	// End reports the end of a checked session, with its final byte totals:
-	// the Verifier's End. Nil reports nothing, as with auth off. It is
-	// called after the session has closed, so it can't hold a session open.
+	// End, when set, is told the end of a checked session, with its final
+	// byte totals. The relay records the end itself (Meter); nil sends it
+	// nowhere else. It is called after the session has closed, so it can't
+	// hold a session open.
 	End func(ctx context.Context, req auth.Request) error
 
 	// Tickets verifies the tickets client sessions present on Auth Streams
 	// (admit.go): the Verifier's Ticket. Nil refuses every ticket with
 	// NOT_SUPPORTED, as with auth off.
 	Tickets TicketVerifier
+
+	// Meter, when set, receives session usage records (QUMO_USAGE_URL). Nil
+	// reports no usage.
+	Meter *meter.Reporter
+
+	// usage tracks session byte totals and reports them through Meter; nil
+	// when Meter is nil.
+	usage *usageReporter
 
 	// AuthDeadline is how long a session that connected with no credential
 	// may hold no grant that grants something before it is closed. Zero or
@@ -297,6 +307,10 @@ func (s *Server) init() {
 		}
 		s.load = newLoadMonitor(maxSessions, maxEgress, maxCPU)
 		go s.load.run(samplerCtx, s.sampler.egress)
+		if s.Meter != nil {
+			s.usage = newUsageReporter(s.Meter)
+			go s.usage.runForget(samplerCtx)
+		}
 
 		if s.TrackMux == nil {
 			s.TrackMux = moqt.NewTrackMux(0)
@@ -836,7 +850,7 @@ func (s *Server) serveSession(sess *moqt.Session) {
 	}()
 	defer sess.CloseWithError(moqt.NoError, moqt.NoError.String())
 	if checked {
-		if l = startLease(sess.Context(), sess, s.Authorize, a.req, a.grant.Revalidate()); l != nil {
+		if l = startLease(sess.Context(), sess, s.Authorize, a.req, a.grant.Revalidate(), s.usage); l != nil {
 			defer l.stop()
 		}
 		if a.grant.Anonymous() {
