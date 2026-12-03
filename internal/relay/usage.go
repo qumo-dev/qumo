@@ -58,9 +58,6 @@ type usageReporter struct {
 }
 
 func newUsageReporter(m *meter.Reporter) *usageReporter {
-	if m == nil {
-		return nil
-	}
 	return &usageReporter{
 		meter:    m,
 		now:      time.Now,

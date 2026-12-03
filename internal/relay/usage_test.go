@@ -252,11 +252,9 @@ func TestUsageReporter_PublishersStayPerSession(t *testing.T) {
 	assert.ElementsMatch(t, []string{"session_open p1", "session_open p2", "usage p1"}, got)
 }
 
-// publishing turns a viewer into a publisher once: a session it doesn't know,
-// or one that publishes already, gets no second open.
 // A session whose end never came is forgotten by the next look for stale
 // sessions; its usage goes in the next flush, and is not sent again if that
-// fails, even when it was forgotten while a send was failing.
+// fails. (A forget during a send is meter's TestReporter_ForgetDuringASend.)
 func TestUsageReporter_ForgetsStaleSessions(t *testing.T) {
 	sink := &fakeUsageSink{statuses: []int{http.StatusBadGateway, http.StatusBadGateway, http.StatusOK}}
 	r := newTestUsage(t, sink)
@@ -287,6 +285,8 @@ func TestUsageReporter_ForgetsStaleSessions(t *testing.T) {
 	}, got)
 }
 
+// publishing turns a viewer into a publisher once: a session it doesn't know,
+// or one that publishes already, gets no second open.
 func TestUsageReporter_Publishing(t *testing.T) {
 	sink := &fakeUsageSink{}
 	r := newTestUsage(t, sink)

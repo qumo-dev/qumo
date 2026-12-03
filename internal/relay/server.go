@@ -63,9 +63,10 @@ type Server struct {
 	// asked.
 	Authorize func(ctx context.Context, req auth.Request) (*auth.Grant, error)
 
-	// End reports the end of a checked session, with its final byte totals:
-	// the Verifier's End. Nil reports nothing, as with auth off. It is
-	// called after the session has closed, so it can't hold a session open.
+	// End, when set, is told the end of a checked session, with its final
+	// byte totals. The relay records the end itself (Meter); nil sends it
+	// nowhere else. It is called after the session has closed, so it can't
+	// hold a session open.
 	End func(ctx context.Context, req auth.Request) error
 
 	// Tickets verifies the tickets client sessions present on Auth Streams
@@ -77,8 +78,8 @@ type Server struct {
 	// reports no usage.
 	Meter *meter.Reporter
 
-	// usage tracks session byte totals and opt-in durations and reports them
-	// through Meter; nil when Meter is nil.
+	// usage tracks session byte totals and reports them through Meter; nil
+	// when Meter is nil.
 	usage *usageReporter
 
 	// AuthDeadline is how long a session that connected with no credential
