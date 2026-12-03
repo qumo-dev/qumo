@@ -661,8 +661,8 @@ func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, erro
 	if outcome == authAdmitted && g.Anonymous() && !s.reservePending() {
 		g, err, outcome = nil, errTooManyPending, authBusy
 	}
-	if outcome == authAdmitted && !g.Anonymous() && g.KeyID() != "" {
-		s.usage.open(req.ID, usageSession{kid: g.KeyID(), publishes: len(g.Token().Publish) > 0})
+	if outcome == authAdmitted && g.KeyID() != "" {
+		s.usage.open(req.ID, usageSession{kid: g.KeyID(), publishes: g.Publishes()})
 	}
 	metricAuthRequests.WithLabelValues(auth.EventConnect, outcome).Inc()
 	switch outcome {
@@ -700,23 +700,23 @@ func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Gra
 	return g, release, nil
 }
 
-// reportEnd sends the end event of a checked session admitted by req, with
-// its final byte totals and why it ended. ctx is the session's: done by now, so the report keeps its values
-// but not its cancellation. A failed report is recorded and otherwise
-// ignored; End bounds its own wait.
+// reportEnd records the end of a checked session admitted by req, with its
+// final byte totals and why it ended, and sends it to End when set. ctx is
+// the session's: done by now, so the report keeps its values but not its
+// cancellation. A failed report is recorded and otherwise ignored; End bounds
+// its own wait.
 func (s *Server) reportEnd(ctx context.Context, req auth.Request, stats moqt.SessionStats, reason string) {
 	bytes := sessionBytes(stats)
 	s.usage.close(req.ID, bytes, reason)
-	if s.End == nil {
-		return
-	}
-	req.Event = auth.EventEnd
-	req.Bytes = bytes
-	req.Reason = reason
-	if err := s.End(context.WithoutCancel(ctx), req); err != nil {
-		metricAuthRequests.WithLabelValues(auth.EventEnd, authError).Inc()
-		slog.Warn("relay: end report failed", "id", req.ID, "reason", reason, "error", err)
-		return
+	if s.End != nil {
+		req.Event = auth.EventEnd
+		req.Bytes = bytes
+		req.Reason = reason
+		if err := s.End(context.WithoutCancel(ctx), req); err != nil {
+			metricAuthRequests.WithLabelValues(auth.EventEnd, authError).Inc()
+			slog.Warn("relay: end report failed", "id", req.ID, "reason", reason, "error", err)
+			return
+		}
 	}
 	metricAuthRequests.WithLabelValues(auth.EventEnd, authOK).Inc()
 }

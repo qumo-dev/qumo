@@ -183,7 +183,7 @@ func TestPublishAuthorizer(t *testing.T) {
 			case tt.wantLapse:
 				require.NoError(t, err)
 				assert.WithinDuration(t, time.Now().Add(time.Minute), lapses, 5*time.Second, "cut when the credential expires")
-				assert.Equal(t, tt.verifier == v, granted.KeyID == key.ID, "the push is the usage of the key that signed it")
+				assert.Equal(t, key.ID, granted.KeyID, "the push is the usage of the key that signed it")
 			case tt.verifier == nil:
 				require.NoError(t, err)
 				assert.True(t, lapses.IsZero(), "auth off never cuts")
