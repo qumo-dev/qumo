@@ -44,7 +44,7 @@ const (
 //	QUMO_AUTH_KEYS       - the key set a publisher's credential (?jwt= on the stream key) is verified against, as the relay reads it (default: none, every publish is accepted)
 //	QUMO_AUTH_KEYS_CACHE - a file a downloaded key set is kept in between runs
 //	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL and to QUMO_USAGE_URL
-//	QUMO_USAGE_URL       - where each stream's usage is reported, under the key of the publisher's token: the media it took in and its opt-in time (package usage); needs QUMO_AUTH_KEYS (default: none, no reports)
+//	QUMO_USAGE_URL       - where each stream's usage is reported, under the key of the publisher's token: the media it took in (package usage); needs QUMO_AUTH_KEYS (default: none, no reports)
 //	INGEST_OPT_IN        - the egresses (hls, abr) a stream is opted into on its publisher's behalf, comma-separated: with auth on, those a second ?jwt= on the stream key may publish the opt-in of (/.abr/live/cam for /live/cam); with it off, every stream's (default: none)
 //	RELAY_URL, RELAY_SIGNING_KEY, RELAY_PUBLISH, RELAY_CA_FILE, RELAY_TLS_INSECURE
 //	                     - the relay to publish through (upstream.FromEnv lists them)
@@ -114,24 +114,13 @@ func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string, newServer func
 	if err != nil {
 		return err
 	}
-	m, err := meterFromEnv(name)
+	m, err := meter.FromEnv(name)
 	if err != nil {
 		return err
 	}
-	// The meter sends what is left once more when meterCtx ends, after the
-	// server has shut down and every stream has recorded its close.
-	meterCtx, stopMeter := context.WithCancel(context.Background())
-	meterDone := make(chan struct{})
-	go func() {
-		defer close(meterDone)
-		if m != nil {
-			m.Run(meterCtx)
-		}
-	}()
-	defer func() {
-		stopMeter()
-		<-meterDone
-	}()
+	// The meter sends what is left once more after the server has shut down
+	// and every stream has recorded its close.
+	defer m.Start()()
 	trackMux := moqt.NewTrackMux(0)
 	srv := newServer(pushConfig{addr: ingestAddr, mux: trackMux, authorize: authorize, optIns: out.optIns, meter: m})
 
@@ -297,25 +286,6 @@ func publishAuthorizerFromEnv(ctx context.Context, name, beneath string) (Publis
 	}
 	go v.Run(ctx)
 	return publishAuthorizer(v, beneath), v.Source(), nil
-}
-
-// meterFromEnv returns the meter that reports the usage of the ingest
-// command name's streams to QUMO_USAGE_URL, or nil when it is unset. Usage
-// is reported under the key of each publisher's token, so it needs a key set
-// (QUMO_AUTH_KEYS).
-func meterFromEnv(name string) (*meter.Reporter, error) {
-	usageURL := os.Getenv("QUMO_USAGE_URL")
-	if usageURL == "" {
-		return nil, nil
-	}
-	if os.Getenv("QUMO_AUTH_KEYS") == "" {
-		return nil, fmt.Errorf("%s: QUMO_USAGE_URL needs QUMO_AUTH_KEYS: a stream's usage is reported under the key of its publisher's token", name)
-	}
-	m, err := meter.New(meter.Config{Name: name, URL: usageURL, Token: os.Getenv("QUMO_RELAY_TOKEN")})
-	if err != nil {
-		return nil, fmt.Errorf("%s: QUMO_USAGE_URL: %w", name, err)
-	}
-	return m, nil
 }
 
 // errOutsidePublish refuses a push the relay would not take from the ingest

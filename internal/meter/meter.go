@@ -80,7 +80,7 @@ type Reporter struct {
 	runID string
 
 	mu   sync.Mutex
-	live map[string]string // open session id -> kid, until closed or forgotten
+	live map[string]session // open sessions by id, until closed or forgotten
 	// forgotten holds the sessions Forget dropped since the last Flush began,
 	// whose usage a send already in flight still puts back if it fails.
 	forgotten map[string]bool
@@ -102,19 +102,33 @@ func New(cfg Config) (*Reporter, error) {
 		signer:    cfg.Signer,
 		client:    reqsign.NoRedirectClient(sendTimeout),
 		runID:     rand.Text(),
-		live:      map[string]string{},
+		live:      map[string]session{},
 		forgotten: map[string]bool{},
 		latest:    map[string]usage.Record{},
 		totals:    map[string]*total{},
 	}, nil
 }
 
+// session is what a Reporter knows of an open session: the key it is
+// reported under, and the broadcast it serves, if an egress's.
+type session struct {
+	kid       string
+	broadcast string
+}
+
 // Open records that session id began under key kid: a session_open.
 func (r *Reporter) Open(id, kid string) {
+	r.OpenBroadcast(id, kid, "")
+}
+
+// OpenBroadcast records that session id began under key kid, serving
+// broadcast, which each of its records names: a session_open.
+func (r *Reporter) OpenBroadcast(id, kid, broadcast string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.live[id] = kid
-	r.appendEvent(newRecord(usage.SessionOpen, id, kid))
+	s := session{kid: kid, broadcast: broadcast}
+	r.live[id] = s
+	r.appendEvent(r.newRecord(usage.SessionOpen, id, s))
 }
 
 // Report records the cumulative metrics of session id so far: a usage
@@ -122,11 +136,11 @@ func (r *Reporter) Open(id, kid string) {
 func (r *Reporter) Report(id string, metrics map[string]int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	kid, ok := r.live[id]
+	s, ok := r.live[id]
 	if !ok {
 		return
 	}
-	rec := newRecord(usage.Usage, id, kid)
+	rec := r.newRecord(usage.Usage, id, s)
 	rec.Metrics = maps.Clone(metrics)
 	r.latest[id] = rec
 }
@@ -137,13 +151,13 @@ func (r *Reporter) Report(id string, metrics map[string]int64) {
 func (r *Reporter) Close(id string, metrics map[string]int64, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	kid, ok := r.live[id]
+	s, ok := r.live[id]
 	if !ok {
 		return
 	}
 	delete(r.live, id)
 	delete(r.latest, id) // the close carries totals at least as large
-	rec := newRecord(usage.SessionClose, id, kid)
+	rec := r.newRecord(usage.SessionClose, id, s)
 	rec.Metrics = maps.Clone(metrics)
 	rec.Reason = reason
 	r.appendEvent(rec)
@@ -176,8 +190,9 @@ func (r *Reporter) Total(kid string, metrics map[string]int64) {
 	t.metrics = maps.Clone(metrics)
 }
 
-func newRecord(typ usage.Type, id, kid string) usage.Record {
-	return usage.Record{Type: typ, SessionID: id, KID: kid, TS: timestamp()}
+// newRecord is a record of session id, s, naming this run.
+func (r *Reporter) newRecord(typ usage.Type, id string, s session) usage.Record {
+	return usage.Record{Type: typ, SessionID: id, Run: r.runID, Broadcast: s.broadcast, KID: s.kid, TS: timestamp()}
 }
 
 // timestamp is a record's ts: now, to the second.

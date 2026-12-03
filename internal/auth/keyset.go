@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/qumo-dev/qumo/token"
 )
@@ -38,4 +40,21 @@ func parseKeySet(raw []byte) (*keySet, error) {
 		return nil, fmt.Errorf("parse key set: %w", err)
 	}
 	return &keySet{keys: keys}, nil
+}
+
+// optInKey returns the kid of the key that holds o for broadcast: one whose
+// prefix the broadcast lies beneath and that lists o, the longest prefix
+// first, then the lowest kid, so the answer is the same on every egress. Two
+// keys of one prefix belong to one tenant, as while a key is replaced.
+func (s *keySet) optInKey(broadcast string, o token.OptIn) (string, bool) {
+	best, bestPrefix := "", ""
+	for kid, k := range s.keys {
+		if !strings.HasPrefix(broadcast, k.Prefix) || !slices.Contains(k.OptIns, o) {
+			continue
+		}
+		if best == "" || len(k.Prefix) > len(bestPrefix) || (len(k.Prefix) == len(bestPrefix) && kid < best) {
+			best, bestPrefix = kid, k.Prefix
+		}
+	}
+	return best, best != ""
 }

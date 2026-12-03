@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -22,8 +23,10 @@ import (
 	"github.com/qumo-dev/qumo/internal/abr"
 	"github.com/qumo-dev/qumo/internal/cmaf"
 	"github.com/qumo-dev/qumo/internal/ingest"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/token"
+	"github.com/qumo-dev/qumo/usage"
 )
 
 // TestABR_RenditionsBesideSource publishes a 720p broadcast over RTMP to an
@@ -89,13 +92,25 @@ func TestABR_RenditionsBesideSource(t *testing.T) {
 	})
 	require.Eventually(t, routed(srv, src), 10*time.Second, 50*time.Millisecond)
 
-	// The transcoder.
+	// The transcoder, reporting the seconds it transcodes under the key
+	// that holds the opt-in: the tenant's, of /live/.
+	tenant, err := token.GenerateKey("/live/")
+	require.NoError(t, err)
+	tenantKey := tenant.Public()
+	tenantKey.OptIns = []token.OptIn{token.OptInABR}
+	sink := &usageSink{}
+	usageSrv := httptest.NewServer(sink)
+	t.Cleanup(usageSrv.Close)
+	usageMeter, err := meter.New(meter.Config{Name: "abr", URL: usageSrv.URL})
+	require.NoError(t, err)
 	tc := &abr.Transcoder{
 		Suffix: ".abr",
 		Config: abr.Config{
 			Ladder:  []abr.Rung{{Height: 360, Bitrate: 800_000}, {Height: 240, Bitrate: 400_000}},
 			Encoder: abr.EncoderConfig{FFmpeg: "ffmpeg", Codec: "libx264", Preset: "ultrafast"},
 		},
+		Meter: usageMeter,
+		Keys:  verifierFor(t, tenantKey),
 	}
 	// Every announcement beneath /live/ from here on, however briefly made.
 	watcher := dialOver(t, url, nil, moqt.NewTrackMux(0))
@@ -204,6 +219,27 @@ func TestABR_RenditionsBesideSource(t *testing.T) {
 		// Opting in again brings it back.
 		ingestMux.Publish(ctx, optin.Path(token.ABRDirectory, src), optin.Handler(src))
 		require.Eventually(t, routed(srv, dst), 15*time.Second, 100*time.Millisecond)
+	})
+
+	t.Run("the transcoding is reported under the key that holds the opt-in", func(t *testing.T) {
+		// The withdrawn opt-in closes its session once its pipeline stops.
+		var closed *usage.Record
+		require.Eventually(t, func() bool {
+			require.NoError(t, usageMeter.Flush(ctx))
+			for _, rec := range sink.all() {
+				if rec.Type == usage.SessionClose {
+					closed = &rec
+					return true
+				}
+			}
+			return false
+		}, 10*time.Second, 100*time.Millisecond, "no session_close for the withdrawn opt-in")
+		for _, rec := range sink.all() {
+			assert.Equal(t, tenant.ID, rec.KID)
+			assert.Equal(t, string(src), rec.Broadcast, "only the broadcast transcoded, not a misdirected opt-in")
+			assert.NoError(t, rec.Validate())
+		}
+		assert.Positive(t, closed.Metrics[usage.ABRTranscodeSeconds], "seconds of the renditions read above")
 	})
 
 	t.Run("the ABR broadcast ends with its source", func(t *testing.T) {

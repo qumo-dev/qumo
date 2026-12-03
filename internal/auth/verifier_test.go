@@ -728,3 +728,42 @@ func TestVerifier_FirstTicket(t *testing.T) {
 		})
 	}
 }
+
+// OptInKey names the key an egress bills a broadcast's opt-in to: one whose
+// prefix the broadcast lies beneath and that holds the opt-in, the longest
+// prefix first, then the lowest kid.
+func TestVerifier_OptInKey(t *testing.T) {
+	tenant, room, plain, other := genKey(t, "acme"), genKey(t, "acme/room"), genKey(t, "acme"), genKey(t, "beta")
+	again := genKey(t, "acme/room") // the room's key while it is replaced
+	keys := []token.Key{tenant.Public(), room.Public(), plain.Public(), other.Public(), again.Public()}
+	for i := range keys {
+		if keys[i].ID != plain.ID {
+			keys[i].OptIns = []token.OptIn{token.OptInABR}
+		}
+	}
+	raw, err := token.MarshalKeySet(keys...)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "keys.json")
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+	v, err := NewVerifier(VerifierConfig{Keys: path})
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		broadcast moqt.BroadcastPath
+		optIn     token.OptIn
+		want      string
+		wantOK    bool
+	}{
+		"the tenant's key":                  {broadcast: "/acme/live/cam", optIn: token.OptInABR, want: tenant.ID, wantOK: true},
+		"the longer prefix, then lower kid": {broadcast: "/acme/room/cam", optIn: token.OptInABR, want: min(room.ID, again.ID), wantOK: true},
+		"no key holds the opt-in":           {broadcast: "/acme/live/cam", optIn: token.OptInHLS},
+		"beneath no key":                    {broadcast: "/gamma/cam", optIn: token.OptInABR},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := v.OptInKey(tt.broadcast, tt.optIn)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

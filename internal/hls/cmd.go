@@ -14,6 +14,7 @@ import (
 
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/token"
 
@@ -85,6 +86,10 @@ import (
 //	                     with QUMO_AUTH_KEYS, every request needs a token, as
 //	                     ?jwt=, that may subscribe to its broadcast, carried by
 //	                     the manifests onto every URL they name.
+//	QUMO_USAGE_URL       - where the seconds each broadcast is packaged are
+//	                     reported (usage.HLSPackageSeconds), under the key that
+//	                     holds its opt-in in QUMO_AUTH_KEYS, which it needs
+//	                     (default: none, no reports)
 //	CORS_ALLOWED_ORIGINS - comma-separated origins allowed to fetch manifests
 //	                     and segments, or "*" for any. Unset disables CORS.
 //	                     Required when the player is served from another origin,
@@ -137,10 +142,20 @@ func Run(_ []string) error {
 		return fmt.Errorf("hls: open LEDGER_URI: %w", err)
 	}
 
-	access, accessName, err := viewerAccessFromEnv(ctx)
+	access, accessName, keys, err := viewerAccessFromEnv(ctx)
 	if err != nil {
 		return err
 	}
+	if keys != nil {
+		cfg.keys = keys
+	}
+	cfg.meter, err = meter.FromEnv("hls")
+	if err != nil {
+		return err
+	}
+	// The meter sends what is left once more after every feed has finished
+	// and recorded its close (deferred first, so it runs last).
+	defer cfg.meter.Start()()
 	mux := newStreamMux(liveTimeout, access)
 
 	// fed closes once every announcement's feed has finished.

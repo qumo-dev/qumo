@@ -17,12 +17,15 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/qumo-dev/gomoqt/moqt"
 
+	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/envconfig"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/relaycred"
 	"github.com/qumo-dev/qumo/internal/tlsclient"
 	"github.com/qumo-dev/qumo/token"
+	"github.com/qumo-dev/qumo/usage"
 )
 
 // retryInterval is how long to wait before dialing the relay again, or
@@ -64,6 +67,13 @@ const retryInterval = 2 * time.Second
 //	ABR_PRESET         - the encoder preset (default "veryfast"; empty for none)
 //	QUIC_*             - QUIC transport settings of the session to the relay
 //	                     (quicconfig.FromEnv lists them)
+//	QUMO_USAGE_URL     - where the seconds each broadcast is transcoded are
+//	                     reported (usage.ABRTranscodeSeconds), under the key that
+//	                     holds its opt-in; needs QUMO_AUTH_KEYS (default: none,
+//	                     no reports)
+//	QUMO_AUTH_KEYS     - the key set that names that key, as the relay reads it
+//	                     (a file or URL), with QUMO_AUTH_KEYS_CACHE and
+//	                     QUMO_RELAY_TOKEN as the relay reads them
 //
 // The source video must be H.264 (avc1: AVCC with its configuration in the
 // catalog, or Annex B with its parameter sets in the stream) or VP9, without
@@ -114,12 +124,33 @@ func Run(_ []string) error {
 		d.key = &key
 	}
 
+	m, err := meter.FromEnv("abr")
+	if err != nil {
+		return err
+	}
+	// The meter sends what is left once more after every pipeline has
+	// stopped and recorded its close.
+	defer m.Start()()
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	t := &Transcoder{
 		Suffix: suffix,
 		Config: cfg,
+		Meter:  m,
+	}
+	if m != nil {
+		v, err := auth.NewVerifier(auth.VerifierConfig{
+			Keys:      os.Getenv("QUMO_AUTH_KEYS"),
+			KeysCache: os.Getenv("QUMO_AUTH_KEYS_CACHE"),
+			Token:     os.Getenv("QUMO_RELAY_TOKEN"),
+		})
+		if err != nil {
+			return fmt.Errorf("abr: %w", err)
+		}
+		go v.Run(ctx)
+		t.Keys = v
 	}
 	slog.Info("abr: starting", "relay", relaycred.RelayName(relayURL), "opt_in", token.ABRDirectory, "suffix", suffix,
 		"ladder", envconfig.String("ABR_LADDER", DefaultLadder), "codec", cfg.Encoder.Codec)
@@ -191,7 +222,20 @@ type Transcoder struct {
 	Suffix string
 	// Config is what each pipeline makes of its source.
 	Config Config
+	// Meter, when set with Keys, reports the seconds each broadcast is
+	// transcoded (usage.ABRTranscodeSeconds), under the key Keys names as
+	// holding its opt-in.
+	Meter *meter.Reporter
+	// Keys names the key that holds a broadcast's ABR opt-in.
+	Keys optInKeys
 }
+
+// optInKeys names the key that holds a broadcast's opt-in (auth.Verifier).
+type optInKeys interface {
+	OptInKey(broadcast moqt.BroadcastPath, o token.OptIn) (string, bool)
+}
+
+var _ optInKeys = (*auth.Verifier)(nil)
 
 // Serve transcodes the broadcasts opted in beneath token.ABRDirectory on
 // sess, publishing the ABR broadcasts on mux, the TrackMux sess was dialed
@@ -247,11 +291,22 @@ func optedIn(optIn moqt.BroadcastPath) (moqt.BroadcastPath, bool) {
 }
 
 // transcode runs the pipeline for src, opted in as optIn, until ctx ends,
-// restarting it when it fails while the opt-in is still announced.
+// restarting it when it fails while the opt-in is still announced. The time
+// a pipeline publishes the ABR broadcast is reported, from the first, not the
+// time it takes to reach the source or between restarts.
 func (t *Transcoder) transcode(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src, dst moqt.BroadcastPath) {
+	var span *meter.Span // opened as the first pipeline publishes
+	defer func() { span.End() }()
+	published := func() {
+		if span == nil {
+			span = t.span(src)
+		}
+		span.Resume()
+	}
 	for {
 		slog.Info("abr: transcoding", "opt_in", optIn, "source", src, "abr", dst)
-		err := run(ctx, sess, mux, optIn, src, dst, t.Config)
+		err := run(ctx, sess, mux, optIn, src, dst, t.Config, published)
+		span.Pause()
 		if ctx.Err() != nil {
 			slog.Info("abr: opt-in ended", "opt_in", optIn)
 			return
@@ -274,4 +329,19 @@ func (t *Transcoder) transcode(ctx context.Context, sess *moqt.Session, mux *moq
 		case <-time.After(retryInterval):
 		}
 	}
+}
+
+// span reports how long src is transcoded, under the key that holds its
+// opt-in: nil, which reports nothing, without a meter or when no key holds
+// it.
+func (t *Transcoder) span(src moqt.BroadcastPath) *meter.Span {
+	if t.Meter == nil || t.Keys == nil {
+		return nil
+	}
+	kid, ok := t.Keys.OptInKey(src, token.OptInABR)
+	if !ok {
+		slog.Warn("abr: no key in the key set holds the opt-in; its transcoding is not reported", "source", src)
+		return nil
+	}
+	return t.Meter.StartSpan(kid, string(src), usage.ABRTranscodeSeconds)
 }
