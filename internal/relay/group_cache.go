@@ -190,6 +190,8 @@ func (gc *groupCache) incrRef() {
 func (gc *groupCache) append(f *moqt.Frame, pool *FramePool) {
 	clone := pool.Get()
 	_, _ = f.WriteTo(clone)
+	// WriteTo copies the body alone.
+	clone.Timestamp = f.Timestamp
 
 	// A concurrent reader may see count past a slot before the Store below; it
 	// reads that slot as nil (not ready) and waits.
