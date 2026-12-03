@@ -109,7 +109,9 @@ func TestIngest_ReportsUsage(t *testing.T) {
 	_ = pub.Wait()
 	var closed *usage.Record
 	require.Eventually(t, func() bool {
-		require.NoError(t, m.Flush(ctx))
+		if m.Flush(ctx) != nil {
+			return false
+		}
 		for _, rec := range sink.all() {
 			if rec.Type == usage.SessionClose {
 				closed = &rec

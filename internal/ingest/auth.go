@@ -96,8 +96,9 @@ func authorizeAny(authorize PublishAuthorizer, credentials []string, path moqt.B
 // offers, that a publisher with credentials may publish the opt-in of:
 // authorize is asked for the opt-in's path, beneath the egress's directory,
 // and a nil authorize accepts every one. When streamKeyID is non-empty, only an
-// opt-in credential signed by that same key is accepted, matching the relay's
-// ticket rule so opted-in time is billed to the publisher's key. Each opt-in
+// opt-in credential signed by that same key is accepted, as the relay accepts
+// a ticket only from the key of the session's credential: a stream's
+// credentials all come from one key, its publisher's. Each opt-in
 // is withdrawn when its permission lapses or sess closes; a refused one leaves
 // the broadcast as it is.
 func optIn(sess *Session, authorize PublishAuthorizer, credentials []string, optIns []token.OptIn, streamKeyID string) {
