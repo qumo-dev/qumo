@@ -486,4 +486,24 @@ var (
 		},
 		[]string{"result"},
 	)
+
+	// metricSessionRTTP95Seconds reports the 95th-percentile RTT across active
+	// MoQT sessions reporting positive RTT over the last stats sweep. NaN when
+	// no active session reports a positive RTT.
+	metricSessionRTTP95Seconds = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "session_rtt_p95_seconds",
+		Help:      "95th-percentile RTT in seconds across active MoQT sessions over the last stats sweep. NaN while no active session reports a positive RTT.",
+	})
+
+	// metricConnPacketLossRatio reports the mean cumulative packet loss ratio
+	// (PacketsLost / PacketsSent) across active inbound native-QUIC connections
+	// over the last stats sweep. NaN when none report PacketsSent > 0.
+	metricConnPacketLossRatio = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "conn_packet_loss_ratio",
+		Help:      "Mean cumulative packet loss ratio across active native-QUIC connections over the last stats sweep. NaN while none report sent packets.",
+	})
 )

@@ -67,6 +67,8 @@ func TestMetrics_Lint(t *testing.T) {
 		metricSessionRTTHistogram,
 		metricGroupDeliveryHistogram,
 		metricSubscribeErrorsTotal,
+		metricSessionRTTP95Seconds,
+		metricConnPacketLossRatio,
 	}
 
 	for _, m := range metrics {
