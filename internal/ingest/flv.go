@@ -424,8 +424,44 @@ func IsAudioSequenceHeader(data []byte) bool {
 // unit. It handles the basic profile_idc cases; for unusual cropping or
 // frame_mbs_only_flag=0, the returned dimensions may be approximate.
 func parseSPSDimensions(sps []byte) (width, height int) {
+	width, height, _ = parseSPS(sps)
+	return width, height
+}
+
+// parseSPSFramerate returns the frame rate an H.264 SPS NAL unit declares in
+// its VUI timing information, rounded to the nearest, and false when it
+// declares none or one outside 1 to 1000 frames a second.
+func parseSPSFramerate(sps []byte) (int64, bool) {
+	_, _, fps := parseSPS(sps)
+	return fps, fps >= 1 && fps <= 1000
+}
+
+// unescapeRBSP removes the emulation prevention bytes from a NAL unit: the
+// 0x03 of every 0x00 0x00 0x03 sequence.
+func unescapeRBSP(nal []byte) []byte {
+	out := make([]byte, 0, len(nal))
+	zeros := 0
+	for _, b := range nal {
+		if zeros >= 2 && b == 0x03 {
+			zeros = 0
+			continue
+		}
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// parseSPS returns the width and height an H.264 SPS NAL unit declares, and
+// the frame rate of its VUI timing information, rounded to the nearest, or 0.
+func parseSPS(sps []byte) (width, height int, fps int64) {
+	sps = unescapeRBSP(sps)
 	if len(sps) < 4 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	r := &bitReader{data: sps, off: 0}
 
@@ -506,7 +542,44 @@ func parseSPSDimensions(sps []byte) (width, height int) {
 	height = (2 - int(frameMbsOnlyFlag)) * int(picHeightMapUnits) * 16
 	height -= (cropTop + cropBottom) * 2
 
-	return width, height
+	if r.readBits(1) == 1 { // vui_parameters_present_flag
+		fps = parseVUIFramerate(r)
+	}
+	return width, height, fps
+}
+
+// parseVUIFramerate reads an SPS's vui_parameters up to its timing
+// information and returns the frame rate it declares, rounded to the nearest,
+// or 0 when it declares none. A frame is two fields of num_units_in_tick, so
+// the rate is time_scale / (2 * num_units_in_tick) (H.264 Annex E).
+func parseVUIFramerate(r *bitReader) int64 {
+	if r.readBits(1) == 1 { // aspect_ratio_info_present_flag
+		if r.readBits(8) == 255 { // aspect_ratio_idc: Extended_SAR
+			r.skip(32) // sar_width, sar_height
+		}
+	}
+	if r.readBits(1) == 1 { // overscan_info_present_flag
+		r.skip(1) // overscan_appropriate_flag
+	}
+	if r.readBits(1) == 1 { // video_signal_type_present_flag
+		r.skip(4)               // video_format, video_full_range_flag
+		if r.readBits(1) == 1 { // colour_description_present_flag
+			r.skip(24) // colour_primaries, transfer_characteristics, matrix_coefficients
+		}
+	}
+	if r.readBits(1) == 1 { // chroma_loc_info_present_flag
+		r.readExpGolomb() // chroma_sample_loc_type_top_field
+		r.readExpGolomb() // chroma_sample_loc_type_bottom_field
+	}
+	if r.readBits(1) == 0 { // timing_info_present_flag
+		return 0
+	}
+	units := int64(r.readBits(32)) // num_units_in_tick
+	scale := int64(r.readBits(32)) // time_scale
+	if units == 0 || scale == 0 {
+		return 0
+	}
+	return (scale + units) / (2 * units)
 }
 
 // bitReader reads bits from a byte slice. It is designed for SPS parsing

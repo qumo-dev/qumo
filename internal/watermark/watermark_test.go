@@ -125,3 +125,15 @@ func TestThresholds_Ordered(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_CPUPercent(t *testing.T) {
+	for _, value := range []string{"", "0", "75", "90"} {
+		_, err := Parse(EnvMaxCPUPercent, value)
+		assert.NoError(t, err, value)
+	}
+	for _, value := range []string{"91", "100"} {
+		_, err := Parse(EnvMaxCPUPercent, value)
+		assert.ErrorContains(t, err, EnvMaxCPUPercent, value)
+	}
+	assert.Less(t, Ceiling(maxCPUPercent), int64(100), "the highest watermark still refuses before the host is full")
+}

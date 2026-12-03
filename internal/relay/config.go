@@ -36,6 +36,10 @@ type Config struct {
 	// DefaultGroupCacheSize.
 	GroupCacheSize int
 
+	// MaxGroupBytes bounds the memory one group takes in the cache. A group
+	// that would go past it is aborted. ≤0 falls back to DefaultMaxGroupBytes.
+	MaxGroupBytes int
+
 	// FrameCapacity is the capacity (bytes) of recycled frame buffers. ≤0
 	// falls back to DefaultFramePool (DefaultNewFrameCapacity).
 	FrameCapacity int
@@ -78,6 +82,12 @@ type Config struct {
 	// an edge's, so that a hub feeding its edges sends new clients to them.
 	// Zero or less is no limit.
 	MaxEgressKbps int64
+
+	// MaxCPUPercent is the share of the host's CPU, in percent of all of it,
+	// at which the relay is full, with the same ceiling 10% above it. It
+	// bounds what neither of the others does: streams small enough to fill
+	// the CPU before the line. Zero or less is no limit. Linux only.
+	MaxCPUPercent int64
 }
 
 // Peer represents a remote relay to connect to for announce discovery.

@@ -82,7 +82,7 @@ func TestRetryAfter(t *testing.T) {
 }
 
 func TestLoadMonitor_Tick_EgressRate(t *testing.T) {
-	m := newLoadMonitor(0, 0)
+	m := newLoadMonitor(0, 0, 0)
 	start := time.Unix(1_000_000, 0)
 
 	m.tick(start, 0)
@@ -100,11 +100,11 @@ func TestLoadMonitor_Tick_EgressRate(t *testing.T) {
 		m.tick(start.Add(time.Duration(2*i)*time.Second), total)
 	}
 	assert.Equal(t, int64(1000), m.egressKbps.Load())
-	assert.LessOrEqual(t, len(m.samples), int(egressWindow/loadTick)+1, "samples are bounded by the window")
+	assert.LessOrEqual(t, len(m.samples), int(loadWindow/loadTick)+1, "samples are bounded by the window")
 }
 
 func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
-	m := newLoadMonitor(0, 1000) // full at 1,000 kbit/s, refusing from 1,100
+	m := newLoadMonitor(0, 1000, 0) // full at 1,000 kbit/s, refusing from 1,100
 	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
 	at := time.Unix(1_000_000, 0)
 	total := int64(0)
@@ -152,7 +152,7 @@ func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
 }
 
 func TestLoadMonitor_Reserve_ClientSessions(t *testing.T) {
-	m := newLoadMonitor(10, 0) // full at 10, refusing from 11
+	m := newLoadMonitor(10, 0, 0) // full at 10, refusing from 11
 	var releases []func()
 	for range 11 {
 		release, ok := m.reserve()
@@ -174,7 +174,7 @@ func TestLoadMonitor_Reserve_ClientSessions(t *testing.T) {
 }
 
 func TestLoadMonitor_Reserve_Concurrent(t *testing.T) {
-	m := newLoadMonitor(100, 0) // refusing from 110
+	m := newLoadMonitor(100, 0, 0) // refusing from 110
 	var got atomic.Int64
 	var wg sync.WaitGroup
 	for range 500 {
@@ -281,7 +281,7 @@ func TestNewLoadMonitor_Limits(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			m := newLoadMonitor(tt.maxSessions, tt.maxEgress)
+			m := newLoadMonitor(tt.maxSessions, tt.maxEgress, 0)
 			for range tt.reservations {
 				_, ok := m.reserve()
 				require.True(t, ok)
@@ -311,7 +311,7 @@ func TestServer_AdmitClient_NoConfig(t *testing.T) {
 // Two ticks at the same instant measure no rate rather than divide by zero,
 // and a window with no new bytes measures zero.
 func TestLoadMonitor_Tick_NoElapsedTime(t *testing.T) {
-	m := newLoadMonitor(0, 1000)
+	m := newLoadMonitor(0, 1000, 0)
 	at := time.Unix(1_000_000, 0)
 
 	m.tick(at, 1_000_000)
@@ -322,7 +322,7 @@ func TestLoadMonitor_Tick_NoElapsedTime(t *testing.T) {
 	m.tick(at.Add(loadTick), 2_000_000)
 	assert.Equal(t, int64(4000), m.egressKbps.Load())
 
-	m.tick(at.Add(egressWindow+2*loadTick), 2_000_000)
+	m.tick(at.Add(loadWindow+2*loadTick), 2_000_000)
 	assert.Zero(t, m.egressKbps.Load(), "no bytes across a whole window: zero")
 }
 
@@ -335,11 +335,13 @@ func TestRun_RefusesInvalidWatermark(t *testing.T) {
 		"client sessions not a number": {key: "MAX_CLIENT_SESSIONS", value: "many"},
 		"egress negative":              {key: "MAX_EGRESS_KBPS", value: "-1"},
 		"egress with a unit":           {key: "MAX_EGRESS_KBPS", value: "80M"},
+		"CPU past the highest":         {key: "MAX_CPU_PERCENT", value: "91"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MAX_CLIENT_SESSIONS", "")
 			t.Setenv("MAX_EGRESS_KBPS", "")
+			t.Setenv("MAX_CPU_PERCENT", "")
 			t.Setenv(tt.key, tt.value)
 
 			err := Run(nil)

@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"errors"
+	"io"
 	"iter"
 	"log/slog"
 	"sync"
@@ -12,45 +14,70 @@ import (
 // frameSource is satisfied by *moqt.GroupReader and can be implemented by
 // test fakes to exercise fill without a real MoQT connection.
 type frameSource interface {
-	Frames(buf *moqt.Frame) iter.Seq[*moqt.Frame]
+	// ReadFrame reads the next frame into buf. io.EOF is the clean end of the
+	// group; any other error, such as a reset, ends it early.
+	ReadFrame(buf *moqt.Frame) error
+	// CancelRead tells upstream to stop sending the group.
+	CancelRead(code moqt.GroupErrorCode)
 }
+
+var _ frameSource = (*moqt.GroupReader)(nil)
+
+// Reasons in metricGroupsAbortedTotal.
+const (
+	abortLimit    = "limit"
+	abortUpstream = "upstream"
+)
 
 const DefaultGroupCacheSize = 8
 
-// MaxFramesPerGroup is the maximum number of frames allowed in a single group
-// cache. It bounds growth and sizes the per-cache backing array (see groupCache).
-// 256 leaves headroom over a typical ~120-frame (60fps x 2s) video group or a
-// larger A/V group.
-const MaxFramesPerGroup = 256
+// DefaultMaxGroupBytes bounds the memory one group takes in the cache, and so a
+// track's ring to its size times that. It is a ceiling, not an allocation: a
+// group takes what its frames take. 64 MiB holds an 8 to 10 s GOP of a 4K
+// stream at 40 to 50 Mbit/s, so a legitimate long-GOP stream is not aborted
+// for every viewer.
+//
+// Memory is not bounded per track on top: evicted groups stay while a slow
+// subscriber reads them, so such a limit would let a few subscribers that stop
+// reading get the track's new groups aborted for everyone.
+const DefaultMaxGroupBytes = 64 << 20
+
+// frameOverhead is charged per frame on top of its buffer, so frames with no
+// payload are bounded too.
+const frameOverhead = 64
+
+// frameBlockSize is the number of frames a block holds: a typical video group
+// (60 fps x 2 s) fits in the first.
+const frameBlockSize = 256
+
+// frameBlock is a run of frame slots. Blocks are linked rather than
+// reallocated, so a slot never moves once a reader can see it.
+type frameBlock struct {
+	slots [frameBlockSize]atomic.Pointer[moqt.Frame]
+	next  atomic.Pointer[frameBlock]
+}
 
 type groupCache struct {
-	// slots is a fixed, pre-allocated backing array of per-frame atomic pointers
-	// (length exactly MaxFramesPerGroup), reused across group generations via the
-	// ring's gcPool — never reallocated on the append path. Together with count
-	// it forms a lock-free append-only vector: append reserves a slot by
-	// CAS-incrementing count (the published length), then Stores its clone into
-	// that slot; next Loads a slot. This replaces the former
-	// atomic.Pointer[[]*Frame] copy-on-write scheme, which rebuilt the whole
-	// snapshot on every append — O(N^2) pointer copies and one slice allocation
-	// per frame across an N-frame group. The new scheme is O(1) per append with
-	// zero per-append allocation, and reads remain a single atomic load.
+	// head is the first block of a lock-free append-only list of per-frame
+	// atomic pointers, reused across group generations via the ring's gcPool.
+	// append reserves a slot by incrementing count (the published length), then
+	// Stores its clone into that slot; readers Load slots. Appends and reads
+	// take no lock, and a block is allocated only every frameBlockSize frames.
 	//
-	// Concurrency: appends are concurrency-safe (the CAS on count reserves a
+	// Concurrency: appends are concurrency-safe (the add to count reserves a
 	// unique slot per appender, so no frame is lost or overwritten) and
 	// data-race-free (count and each slot are accessed only through atomics, and
 	// distinct slots are distinct memory locations). In production, append is
 	// single-writer per cache (one fill goroutine), so slots fill in order.
-	slots []atomic.Pointer[moqt.Frame]
+	head frameBlock
 	// count is the number of reserved slots: the append reservation counter (each
-	// append CAS-increments it to claim a unique slot) and the number of slots
+	// append increments it to claim a unique slot) and the number of slots
 	// snapshot/releaseCache scan. It is NOT on the read path — readers (next)
 	// detect availability from the slot itself, since an unstored or beyond-count
 	// slot is nil (slots[i] != nil implies i < count: slots go non-nil only after
 	// append advances count past them, and count only drops in resetForReuse,
 	// which nils the slots in the same pass). So a reserved-but-not-yet-Stored
-	// slot reads back nil and the egress loop waits for the next broadcast. count
-	// is kept in [0, MaxFramesPerGroup] by the CAS in append, so it never exceeds
-	// len(slots).
+	// slot reads back nil and the egress loop waits for the next broadcast.
 	count atomic.Int32
 
 	// seq is the group's sequence as its publisher numbered it, and pos its
@@ -59,10 +86,19 @@ type groupCache struct {
 	// sequences have gaps, so the ring is addressed by pos alone.
 	seq      moqt.GroupSequence
 	pos      ringPosition
-	complete atomic.Bool // True when all frames have been added
+	complete atomic.Bool // True when no more frames will be added
+	aborted  atomic.Bool // True when the group ended early; set before complete
+	// abortCode is what a subscriber's stream of an aborted group is reset
+	// with: upstream's code, or GroupTooLarge for the relay's own limit. Set before
+	// aborted.
+	abortCode atomic.Uint32
 	refCount atomic.Int32
 	evicted  atomic.Bool
 	released atomic.Bool
+
+	// bytes is what the group is charged against maxGroupBytes. Only the
+	// filler uses it.
+	bytes int64
 
 	// highestSeq is the highest sequence among this group and every group
 	// reserved before it. Groups arrive out of sequence order, so egress uses
@@ -95,27 +131,35 @@ type groupCache struct {
 	lastEndNano atomic.Int64
 }
 
-// newGroupCache allocates a groupCache whose slot backing array is exactly
-// MaxFramesPerGroup long. That is the only correct size: append is hard-limited
-// to MaxFramesPerGroup frames, so the array never needs to be larger (extra
-// slots would be dead) and must not be smaller (append would index out of
-// range). All construction goes through here or through groupRing.gcPool.New.
 func newGroupCache(seq moqt.GroupSequence) *groupCache {
-	return &groupCache{
-		seq:   seq,
-		slots: make([]atomic.Pointer[moqt.Frame], MaxFramesPerGroup),
-	}
+	return &groupCache{seq: seq}
 }
 
-// resetForReuse clears the slot array and count so the cache can be reused for a
-// new group generation. Called only on a cache that no reader can observe (during
-// ring.reserve init and releaseCache). It reuses the backing array — no
-// allocation — unlike the previous scheme, which allocated a fresh slice.
-func (gc *groupCache) resetForReuse() {
-	n := int(gc.count.Load())
-	for i := range n {
-		gc.slots[i].Store(nil)
+// slot returns the slot of frame n, linking the blocks up to it.
+func (gc *groupCache) slot(n int) *atomic.Pointer[moqt.Frame] {
+	b := &gc.head
+	for ; n >= frameBlockSize; n -= frameBlockSize {
+		next := b.next.Load()
+		if next == nil {
+			next = new(frameBlock)
+			if !b.next.CompareAndSwap(nil, next) {
+				next = b.next.Load() // another appender linked it first
+			}
+		}
+		b = next
 	}
+	return &b.slots[n]
+}
+
+// resetForReuse clears the slots and count so the cache can be reused for a new
+// group generation. Called only on a cache that no reader can observe (during
+// ring.reserve init and releaseCache). It keeps the first block and drops the
+// others.
+func (gc *groupCache) resetForReuse() {
+	for i := range min(int(gc.count.Load()), frameBlockSize) {
+		gc.head.slots[i].Store(nil)
+	}
+	gc.head.next.Store(nil)
 	gc.count.Store(0)
 }
 
@@ -129,58 +173,62 @@ func (gc *groupCache) markComplete() {
 	gc.complete.Store(true)
 }
 
+// abort marks the group as ended early: no more frames follow, and those held
+// are not the whole group. Subscribers' streams of it are reset with code.
+func (gc *groupCache) abort(code moqt.GroupErrorCode) {
+	gc.abortCode.Store(uint32(code))
+	gc.aborted.Store(true)
+	gc.complete.Store(true)
+}
+
+// isAborted returns true if the group ended early.
+func (gc *groupCache) isAborted() bool {
+	return gc.aborted.Load()
+}
+
+// abortedWith returns the code an aborted group's streams are reset with.
+func (gc *groupCache) abortedWith() moqt.GroupErrorCode {
+	return moqt.GroupErrorCode(gc.abortCode.Load())
+}
+
 func (gc *groupCache) incrRef() {
 	gc.refCount.Add(1)
 }
 
 // append clones f into the cache using pool. It is thread-safe and safe to call
-// concurrently: each appender reserves a unique slot via a compare-and-swap on
-// count, so concurrent appends never lose or overwrite a frame — at O(1) cost
-// per append (no snapshot copy). count and the reserved slot are accessed only
-// through atomics, so concurrent next() readers are data-race-free.
+// concurrently: each appender reserves a unique slot by incrementing count, so
+// concurrent appends never lose or overwrite a frame. count and the reserved
+// slot are accessed only through atomics, so concurrent readers are
+// data-race-free.
 func (gc *groupCache) append(f *moqt.Frame, pool *FramePool) {
-	// Fast path: if the group is already full, bail before paying for the clone.
-	// Re-checked under the CAS below; skipping the pool.Get/WriteTo on the common
-	// at-limit path avoids a wasted frame copy.
-	if int(gc.count.Load()) >= MaxFramesPerGroup {
-		slog.Warn("group exceeded max frame limit", "seq", gc.seq, "max", MaxFramesPerGroup)
-		return
-	}
-
-	// Clone before reserving; the clone is reused across CAS retries.
 	clone := pool.Get()
 	_, _ = f.WriteTo(clone)
+	// WriteTo copies the body alone.
+	clone.Timestamp = f.Timestamp
 
-	for {
-		n := int(gc.count.Load())
-		if n >= MaxFramesPerGroup {
-			pool.Put(clone) // raced past the limit between the fast check and here
-			slog.Warn("group exceeded max frame limit", "seq", gc.seq, "max", MaxFramesPerGroup)
-			return
-		}
-		// Reserve slot n by publishing count = n+1. The CAS guarantees a unique
-		// slot per appender and keeps count in [0, MaxFramesPerGroup], so slot n
-		// is always in range. A concurrent reader may briefly see count = n+1
-		// before the Store below; it reads slot n as nil (not-ready) and waits.
-		if gc.count.CompareAndSwap(int32(n), int32(n+1)) {
-			gc.slots[n].Store(clone)
-			return
-		}
-		// Lost the CAS to another appender; retry (clone is still ours).
-	}
+	// A concurrent reader may see count past a slot before the Store below; it
+	// reads that slot as nil (not ready) and waits.
+	n := int(gc.count.Add(1)) - 1
+	gc.slot(n).Store(clone)
 }
 
 // next returns the frame at index, or nil if the index is out of range or its
 // slot has not been stored yet — unfilled and beyond-count slots are both nil, so
 // a reader detects "not available" from the slot itself without consulting count.
-// Lock-free: a single atomic load of the slot (the len bound is a plain compare
-// against the fixed backing array). Slots are only ever published through
-// atomics, so this is data-race-free under the Go memory model.
+// Lock-free: slots are only ever published through atomics, so this is
+// data-race-free under the Go memory model. It walks the blocks before index;
+// frames reads a group in order without walking again.
 func (gc *groupCache) next(index int) *moqt.Frame {
-	if index < 0 || index >= len(gc.slots) {
+	if index < 0 {
 		return nil
 	}
-	return gc.slots[index].Load()
+	b := &gc.head
+	for ; index >= frameBlockSize; index -= frameBlockSize {
+		if b = b.next.Load(); b == nil {
+			return nil
+		}
+	}
+	return b.slots[index].Load()
 }
 
 // frames yields the group's frames in order for use with range-over-func. When
@@ -191,15 +239,30 @@ func (gc *groupCache) next(index int) *moqt.Frame {
 // and completion; the caller owns the wakeup/cancellation policy via wait.
 func (gc *groupCache) frames(wait func() bool) iter.Seq[*moqt.Frame] {
 	return func(yield func(*moqt.Frame) bool) {
-		for i := 0; ; {
-			if frame := gc.next(i); frame != nil {
+		b, i := &gc.head, 0
+		for {
+			// Read complete before the slot: the filler appends its last frame
+			// before marking the group complete, so a slot that is empty after
+			// complete was seen set has no frame. Read the other way round, the
+			// last frame could land between the two reads and be lost.
+			complete := gc.isComplete()
+			if i == frameBlockSize {
+				if next := b.next.Load(); next != nil {
+					b, i = next, 0
+				}
+			}
+			var frame *moqt.Frame
+			if i < frameBlockSize {
+				frame = b.slots[i].Load()
+			}
+			if frame != nil {
 				if !yield(frame) {
 					return
 				}
 				i++
 				continue
 			}
-			if gc.isComplete() || !wait() {
+			if complete || !wait() {
 				return
 			}
 		}
@@ -211,6 +274,8 @@ func newGroupRing(size int, pool *FramePool) *groupRing {
 		caches: make([]atomic.Pointer[groupCache], size),
 		pool:   pool,
 		size:   size,
+
+		maxGroupBytes: DefaultMaxGroupBytes,
 	}
 	ring.gcPool.New = func() any {
 		return newGroupCache(0)
@@ -233,6 +298,10 @@ type groupRing struct {
 	pos    atomic.Uint64
 	gcPool sync.Pool
 
+	// maxGroupBytes bounds what one group is charged. Set before the first
+	// reserve.
+	maxGroupBytes int64
+
 	// maxSeq is the highest group sequence reserved so far. Only reserve
 	// uses it; readers see it through each cache's highestSeq, which is
 	// published with the cache. Atomic only so the multi-writer reserve
@@ -251,6 +320,9 @@ func (ring *groupRing) reserve(seq moqt.GroupSequence) *groupCache {
 	cache := ring.gcPool.Get().(*groupCache)
 	cache.seq = seq
 	cache.complete.Store(false)
+	cache.aborted.Store(false)
+	cache.abortCode.Store(0)
+	cache.bytes = 0
 	cache.refCount.Store(1) // 1 reference for the in-flight filler
 	cache.evicted.Store(false)
 	cache.released.Store(false)
@@ -305,11 +377,30 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 	defer ring.decrRef(cache) // filler completes and releases its reference
 
 	frameCount := 0
-	for frame := range group.Frames(buf) {
+	for {
+		err := group.ReadFrame(buf)
+		if errors.Is(err, io.EOF) {
+			cache.markComplete()
+			break
+		}
+		if err != nil {
+			slog.Debug("group ended early upstream", "seq", cache.seq, "frames", frameCount, "error", err)
+			metricGroupsAbortedTotal.WithLabelValues(abortUpstream).Inc()
+			cache.abort(upstreamResetCode(err))
+			break
+		}
+		if !ring.charge(cache, buf) {
+			slog.Warn("group exceeded the relay's cache limit; aborting it",
+				"seq", cache.seq, "frames", frameCount, "group_bytes", cache.bytes, "max_group_bytes", ring.maxGroupBytes)
+			metricGroupsAbortedTotal.WithLabelValues(abortLimit).Inc()
+			group.CancelRead(moqt.GroupTooLargeErrorCode)
+			cache.abort(moqt.GroupTooLargeErrorCode)
+			break
+		}
 		frameCount++
-		n := frame.Len()
+		n := buf.Len()
 		t0 := ring.stages.now()
-		cache.append(frame, ring.pool)
+		cache.append(buf, ring.pool)
 		ring.stages.ingressFrame(t0)
 		// Stamp the first-broadcast instant (splits ring residence into fill vs
 		// egress-wake latency); onFrame triggers the broadcast right after.
@@ -319,10 +410,31 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 		}
 	}
 	slog.Debug("group cached", "seq", cache.seq, "frames", frameCount)
-	cache.markComplete()
 	if onFrame != nil {
 		onFrame(0) // signals group completion; no new bytes
 	}
+}
+
+// upstreamResetCode returns the code upstream reset a group with, so
+// subscribers get the publisher's reason. A group cut off another way, such as
+// by its session ending, is Internal.
+func upstreamResetCode(err error) moqt.GroupErrorCode {
+	if ge, ok := errors.AsType[*moqt.GroupError](err); ok {
+		return ge.GroupErrorCode()
+	}
+	return moqt.InternalGroupErrorCode
+}
+
+// charge counts f against the limit of cache's group. It returns false when f
+// would put the group past it. A frame is charged at least the pool's buffer,
+// which is what holds it.
+func (ring *groupRing) charge(cache *groupCache, f *moqt.Frame) bool {
+	n := int64(max(f.Len(), ring.pool.Capacity)) + frameOverhead
+	if cache.bytes+n > ring.maxGroupBytes {
+		return false
+	}
+	cache.bytes += n
+	return true
 }
 
 // get returns the group reserved at pos with a reference held, or nil when the
@@ -369,13 +481,15 @@ func (ring *groupRing) releaseCache(gc *groupCache) {
 	// about frame contents, which the pool resets on Get (FramePool.Get →
 	// frame.Reset).
 	n := int(gc.count.Load())
-	for i := range n {
-		if f := gc.slots[i].Load(); f != nil {
-			ring.pool.Put(f)
+	for b := &gc.head; b != nil && n > 0; b = b.next.Load() {
+		for i := range min(n, frameBlockSize) {
+			if f := b.slots[i].Load(); f != nil {
+				ring.pool.Put(f)
+			}
 		}
-		gc.slots[i].Store(nil)
+		n -= frameBlockSize
 	}
-	gc.count.Store(0)
+	gc.resetForReuse()
 
 	ring.gcPool.Put(gc)
 }

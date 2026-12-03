@@ -133,17 +133,18 @@ func TestGroupExpiry_Open_CapsStreams(t *testing.T) {
 
 func TestSubscriberMaxLatency(t *testing.T) {
 	tests := map[string]struct {
-		requestedMs uint64
-		want        time.Duration
+		requested time.Duration
+		want      time.Duration
 	}{
-		"0 is unset and gets the relay's": {requestedMs: 0, want: relayMaxLatency},
-		"a shorter one is kept":           {requestedMs: 100, want: 100 * time.Millisecond},
-		"the relay's exactly":             {requestedMs: 400, want: relayMaxLatency},
-		"a longer one is capped":          {requestedMs: 60_000, want: relayMaxLatency},
+		"0 is unset and gets the relay's": {requested: 0, want: relayMaxLatency},
+		"a shorter one is kept":           {requested: 100 * time.Millisecond, want: 100 * time.Millisecond},
+		"the relay's exactly":             {requested: 400 * time.Millisecond, want: relayMaxLatency},
+		"a longer one is capped":          {requested: time.Minute, want: relayMaxLatency},
+		"a negative one is unset":         {requested: -time.Second, want: relayMaxLatency},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, subscriberMaxLatency(tt.requestedMs))
+			assert.Equal(t, tt.want, subscriberMaxLatency(tt.requested))
 		})
 	}
 }

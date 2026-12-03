@@ -1,0 +1,106 @@
+name: Rebuild Docker Image
+
+# Rebuilds a released tag's image without the layer cache, so its runtime
+# packages are current (a base package with a published fix, such as OpenSSL),
+# and pushes it under the tags the release pushed. The binary is built from the
+# tag's source as the release built it. Run it by hand for a tag whose image
+# scans dirty; a release builds its own image (release.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Released tag to rebuild (for example v0.21.261118)'
+        required: true
+        type: string
+      aliases:
+        description: 'Tags to move to the rebuilt image besides the version: none; minor (major.minor), for the newest release of its minor line; all (major.minor, major and latest), for the newest release'
+        required: true
+        type: choice
+        options: [none, minor, all]
+        default: none
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag }}
+
+jobs:
+  docker:
+    name: Rebuild and Push Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        # SHA: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: Resolve release commit
+        id: rev
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          {
+            echo "tag=$TAG"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "short=$(git rev-parse --short=7 HEAD)"
+            echo "date=$(git log -1 --format=%cI)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=${{ inputs.aliases == 'all' }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.rev.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases != 'none' }}
+            type=semver,pattern={{major}},value=${{ steps.rev.outputs.tag }},enable=${{ inputs.aliases == 'all' }}
+            type=raw,value=sha-${{ steps.rev.outputs.short }}
+
+      # No cache at all: the tag's Dockerfile may predate the named runtime
+      # stage that no-cache-filters needs.
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          no-cache: true
+          pull: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.rev.outputs.tag }}
+            COMMIT=${{ steps.rev.outputs.sha }}
+            BUILD_DATE=${{ steps.rev.outputs.date }}
+
+      - name: Scan the rebuilt image
+        # SHA: aquasecurity/trivy-action@0.35.0 (commit 57a97c7), as docker.yml pins it.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ghcr.io/${{ github.repository }}:sha-${{ steps.rev.outputs.short }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: 1

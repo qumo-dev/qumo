@@ -18,13 +18,10 @@ import (
 // Handler serves the opt-in of broadcast, announced as broadcast's path
 // beneath an opt-in directory: it redirects every subscription to broadcast,
 // keeping the track name, and refuses a subscriber that does not follow
-// redirects with NOT_FOUND. An egress follows a redirect only to broadcast.
+// redirects with NOT_FOUND (moqt.RedirectHandler). An egress follows a
+// redirect only to broadcast. It panics if broadcast is not a valid path.
 func Handler(broadcast moqt.BroadcastPath) moqt.TrackHandler {
-	return moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) {
-		if err := tw.Redirect(tw.Context(), moqt.Redirect{BroadcastPath: broadcast}); err != nil {
-			tw.CloseWithError(moqt.SubscribeErrorCodeNotFound)
-		}
-	})
+	return moqt.RedirectHandler(moqt.Redirect{BroadcastPath: broadcast})
 }
 
 // Of returns the egress p opts a broadcast into, when p lies beneath an

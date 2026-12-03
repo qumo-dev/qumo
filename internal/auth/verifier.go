@@ -103,7 +103,7 @@ func (v *Verifier) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { runKeySource(ctx, v.source, &v.store, v.now) })
 	if v.usage != nil {
-		wg.Go(func() { v.usage.run(ctx) })
+		wg.Go(func() { v.usage.meter.Run(ctx) })
 	}
 	wg.Wait()
 }

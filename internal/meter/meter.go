@@ -56,6 +56,9 @@ type Config struct {
 	Token string
 	// Signer, when set, signs each request with the server's identity.
 	Signer *reqsign.Signer
+	// BeforeFlush, when set, is called at the start of each Flush: the place
+	// to Forget sessions, as none is then forgotten with its usage in flight.
+	BeforeFlush func()
 }
 
 // total is one key's running total for this run, and what the receiver has
@@ -63,7 +66,6 @@ type Config struct {
 type total struct {
 	metrics  map[string]int64
 	reported map[string]int64
-	sent     bool // reported at least once
 }
 
 // A Reporter sends usage records to a usage URL. Its methods are safe for
@@ -74,6 +76,8 @@ type Reporter struct {
 	token  string
 	signer *reqsign.Signer // nil: requests are not signed
 	client *http.Client
+	// beforeFlush is Config.BeforeFlush.
+	beforeFlush func()
 	// refusals logs the receiver's 401s, the first of a run only.
 	refusals reqsign.Refusals
 	// runID names this run of the server in its totals: a restarted server
@@ -94,15 +98,16 @@ func New(cfg Config) (*Reporter, error) {
 		return nil, err
 	}
 	return &Reporter{
-		name:   cfg.Name,
-		url:    cfg.URL,
-		token:  cfg.Token,
-		signer: cfg.Signer,
-		client: reqsign.NoRedirectClient(sendTimeout),
-		runID:  rand.Text(),
-		live:   map[string]string{},
-		latest: map[string]usage.Record{},
-		totals: map[string]*total{},
+		name:        cfg.Name,
+		url:         cfg.URL,
+		token:       cfg.Token,
+		signer:      cfg.Signer,
+		client:      reqsign.NoRedirectClient(sendTimeout),
+		beforeFlush: cfg.BeforeFlush,
+		runID:       rand.Text(),
+		live:        map[string]string{},
+		latest:      map[string]usage.Record{},
+		totals:      map[string]*total{},
 	}, nil
 }
 
@@ -111,7 +116,7 @@ func (r *Reporter) Open(id, kid string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live[id] = kid
-	r.appendEvent(r.record(usage.SessionOpen, id, kid))
+	r.appendEvent(newRecord(usage.SessionOpen, id, kid))
 }
 
 // Report records the cumulative metrics of session id so far: a usage
@@ -123,7 +128,7 @@ func (r *Reporter) Report(id string, metrics map[string]int64) {
 	if !ok {
 		return
 	}
-	rec := r.record(usage.Usage, id, kid)
+	rec := newRecord(usage.Usage, id, kid)
 	rec.Metrics = maps.Clone(metrics)
 	r.latest[id] = rec
 }
@@ -140,7 +145,7 @@ func (r *Reporter) Close(id string, metrics map[string]int64, reason string) {
 	}
 	delete(r.live, id)
 	delete(r.latest, id) // the close carries totals at least as large
-	rec := r.record(usage.SessionClose, id, kid)
+	rec := newRecord(usage.SessionClose, id, kid)
 	rec.Metrics = maps.Clone(metrics)
 	rec.Reason = reason
 	r.appendEvent(rec)
@@ -168,12 +173,12 @@ func (r *Reporter) Total(kid string, metrics map[string]int64) {
 	t.metrics = maps.Clone(metrics)
 }
 
-func (r *Reporter) record(typ usage.Type, id, kid string) usage.Record {
-	return usage.Record{Type: typ, SessionID: id, KID: kid, TS: r.timestamp()}
+func newRecord(typ usage.Type, id, kid string) usage.Record {
+	return usage.Record{Type: typ, SessionID: id, KID: kid, TS: timestamp()}
 }
 
 // timestamp is a record's ts: now, to the second.
-func (r *Reporter) timestamp() time.Time {
+func timestamp() time.Time {
 	return time.Now().UTC().Truncate(time.Second)
 }
 
@@ -242,6 +247,9 @@ var errMalformed = errors.New("usage batch malformed")
 // the unsent records back, unless newer ones replaced them, to try again
 // next time.
 func (r *Reporter) Flush(ctx context.Context) error {
+	if r.beforeFlush != nil {
+		r.beforeFlush()
+	}
 	r.mu.Lock()
 	events, latest := r.events, r.latest
 	r.events, r.latest = nil, map[string]usage.Record{}
@@ -250,11 +258,11 @@ func (r *Reporter) Flush(ctx context.Context) error {
 	sending := map[string]map[string]int64{} // by kid
 	var totals []usage.Record
 	for kid, t := range r.totals {
-		if t.sent && maps.Equal(t.metrics, t.reported) {
+		if maps.Equal(t.metrics, t.reported) {
 			continue
 		}
 		totals = append(totals, usage.Record{
-			Type: usage.Viewers, Run: r.runID, KID: kid, Metrics: maps.Clone(t.metrics), TS: r.timestamp(),
+			Type: usage.Viewers, Run: r.runID, KID: kid, Metrics: t.metrics, TS: timestamp(),
 		})
 		sending[kid] = t.metrics
 	}
@@ -307,7 +315,7 @@ func (r *Reporter) acknowledge(batch []usage.Record, sending map[string]map[stri
 			continue
 		}
 		if t := r.totals[rec.KID]; t != nil {
-			t.reported, t.sent = sending[rec.KID], true
+			t.reported = sending[rec.KID]
 		}
 	}
 }
