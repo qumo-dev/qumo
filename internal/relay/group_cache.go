@@ -194,6 +194,11 @@ func (gc *groupCache) next(index int) *moqt.Frame {
 func (gc *groupCache) frames(wait func() bool) iter.Seq[*moqt.Frame] {
 	return func(yield func(*moqt.Frame) bool) {
 		for i := 0; ; {
+			// Read complete before the slot: the filler appends its last frame
+			// before marking the group complete, so a slot that is empty after
+			// complete was seen set has no frame. Read the other way round, the
+			// last frame could land between the two reads and be lost.
+			complete := gc.isComplete()
 			if frame := gc.next(i); frame != nil {
 				if !yield(frame) {
 					return
@@ -201,7 +206,7 @@ func (gc *groupCache) frames(wait func() bool) iter.Seq[*moqt.Frame] {
 				i++
 				continue
 			}
-			if gc.isComplete() || !wait() {
+			if complete || !wait() {
 				return
 			}
 		}

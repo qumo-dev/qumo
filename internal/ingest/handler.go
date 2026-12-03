@@ -515,6 +515,10 @@ func (b *trackBuffer) serve(ctx context.Context, tw *moqt.TrackWriter) {
 
 			frameIdx := 0
 			for {
+				// Read before the frame: the last frame is appended before
+				// the group is marked complete, so reading complete second
+				// could miss it.
+				complete := g.isComplete()
 				f := g.next(frameIdx)
 				if f != nil {
 					if err := gw.WriteFrame(f); err != nil {
@@ -525,7 +529,7 @@ func (b *trackBuffer) serve(ctx context.Context, tw *moqt.TrackWriter) {
 					continue
 				}
 
-				if g.isComplete() {
+				if complete {
 					break
 				}
 

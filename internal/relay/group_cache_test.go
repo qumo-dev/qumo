@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,40 @@ func TestGroupCache_ConcurrentAppend(t *testing.T) {
 	wg.Wait()
 
 	assert.Len(t, collectFrames(gc), goroutines*appendsPerGoroutine)
+}
+
+// A group's last frame is yielded even when it is appended, and the group marked
+// complete, while a reader is between its two reads. No seam opens that window
+// on demand, so the test runs the race until it would have been hit many times:
+// with the reads in the other order, it lost about 1 frame in 20,000 groups.
+func TestGroupCache_Frames_LastFrameBesideCompletion(t *testing.T) {
+	const groups = 400_000
+
+	frame := moqt.NewFrame(8)
+	_, err := frame.Write([]byte{1})
+	require.NoError(t, err)
+
+	lost := 0
+	for range groups {
+		gc := newGroupCache(1)
+		filled := make(chan struct{})
+		go func() {
+			defer close(filled)
+			gc.append(frame, DefaultFramePool)
+			gc.markComplete()
+		}()
+
+		got := 0
+		for range gc.frames(func() bool { runtime.Gosched(); return true }) {
+			got++
+		}
+		<-filled
+		if got != 1 {
+			lost++
+		}
+	}
+
+	assert.Zero(t, lost, "groups whose last frame was not yielded")
 }
 
 func TestGroupCache_IsComplete(t *testing.T) {
