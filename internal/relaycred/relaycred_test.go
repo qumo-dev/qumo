@@ -273,3 +273,35 @@ func TestRelayName(t *testing.T) {
 		})
 	}
 }
+
+// Dial fails without dialing when it can't sign a credential for relayURL,
+// and reports the dialer's failure, without the credential it signed.
+func TestDial_Fails(t *testing.T) {
+	key, err := token.GenerateKey("/")
+	require.NoError(t, err)
+	grant := token.Grant{Root: "/room/", Publish: []string{"/"}}
+	tests := map[string]struct {
+		url     string
+		key     *token.SigningKey
+		wantErr string
+	}{
+		"an invalid URL to sign for":   {url: "https://relay:4433/%zz?jwt=secret", key: &key, wantErr: "RELAY_URL: invalid URL"},
+		"a relay that can't be dialed": {url: "moqt://127.0.0.1:1/", key: &key},
+		"no key, no relay":             {url: "moqt://127.0.0.1:1/?jwt=fixed"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+
+			sess, err := Dial(ctx, &moqt.Dialer{}, tt.url, moqt.NewTrackMux(0), tt.key, grant)
+
+			require.Error(t, err)
+			assert.Nil(t, sess)
+			assert.NotContains(t, err.Error(), "secret")
+			if tt.wantErr != "" {
+				assert.Contains(t, err.Error(), tt.wantErr)
+			}
+		})
+	}
+}

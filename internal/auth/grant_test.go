@@ -62,3 +62,19 @@ func TestGrant_Token(t *testing.T) {
 	assert.Equal(t, tg, got)
 	assert.Equal(t, moqt.Grant{Root: "/room/42/", Publish: []string{"/7"}, Subscribe: []string{"/"}}, got.Grant)
 }
+
+func TestGrant_Publishes(t *testing.T) {
+	tests := map[string]struct {
+		grant token.Grant
+		want  bool
+	}{
+		"a publish pattern":       {grant: token.Grant{Root: "/acme/", Publish: []string{"/cam"}}, want: true},
+		"subscribe patterns only": {grant: token.Grant{Root: "/acme/", Subscribe: []string{"/"}}},
+		"no patterns":             {grant: token.Grant{Root: "/acme/"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, NewGrant(tt.grant, 0).Publishes())
+		})
+	}
+}
