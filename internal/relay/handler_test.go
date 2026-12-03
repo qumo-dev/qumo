@@ -152,29 +152,37 @@ func TestTrackManager_Remove(t *testing.T) {
 // RouteStats Tests
 // ============================================================================
 
-// TestRelayHandler_TrackInfo_UseCases tests TrackInfo's cache hit, and the
-// handler states in which it answers nothing without asking upstream.
+// TestRelayHandler_TrackInfo_UseCases tests TrackInfo's cache hit, that it
+// answers for the announcement's path alone, and the handler states in which
+// it answers nothing without asking upstream.
 func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 	t.Run("CacheHit", func(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		expected := moqt.PublishInfo{
-			Priority:   128,
-			Ordered:    true,
-			MaxLatency: 2000,
-			Timescale:  1_000_000,
+			Priority:  128,
+			MaxAge:    2 * time.Second,
+			Timescale: 1_000_000,
 		}
 		h.trackInfoCache.Store(moqt.TrackName("video"), expected)
 
-		info, ok := h.TrackInfo("video")
+		info, ok := h.TrackInfo("/test", "video")
 		assert.True(t, ok)
 		assert.Equal(t, expected, info)
+	})
+
+	t.Run("OtherPath", func(t *testing.T) {
+		h := newTestRelayHandler(context.Background())
+		h.trackInfoCache.Store(moqt.TrackName("video"), moqt.PublishInfo{Priority: 128})
+
+		_, ok := h.TrackInfo("/other", "video")
+		assert.False(t, ok, "the cache answers for the announcement's path alone")
 	})
 
 	t.Run("NilSession", func(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		h.session = nil
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/test", "video")
 		assert.False(t, ok)
 	})
 
@@ -182,7 +190,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		h.announcement = nil
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/test", "video")
 		assert.False(t, ok)
 	})
 
@@ -198,7 +206,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 			ctx:          context.Background(),
 		}
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/test", "video")
 		assert.False(t, ok)
 	})
 
@@ -206,7 +214,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		h.cancel() // the announcement stays active
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/test", "video")
 		assert.False(t, ok)
 	})
 }

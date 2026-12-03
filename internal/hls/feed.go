@@ -24,10 +24,12 @@ import (
 	"github.com/okdaichi/qumo-ledger/ledger/store"
 
 	"github.com/qumo-dev/qumo/internal/cmaf"
-	"github.com/qumo-dev/qumo/internal/relay"
+	"github.com/qumo-dev/qumo/internal/meter"
+	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/internal/relaycred"
 	"github.com/qumo-dev/qumo/internal/tlsclient"
 	"github.com/qumo-dev/qumo/token"
+	"github.com/qumo-dev/qumo/usage"
 )
 
 // announcePrefix is where publishers opt into the egress: announcing
@@ -65,6 +67,17 @@ type feedConfig struct {
 	// publisher is gone. It is also how stale a manifest may be before the
 	// server stops claiming the stream is live — one silence, described once.
 	liveTimeout time.Duration
+
+	// meter, when set, reports the seconds each broadcast is packaged
+	// (usage.HLSPackageSeconds), under the key keys, which must be set with
+	// it, names as holding its opt-in.
+	meter *meter.Reporter
+	keys  optInKeys
+}
+
+// optInKeys names the key that holds a broadcast's opt-in (auth.Verifier).
+type optInKeys interface {
+	OptInKey(broadcast moqt.BroadcastPath, o token.OptIn) (string, bool)
 }
 
 // mediaInfo is the selected media track's identity and ledger projection,
@@ -155,8 +168,8 @@ func checkPeerCertificate(certFile, keyFile string) error {
 	if err != nil {
 		return fmt.Errorf("RELAY_CERT_FILE: %w", err)
 	}
-	if !slices.Contains(leaf.DNSNames, relay.PeeringName) {
-		return fmt.Errorf("RELAY_CERT_FILE: the certificate doesn't carry the peering name %q among its DNS names, so the relay would ask the egress for a credential: use a peer certificate, or RELAY_SIGNING_KEY in its place", relay.PeeringName)
+	if !slices.Contains(leaf.DNSNames, tlsclient.PeeringName) {
+		return fmt.Errorf("RELAY_CERT_FILE: the certificate doesn't carry the peering name %q among its DNS names, so the relay would ask the egress for a credential: use a peer certificate, or RELAY_SIGNING_KEY in its place", tlsclient.PeeringName)
 	}
 	return nil
 }
@@ -167,26 +180,6 @@ func checkPeerCertificate(certFile, keyFile string) error {
 // refuses a key confined to less.
 func (c feedConfig) grant() token.Grant {
 	return token.Grant{Root: "/", Subscribe: []string{"/"}}
-}
-
-// target returns the URL to dial, with a freshly signed credential when the
-// egress signs its own, and when that credential's grant lapses.
-func (c feedConfig) target() (string, time.Time, error) {
-	if c.signingKey == nil {
-		return c.relayURL, time.Time{}, nil
-	}
-	credential, lapses, err := relaycred.Sign(*c.signingKey, c.grant())
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	u, err := url.Parse(c.relayURL)
-	if err != nil {
-		return "", time.Time{}, errors.New("RELAY_URL: invalid URL")
-	}
-	query := u.Query()
-	query.Set("jwt", credential)
-	u.RawQuery = query.Encode()
-	return u.String(), lapses, nil
 }
 
 // relayTLSConfig builds the client TLS config for dialing the relay. The egress
@@ -203,6 +196,11 @@ func relayTLSConfig(caFile string, insecure bool) (*tls.Config, error) {
 	return tc, nil
 }
 
+// stopRedirect is a moqt CheckRedirect that follows no redirect:
+// subscribeFollowing handles redirects itself so it can tell an opt-in answer
+// from a broadcast's.
+func stopRedirect(moqt.Redirect, []moqt.Redirect) error { return moqt.ErrStopRedirect }
+
 // dialRelay dials the relay session and registers credential renewal when
 // signingKey is set.
 func dialRelay(ctx context.Context, cfg feedConfig) (*moqt.Session, error) {
@@ -213,19 +211,12 @@ func dialRelay(ctx context.Context, cfg feedConfig) (*moqt.Session, error) {
 	if err := tlsclient.ApplyClientCert(tc, cfg.certFile, cfg.keyFile); err != nil {
 		return nil, fmt.Errorf("hls: relay client certificate: %w", err)
 	}
-	target, lapses, err := cfg.target()
-	if err != nil {
-		return nil, fmt.Errorf("hls: %w", err)
-	}
 	// The egress follows redirects itself (subscribeFollowing), so that it can
 	// tell the opt-in's answer from the broadcast's.
-	dialer := &moqt.Dialer{TLSConfig: tc, QUICConfig: cfg.quic, CheckRedirect: relay.StopRedirect}
-	session, err := dialer.Dial(ctx, target, moqt.NewTrackMux(0))
+	dialer := &moqt.Dialer{TLSConfig: tc, QUICConfig: cfg.quic, CheckRedirect: stopRedirect}
+	session, err := relaycred.Dial(ctx, dialer, cfg.relayURL, moqt.NewTrackMux(0), cfg.signingKey, cfg.grant())
 	if err != nil {
 		return nil, fmt.Errorf("hls: dial relay: %w", err)
-	}
-	if cfg.signingKey != nil {
-		go relaycred.Keep(session, *cfg.signingKey, cfg.grant(), lapses)
 	}
 	return session, nil
 }
@@ -374,7 +365,11 @@ func (g *broadcastGate) acquire(ctx context.Context, broadcast string) (func(), 
 // them into ledger tracks until the announcement ends.
 func handleAnnouncement(ctx context.Context, session *moqt.Session, ann *moqt.Announcement, store store.Store, mux *streamMux, gate *broadcastGate, window uint64, cfg feedConfig) {
 	annPath := string(ann.BroadcastPath())
-	realBroadcast := broadcastPathFromAnnounce(annPath, announcePrefix)
+	realBroadcast, ok := optin.Broadcast(annPath, announcePrefix)
+	if !ok {
+		slog.Warn("hls: refusing opt-in with a . or .. segment", "announce", annPath)
+		return
+	}
 	slog.Info("hls: received announcement", "announce", annPath, "broadcast", realBroadcast)
 
 	annCtx, cancelAnn := context.WithCancel(ctx)
@@ -480,6 +475,13 @@ func handleAnnouncement(ctx context.Context, session *moqt.Session, ann *moqt.An
 		return
 	}
 
+	// The broadcast is packaged from here until its announcement ends.
+	span := cfg.meter.StartSpan(realBroadcast, usage.HLSPackageSeconds, func() (string, bool) {
+		return cfg.keys.OptInKey(moqt.BroadcastPath(realBroadcast), token.OptInHLS)
+	})
+	span.Resume()
+	defer span.End()
+
 	var wg sync.WaitGroup
 	for _, at := range active {
 		wg.Add(1)
@@ -490,6 +492,9 @@ func handleAnnouncement(ctx context.Context, session *moqt.Session, ann *moqt.An
 	}
 
 	<-annCtx.Done()
+	// Packaging ended with the announcement; closing the epochs is not
+	// billed.
+	span.Pause()
 	wg.Wait()
 	slog.Info("hls: announcement finished", "broadcast", realBroadcast)
 }
@@ -644,7 +649,7 @@ const maxRedirectHops = 2
 var errNotRetryable = errors.New("hls: not retryable")
 
 // subscribeFollowing subscribes to name at path on session, whose
-// CheckRedirect stops at every redirect (relay.StopRedirect), and follows the
+// CheckRedirect stops at every redirect (stopRedirect), and follows the
 // redirects itself: up to maxRedirectHops, on this session, and only to a
 // track of the broadcast within. hops reports how many it followed, so a
 // caller can tell an answer of path's own from one of a redirect's target.
@@ -654,9 +659,15 @@ var errNotRetryable = errors.New("hls: not retryable")
 // the egress read, and serve under its own name, a broadcast of someone else.
 // So a redirect leads only to the broadcast the opt-in names, as an HTTP
 // client that fetches for others checks every redirect's target.
+// subscribeMaxAge is the Max Age the egress subscribes with. moq-lite-06 reads
+// a Max Age of 0 as the latest group only, which would reset a group the
+// egress is still reading once the next one starts, leaving a gap in a
+// segment; 2s is the Max Age qumo's publishers declare.
+const subscribeMaxAge = 2 * time.Second
+
 func subscribeFollowing(ctx context.Context, session *moqt.Session, path moqt.BroadcastPath, name moqt.TrackName, within moqt.BroadcastPath) (tr *moqt.TrackReader, hops int, err error) {
 	for {
-		tr, err := session.Subscribe(ctx, path, name, &moqt.SubscribeConfig{Ordered: true})
+		tr, err := session.Subscribe(ctx, path, name, &moqt.SubscribeConfig{MaxAge: subscribeMaxAge})
 		redirectErr, ok := errors.AsType[*moqt.RedirectError](err)
 		if !ok {
 			return tr, hops, err

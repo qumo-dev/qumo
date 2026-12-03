@@ -39,10 +39,11 @@ const (
 // relay applies to the bearer's session as it is, and the actions only a
 // funnel reads. Its Root is the directory of broadcast paths it applies to,
 // in MoQ's form ("/acme/room/42/"), and each action's patterns are read as
-// moqt.Grant reads them, relative to the root: with Root "/acme/room/42/",
-// "/7" is the broadcast "/acme/room/42/7" alone, "/7/" every broadcast
-// beneath it, "/" every broadcast beneath the root, and a segment may be a
-// wildcard ("/{user}/audio"). Whatever no pattern matches is denied.
+// moqt.Grant reads them, relative to the root, as moq-lite routes: with Root
+// "/acme/room/42/", "/7" is the broadcast "/acme/room/42/7" and every
+// broadcast beneath it, "/7/" only those beneath it, "/" every broadcast
+// beneath the root, and a whole segment may be a wildcard ("/{user}/audio").
+// Whatever no pattern matches is denied.
 //
 // In a token, Root lies at or beneath the signing key's prefix, so every
 // pattern does too. A grant with no root and no patterns grants nothing, as
@@ -106,12 +107,13 @@ func (g Grant) Allows(action Action, path string) bool {
 	return false
 }
 
-// checked returns g if a token may carry it under a key confined to prefix:
-// a MoQ grant moqt.Grant.Validate accepts, with no MaxAge and its root in
-// Directory's form (ErrInvalid); every other action's patterns parsed as
-// moqt.ParseGrantPattern reads them (ErrInvalid); no "." or ".." segment in
-// any pattern (ErrInvalid); and a root at or beneath prefix (ErrForbidden).
-func (g Grant) checked(prefix string) (Grant, error) {
+// checked returns g if a token may carry it under a key confined to prefix
+// holding optIns: a MoQ grant moqt.Grant.Validate accepts, with no MaxAge and
+// its root in Directory's form (ErrInvalid); every other action's patterns
+// parsed as moqt.ParseGrantPattern reads them (ErrInvalid); no "." or ".."
+// segment in any pattern (ErrInvalid); and a root at or beneath prefix or its
+// mirror beneath one of optIns (ErrForbidden).
+func (g Grant) checked(prefix string, optIns []OptIn) (Grant, error) {
 	if g.MaxAge != 0 {
 		return Grant{}, invalid("max age %s: a token's expiry is its exp", g.MaxAge)
 	}
@@ -138,8 +140,8 @@ func (g Grant) checked(prefix string) (Grant, error) {
 	if err := g.Validate(); err != nil {
 		return Grant{}, invalid("%v", err)
 	}
-	if !within(g.Root, prefix) {
-		return Grant{}, forbidden("root %q lies outside the signing key's prefix %q", g.Root, prefix)
+	if !within(g.Root, prefix, optIns) {
+		return Grant{}, forbidden("root %q lies outside the signing key's prefix %q and the opt-ins it holds %v", g.Root, prefix, optIns)
 	}
 	return g, nil
 }

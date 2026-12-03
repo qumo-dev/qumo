@@ -2,8 +2,7 @@
 //
 // The relay verifies a session's credential itself (Verifier): it checks the
 // token in the connect URL, signed with the token package, against a key set
-// it loads from a file or a URL, re-checks live sessions against it, and can
-// report each session's usage.
+// it loads from a file or a URL, and re-checks live sessions against it.
 //
 // "qumo auth" (Run) sets that up: keygen writes a signing key pair, and token
 // signs a credential by hand.
@@ -12,10 +11,7 @@ package auth
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
-	"time"
 )
 
 // maxBody bounds how much of a reply's body is drained.
@@ -59,36 +55,6 @@ func RefusalStatus(err error) int {
 		return refused.Status
 	}
 	return http.StatusServiceUnavailable
-}
-
-// checkURL accepts an https URL, or http only on a loopback host: the bearer
-// token the relay sends to it must not cross a network in the clear.
-func checkURL(rawURL string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return err
-	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		host := u.Hostname()
-		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return fmt.Errorf("http is allowed only for a loopback host, got %q", host)
-		}
-	default:
-		return fmt.Errorf("want an https URL, got scheme %q", u.Scheme)
-	}
-	return nil
-}
-
-// noRedirectClient returns an HTTP client that never follows a redirect: a
-// 307 or 308 would resend the request, and what it carries, to wherever
-// Location points, past checkURL. A 3xx is answered like any other non-2xx.
-func noRedirectClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 }
 
 // Request is one session event: what the relay asks its Authorize about at

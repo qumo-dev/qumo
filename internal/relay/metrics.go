@@ -3,9 +3,16 @@ package relay
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/qumo-dev/qumo/internal/certreload"
 )
 
 var (
+	// certMetrics are qumo_relay_cert_reloads_total{cert,result} and
+	// qumo_relay_cert_not_after_seconds{cert}, by certificate: public
+	// (CERT_FILE) or peer (PEER_CERT_FILE and CA_FILE) (cert_reload.go).
+	certMetrics = certreload.NewMetrics(prometheus.DefaultRegisterer, "relay")
+
 	// metricSessionsActive tracks the number of currently active MoQT sessions
 	// being served by Relay(). Replaces the active_connections field that was
 	// previously tracked inside statusHandler.
@@ -15,6 +22,45 @@ var (
 		Name:      "sessions_active",
 		Help:      "Current number of active MoQT relay sessions.",
 	})
+
+	// metricLoadFull is 1 while the relay is full (load.go): its client
+	// sessions, its egress or its host's CPU at their watermark, until back
+	// down to 90% of it. A control plane's heartbeat can report it (qumo-deploy's does), so
+	// that placement offers a full relay last.
+	metricLoadFull = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "full",
+		Help:      "1 while the relay is full: client sessions, egress or host CPU at the watermark (MAX_CLIENT_SESSIONS, MAX_EGRESS_KBPS, MAX_CPU_PERCENT), until back down to 90% of it.",
+	})
+
+	// metricLoadEgressKbps is the rate the relay sends media to subscribers
+	// at, clients and peers alike, over the last 10 s (load.go).
+	metricLoadEgressKbps = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "egress_kbps",
+		Help:      "Media the relay sends to subscribers (clients and peers), in kbit/s over the last 10 s.",
+	})
+
+	// metricLoadHostCPUPercent is how busy the host's CPU was over the last
+	// 10 s, as the CPU watermark is judged by (load.go).
+	metricLoadHostCPUPercent = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "host_cpu_percent",
+		Help:      "Busy share of the host's CPU, steal included, in percent of all of it over the last 10 s. NaN while it is not known: without MAX_CPU_PERCENT, until the first 10 s, or when the CPU times can't be read.",
+	})
+
+	// metricSessionsRefused counts client sessions refused at connect for the
+	// relay's own reasons rather than their credential's: full, at its
+	// ceiling (load.go).
+	metricSessionsRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "sessions_refused_total",
+		Help:      "Client sessions refused at connect for the relay's own reasons, by reason (full: at its ceiling, 10% above a watermark).",
+	}, []string{"reason"})
 
 	// metricSessionsTotal counts the sessions served, by transport
 	// (webtransport, websocket or quic) and class: client (admitted by its
@@ -326,6 +372,14 @@ var (
 		Name:      "subscriber_skips_total",
 		Help:      "Total number of times subscribers were skipped forward due to falling behind.",
 	})
+
+	// metricGroupsAbortedTotal counts groups that ended early at the relay.
+	metricGroupsAbortedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "groups_aborted_total",
+		Help:      "Total number of groups that ended early, by reason: limit (past MAX_GROUP_BYTES) or upstream (reset or cut off upstream).",
+	}, []string{"reason"})
 
 	// metricEgressGroupResetsTotal counts group streams egress reset because
 	// the subscriber's Max Latency expired them or they were past

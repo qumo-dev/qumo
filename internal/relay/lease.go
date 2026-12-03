@@ -59,6 +59,7 @@ type lease struct {
 	sess      leasedSession
 	authorize authorizeFunc
 	req       auth.Request
+	usage     *usageReporter
 
 	mu    sync.Mutex
 	timer *time.Timer
@@ -72,9 +73,10 @@ type lease struct {
 }
 
 // startLease starts the lease of a session admitted by req, to be revalidated
-// every cadence. It returns nil for a zero cadence, which never revalidates;
-// otherwise the caller stops it when the session ends first.
-func startLease(ctx context.Context, sess leasedSession, authorize authorizeFunc, req auth.Request, cadence time.Duration) *lease {
+// every cadence, reporting usage (nil for none). It returns nil for a zero
+// cadence, which never revalidates; otherwise the caller stops it when the
+// session ends first.
+func startLease(ctx context.Context, sess leasedSession, authorize authorizeFunc, req auth.Request, cadence time.Duration, usage *usageReporter) *lease {
 	if cadence <= 0 {
 		return nil
 	}
@@ -83,6 +85,7 @@ func startLease(ctx context.Context, sess leasedSession, authorize authorizeFunc
 		sess:      sess,
 		authorize: authorize,
 		req:       req,
+		usage:     usage,
 		cadence:   cadence,
 	}
 	l.mu.Lock()
@@ -168,7 +171,9 @@ func (l *lease) revalidate() (*auth.Grant, error) {
 	req.Event = auth.EventRevalidate
 	req.Bytes = sessionBytes(l.sess.Stats())
 	g, err := l.authorize(l.ctx, req)
-	metricAuthRequests.WithLabelValues(auth.EventRevalidate, authOutcome(g, err)).Inc()
+	outcome := authOutcome(g, err)
+	l.usage.revalidated(req.ID, req.Bytes, outcome != authRefused)
+	metricAuthRequests.WithLabelValues(auth.EventRevalidate, outcome).Inc()
 	return g, err
 }
 

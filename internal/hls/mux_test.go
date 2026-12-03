@@ -10,26 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func Test_broadcastPathFromAnnounce(t *testing.T) {
-	tests := map[string]struct {
-		annPath  string
-		prefix   string
-		expected string
-	}{
-		"standard .hls prefix with trailing slash":    {annPath: "/.hls/live/cam1", prefix: "/.hls/", expected: "/live/cam1"},
-		"standard .hls prefix without trailing slash": {annPath: "/.hls/live/cam1", prefix: "/.hls", expected: "/live/cam1"},
-		"hls/live under .hls prefix":                  {annPath: "/.hls/hls/live", prefix: "/.hls/", expected: "/hls/live"},
-		"custom prefix":                               {annPath: "/custom/stream/room1", prefix: "/custom/stream/", expected: "/room1"},
-		"bare prefix":                                 {annPath: "/.hls", prefix: "/.hls/", expected: "/"},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, broadcastPathFromAnnounce(tt.annPath, tt.prefix))
-		})
-	}
-}
-
 func Test_renderMasterPlaylist(t *testing.T) {
 	t.Run("single video track", func(t *testing.T) {
 		tracks := []trackInfo{

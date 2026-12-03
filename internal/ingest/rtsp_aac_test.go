@@ -59,7 +59,7 @@ func TestAACDepacketizer_NoPops(t *testing.T) {
 		payload := buildMpeg4Generic([][]byte{auFor(i)}, 13, 3)
 		// RTP timestamp advances by exactly one AAC frame (1024 samples): the
 		// stream is gap-free in clock-tick space.
-		ts := uint32(i * aacFrameSamples)
+		ts := int64(i * aacFrameSamples)
 
 		aus, err := depack.depacketize(payload, ts)
 		require.NoError(t, err)

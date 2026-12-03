@@ -25,10 +25,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/auth"
+	"github.com/qumo-dev/qumo/internal/certreload"
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
 	"github.com/qumo-dev/qumo/internal/gctune"
+	"github.com/qumo-dev/qumo/internal/hostcpu"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
+	"github.com/qumo-dev/qumo/internal/watermark"
 )
 
 // sanitizeLog strips CR and LF from s to prevent log injection.
@@ -54,16 +58,24 @@ func sanitizeLog(s string) string {
 //	                               certificate CA_FILE issued for the peering
 //	                               name; set together, and only with CA_FILE.
 //	                               Needed to dial PEERS and to be dialed.
+//	                               Also signs the key-set and usage
+//	                               requests (internal/reqsign).
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
 //	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
+//	MAX_GROUP_BYTES              - memory one group may take in the cache
+//	                               (default: 67108864, 64 MiB)
 //	FRAME_CAPACITY               - frame buffer size in bytes (default: 1500)
 //	QUIC_*                 - QUIC transport settings: initial packet
 //	                               size, path MTU discovery, keep-alive, idle
 //	                               timeouts and receive windows
 //	                               (quicConfigFromEnv lists them)
-//	PEERS                        - comma-separated relays to dial (host:port);
-//	                               each host is resolved to all its addresses
-//	                               (e.g. "role-hub.qumo-relay.service.consul:4433").
+//	PEERS                        - comma-separated relays to dial: ip:port,
+//	                               host:port (each of the host's addresses),
+//	                               or an SRV name without a port (each
+//	                               target at its port). Names are resolved
+//	                               again every 30 s; peers that join are
+//	                               dialed, peers that leave dropped
+//	                               (peer_resolve.go).
 //	                               Needs CA_FILE and the peer identity.
 //	CORS_ALLOWED_ORIGINS     - comma-separated WebTransport origins allowed to
 //	                           connect (default: same-origin only; "*" allows any;
@@ -118,9 +130,32 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid GROUP_CACHE_SIZE: %w", err)
 	}
+	maxGroupBytes, err := envInt("MAX_GROUP_BYTES", DefaultMaxGroupBytes)
+	if err != nil {
+		return fmt.Errorf("invalid MAX_GROUP_BYTES: %w", err)
+	}
 	frameCapacity, err := envInt("FRAME_CAPACITY", 1500)
 	if err != nil {
 		return fmt.Errorf("invalid FRAME_CAPACITY: %w", err)
+	}
+	// The watermarks the relay is full at (load.go).
+	maxClientSessions, err := watermark.FromEnv(watermark.EnvMaxClientSessions)
+	if err != nil {
+		return err
+	}
+	maxEgressKbps, err := watermark.FromEnv(watermark.EnvMaxEgressKbps)
+	if err != nil {
+		return err
+	}
+	maxCPUPercent, err := watermark.FromEnv(watermark.EnvMaxCPUPercent)
+	if err != nil {
+		return err
+	}
+	// A watermark the relay can't keep stops it, as one it can't read does.
+	if maxCPUPercent > 0 {
+		if _, err := hostcpu.Read(); err != nil {
+			return fmt.Errorf("%s needs the host's CPU times: %w", watermark.EnvMaxCPUPercent, err)
+		}
 	}
 	quicConfig, err := quicConfigFromEnv()
 	if err != nil {
@@ -132,6 +167,10 @@ func Run(args []string) error {
 	for _, p := range splitAddrList(os.Getenv("PEERS")) {
 		peers = append(peers, Peer{Address: p})
 	}
+	peerEntries, err := parsePeerEntries(peers)
+	if err != nil {
+		return fmt.Errorf("invalid PEERS: %w", err)
+	}
 
 	// Peer trust (peer_trust.go): a CA and this relay's own peer identity,
 	// checked before anything is loaded so a settings mistake is what fails.
@@ -140,20 +179,16 @@ func Run(args []string) error {
 		return err
 	}
 
-	tlsConfig, err := setupTLS(certFile, keyFile)
+	publicCert, err := loadPublicCertificate(certFile, keyFile)
 	if err != nil {
 		return fmt.Errorf("failed to setup TLS: %w", err)
 	}
-	// The relay's certificate, for the WebSocket listener too: tlsConfig
-	// itself goes on to carry the peer trust, which is QUIC's.
-	certificates := tlsConfig.Certificates
 
 	ws, err := loadWebSocketSettings(addr)
 	if err != nil {
 		return err
 	}
 
-	tlsConfig = trust.ServerTLS(tlsConfig)
 	switch {
 	case trust.Identity() != "":
 		slog.Info("relay: peering on: sessions with a certificate from CA_FILE that carries the peering name are peers",
@@ -171,12 +206,30 @@ func Run(args []string) error {
 	verifierCfg := auth.VerifierConfig{
 		Keys:      os.Getenv("QUMO_AUTH_KEYS"),
 		KeysCache: os.Getenv("QUMO_AUTH_KEYS_CACHE"),
-		UsageURL:  os.Getenv("QUMO_USAGE_URL"),
 		Token:     os.Getenv("QUMO_RELAY_TOKEN"),
 	}
+	usageURL := os.Getenv("QUMO_USAGE_URL")
+	// With a peer identity, the key-set and usage requests are signed with
+	// it (qumo-dev/qumo#601), beside the token: the control plane then knows
+	// which relay calls from a key only that relay holds.
+	signer, err := requestSigner(trust, usageURL != "" || auth.KeysDownloaded(verifierCfg.Keys))
+	if err != nil {
+		return err
+	}
+	verifierCfg.Signer = signer
+
+	// The certificates are re-read while the relay runs (cert_reload.go):
+	// every TLS configuration asks the reloader at each handshake. The
+	// public certificate serves the WebSocket listener too; the QUIC
+	// listener's configuration also carries the peer trust.
+	certs := newCertReloader(certFiles{
+		cert: certFile, key: keyFile,
+		ca:       os.Getenv("CA_FILE"),
+		peerCert: os.Getenv("PEER_CERT_FILE"), peerKey: os.Getenv("PEER_KEY_FILE"),
+	}, publicCert, trust, signer)
+	tlsConfig := serverTLS(certs.publicTLS(), certs.currentTrust)
 	authorize := admitUnchecked
-	var reportEnd func(context.Context, auth.Request) error // nil: auth off reports nothing
-	var tickets TicketVerifier                              // nil: auth off verifies no tickets
+	var tickets TicketVerifier // nil: auth off verifies no tickets
 	var verifier *auth.Verifier
 	if verifierCfg.Keys != "" {
 		v, err := auth.NewVerifier(verifierCfg)
@@ -185,13 +238,21 @@ func Run(args []string) error {
 		}
 		verifier = v
 		authorize = v.Authorize
-		reportEnd = v.End
 		tickets = v
 	} else {
 		slog.Warn("relay: auth is off: no key set (QUMO_AUTH_KEYS), so every session is admitted unchecked")
 	}
-	if verifierCfg.UsageURL != "" && verifier == nil {
-		return errors.New("QUMO_USAGE_URL needs QUMO_AUTH_KEYS: usage is reported for the sessions the relay verifies")
+	var usageMeter *meter.Reporter
+	if usageURL != "" {
+		if verifier == nil {
+			return errors.New("QUMO_USAGE_URL needs QUMO_AUTH_KEYS: usage is reported for the sessions the relay verifies")
+		}
+		usageMeter, err = meter.New(meter.Config{
+			Name: "relay", URL: usageURL, Token: verifierCfg.Token, Signer: signer,
+		})
+		if err != nil {
+			return fmt.Errorf("QUMO_USAGE_URL: %w", err)
+		}
 	}
 
 	relayCfg := Config{
@@ -199,9 +260,14 @@ func Run(args []string) error {
 		NodeID:         nodeID,
 		Role:           flags.Role,
 		GroupCacheSize: groupCacheSize,
+		MaxGroupBytes:  maxGroupBytes,
 		FrameCapacity:  frameCapacity,
 		Peers:          peers,
 		NextSessionURI: os.Getenv("GOAWAY_REDIRECT_URI"),
+
+		MaxClientSessions: maxClientSessions,
+		MaxEgressKbps:     maxEgressKbps,
+		MaxCPUPercent:     maxCPUPercent,
 	}
 
 	// Setup signal handling for graceful shutdown
@@ -216,9 +282,9 @@ func Run(args []string) error {
 	// dialer advertises only the moqt ALPN: with "h3" too, ALPN would pick
 	// h3 and QPACK decompression fail. Without a peer identity there are no
 	// PEERS to dial (loadPeerTrust), so the dialer never runs.
-	var dialerTLS *tls.Config
+	var peerDialTLS *tls.Config
 	if trust.Identity() != "" {
-		dialerTLS = trust.DialerTLS()
+		peerDialTLS = dialerTLS(certs.currentTrust)
 	}
 
 	// Override the QUIC listener's UDP receive buffer (SO_RCVBUF) to a
@@ -241,7 +307,7 @@ func Run(args []string) error {
 	relayServer := &Server{
 		MOQServer: moqtServer,
 		MOQDialer: &moqt.Dialer{
-			TLSConfig:  dialerTLS,
+			TLSConfig:  peerDialTLS,
 			QUICConfig: quicConfig,
 			OnGoaway:   handlePeerGoaway,
 		},
@@ -249,9 +315,9 @@ func Run(args []string) error {
 		TrackMux:        trackMux,
 		AllowedOrigins:  cors.LoadAllowed(),
 		Authorize:       authorize,
-		End:             reportEnd,
 		Tickets:         tickets,
-		PeerCertificate: trust.OwnCertificate(),
+		Meter:           usageMeter,
+		PeerCertificate: certs.ownCertificate,
 	}
 
 	httpMux.HandleFunc("/", relayServer.HandleWebTransport)
@@ -292,7 +358,7 @@ func Run(args []string) error {
 		return listenerServer{
 			Server: &http.Server{
 				Handler:           http.HandlerFunc(relayServer.HandleWebSocket),
-				TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: certificates},
+				TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.certificate},
 				ReadHeaderTimeout: 5 * time.Second,
 				// A WebSocket upgrade is HTTP/1.1.
 				TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
@@ -350,15 +416,16 @@ func Run(args []string) error {
 	}
 	if verifier != nil {
 		log.Printf("\t%-8s: key set %s\n", "Auth", sanitizeLog(verifier.Source()))
-		if verifier.Reporting() {
-			log.Printf("\t%-8s: %s\n", "Usage", sanitizeLog(verifierCfg.UsageURL))
+		if usageMeter != nil {
+			log.Printf("\t%-8s: %s\n", "Usage", sanitizeLog(usageURL))
 		}
 	} else {
 		log.Printf("\t%-8s: off (no QUMO_AUTH_KEYS): every session is admitted unchecked\n", "Auth")
 	}
 
-	// The verifier refreshes its key set and sends usage until the relay has
-	// stopped taking sessions, then sends what usage is left once more.
+	// The verifier refreshes its key set until the relay stops; the usage
+	// meter sends usage until sessions finish reporting their end and then
+	// flushes once more.
 	verifierDone := make(chan struct{})
 	stopVerifier := func() {}
 	if verifier != nil {
@@ -370,13 +437,26 @@ func Run(args []string) error {
 		}()
 	}
 	defer stopVerifier()
-	// Deferred after stopVerifier, so it runs before it: sessions report
+	meterDone := make(chan struct{})
+	stopMeter := func() {}
+	if usageMeter != nil {
+		mctx, mcancel := context.WithCancel(context.WithoutCancel(ctx))
+		stopMeter = func() { mcancel(); <-meterDone }
+		go func() {
+			defer close(meterDone)
+			usageMeter.Run(mctx)
+		}()
+	}
+	defer stopMeter()
+	// Deferred after stopMeter, so it runs before it: sessions report
 	// their end after their connection closes, which can be after the
 	// servers have shut down, and the last usage send must include them.
 	defer relayServer.waitSessionEnds(endReportGrace)
 
 	// Start peer connections in background
-	go relayServer.ConnectPeers(ctx)
+	go relayServer.connectPeers(ctx, peerEntries)
+	// Ends with ctx; it only swaps what new handshakes are given.
+	go certreload.Run(ctx, certs.reload)
 
 	// Delegate to testable helper that runs servers until ctx is cancelled
 	if err := serveComponents(ctx, relayServer, httpServers, 10*time.Second); err != nil {
@@ -589,17 +669,14 @@ func envInt(key string, defaultVal int) (int, error) {
 	return n, nil
 }
 
-func setupTLS(certFile, keyFile string) (*tls.Config, error) {
+// loadPublicCertificate reads the relay's public certificate (CERT_FILE,
+// KEY_FILE), as it starts; the reloader reads it again while it runs.
+func loadPublicCertificate(certFile, keyFile string) (tls.Certificate, error) {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load TLS certificates: %w", err)
+		return tls.Certificate{}, fmt.Errorf("failed to load TLS certificates: %w", err)
 	}
-
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"h3", moqt.NextProtoMOQ}, // HTTP/3 for WebTransport, MOQ native QUIC
-	}, nil
+	return cert, nil
 }
 
 // relayUsage writes the `qumo relay` flag summary to w. Flags cover execution

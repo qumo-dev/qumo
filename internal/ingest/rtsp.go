@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/rtsp"
+	"github.com/qumo-dev/qumo/token"
 )
 
 // RTSPConfig holds configuration for an [RTSPServer].
@@ -25,10 +27,18 @@ type RTSPConfig struct {
 	TrackMux *moqt.TrackMux
 
 	// Authorize, when set, decides whether each ANNOUNCE may publish, from
-	// the ?jwt= its URL carries; a refused one is answered 401. The
-	// connection is cut when the permission lapses. Nil accepts every
-	// ANNOUNCE.
+	// the ?jwt= its URL carries, or any of several; a refused one is
+	// answered 401. The connection is cut when the permission lapses. Nil
+	// accepts every ANNOUNCE.
 	Authorize PublishAuthorizer
+
+	// OptIns are the egresses each stream is opted into, as
+	// [RTMPConfig.OptIns] are.
+	OptIns []token.OptIn
+
+	// Meter, when set, reports each stream's usage under the key that
+	// granted it, as [RTMPConfig.Meter] does.
+	Meter *meter.Reporter
 }
 
 // RTSPServer accepts RTSP push connections and bridges each stream to
@@ -125,10 +135,13 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 		sess   *Session
 		tracks = make(map[uint8]*rtspTrack) // channel -> track
 		sdp    *rtsp.SDP
+		// endUsage ends the usage report of sess.
+		endUsage = func() {}
 	)
 
 	defer func() {
 		if sess != nil {
+			endUsage()
 			sess.Close()
 		}
 	}()
@@ -187,8 +200,15 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 			if path == "" {
 				path = "/live/stream"
 			}
+			if err := checkPushPath(path); err != nil {
+				slog.Warn("RTSP publish refused", "remote", conn.RemoteAddr(), "broadcast_path", path, "error", err)
+				resp.StatusCode = rtsp.StatusBadRequest
+				break
+			}
+			credentials := req.URL.Query()["jwt"]
+			var granted Permission
 			if s.config.Authorize != nil {
-				lapses, err := s.config.Authorize(req.URL.Query().Get("jwt"), path)
+				granted, err = authorizeAny(s.config.Authorize, credentials, path)
 				if err != nil {
 					slog.Warn("RTSP publish refused",
 						"remote", conn.RemoteAddr(),
@@ -202,8 +222,8 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 					cut.Stop()
 					cut = nil
 				}
-				if !lapses.IsZero() {
-					cut = time.AfterFunc(time.Until(lapses), func() {
+				if !granted.Lapses.IsZero() {
+					cut = time.AfterFunc(time.Until(granted.Lapses), func() {
 						slog.Info("RTSP ingest cut: the publisher's credential lapsed",
 							"remote", conn.RemoteAddr(),
 							"broadcast_path", path,
@@ -217,13 +237,18 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 			// one leaves the connection as it was.
 			sdp = rtsp.ParseSDP(string(body))
 			if sess != nil {
+				endUsage()
 				sess.Close()
 			}
 			sess, err = NewSession(s.config.TrackMux, path)
 			if err != nil {
 				slog.Error("failed to create ingest session", "error", err)
 				resp.StatusCode = rtsp.StatusInternalServerError
+				endUsage = func() {}
+				break
 			}
+			optIn(sess, s.config.Authorize, credentials, s.config.OptIns, granted.KeyID)
+			endUsage = meterStream(s.config.Meter, granted.KeyID, sess)
 
 		case rtsp.MethodSetup:
 			if sdp == nil || sess == nil {
@@ -316,6 +341,28 @@ type rtspTrack struct {
 	// browser AudioWorklet) consumes the timestamps. RTMP is already zero-based.
 	ptsBase  int64
 	ptsBased bool
+
+	// clock extends the track's 32-bit RTP timestamps.
+	clock rtpClock
+}
+
+// rtpClock extends RTP timestamps, which wrap every 2^32 ticks (13.3 hours at
+// 90 kHz, and their start is random), to a count that does not wrap. The zero
+// value is ready to use.
+type rtpClock struct {
+	last    int64
+	started bool
+}
+
+// extend returns ts on the timeline of the timestamps given before it: the
+// count nearest the last one. Timestamps may go back, as B-frames' do.
+func (c *rtpClock) extend(ts uint32) int64 {
+	if !c.started {
+		c.last, c.started = int64(ts), true
+		return c.last
+	}
+	c.last += int64(int32(ts - uint32(c.last)))
+	return c.last
 }
 
 // normalizePTS subtracts the track's first-frame PTS baseline (lazily captured),
@@ -345,7 +392,7 @@ func (t *rtspTrack) handleAudioRTP(p *rtsp.RTPPacket) {
 	if t.session == nil || t.aacDepack == nil {
 		return
 	}
-	aus, err := t.aacDepack.depacketize(p.Payload, p.Header.Timestamp)
+	aus, err := t.aacDepack.depacketize(p.Payload, t.clock.extend(p.Header.Timestamp))
 	if err != nil {
 		return
 	}
@@ -456,7 +503,7 @@ func (t *rtspTrack) flushAccessUnit() {
 			isKey = true
 		}
 	}
-	pts := t.normalizePTS(int64(t.auTS) * 1000 / 90) // 90 kHz clock → microseconds
+	pts := t.normalizePTS(t.clock.extend(t.auTS) * 1000 / 90) // 90 kHz clock → microseconds
 	if t.session != nil {
 		t.session.PushVideo(pts, data, isKey)
 	}

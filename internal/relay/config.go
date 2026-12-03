@@ -2,6 +2,7 @@ package relay
 
 import (
 	"strings"
+	"time"
 )
 
 // splitAddrList splits PEERS, a comma-separated list of host:port entries,
@@ -35,16 +36,26 @@ type Config struct {
 	// DefaultGroupCacheSize.
 	GroupCacheSize int
 
+	// MaxGroupBytes bounds the memory one group takes in the cache. A group
+	// that would go past it is aborted. ≤0 falls back to DefaultMaxGroupBytes.
+	MaxGroupBytes int
+
 	// FrameCapacity is the capacity (bytes) of recycled frame buffers. ≤0
 	// falls back to DefaultFramePool (DefaultNewFrameCapacity).
 	FrameCapacity int
 
-	// Peers is the list of relays to dial. Each host is resolved to all its
-	// addresses, and each address is dialed, so a DNS name with several
-	// records (e.g. role-hub.qumo-relay.service.consul:4433) connects to
-	// every relay behind it. The relay discovers their announcements via
+	// Peers is the list of relays to dial (peer_resolve.go). An entry with a
+	// host name is resolved to all its addresses, again every
+	// PeerResolveInterval, and each address is dialed, so a DNS name with
+	// several records (e.g. relay-hubs.example.com:4433) connects to every
+	// relay behind it, and to the ones that join it later. An entry without
+	// a port is an SRV name. The relay discovers their announcements via
 	// ANNOUNCE_PLEASE and registers them on the local TrackMux.
 	Peers []Peer
+
+	// PeerResolveInterval is how often the names in Peers are resolved
+	// again. Zero or less is defaultPeerResolveInterval.
+	PeerResolveInterval time.Duration
 
 	// WebSocket makes HandleWebTransport also take WebSocket upgrades and
 	// serve them as MoQ sessions over QMux, for clients whose WebTransport
@@ -58,11 +69,32 @@ type Config struct {
 	// means no redirect is advertised. GOAWAY is an escape-hatch primitive;
 	// route/subscription migration is the primary mobility mechanism (#280).
 	NextSessionURI string
+
+	// MaxClientSessions is the client sessions at which the relay is full
+	// (load.go): placement then offers it last, and from 10% above it new
+	// client sessions are refused. Zero or less is no limit.
+	MaxClientSessions int64
+
+	// MaxEgressKbps is the egress rate, in kbit/s, at which the relay is
+	// full, with the same ceiling 10% above it. It is checked against all
+	// the relay sends, to peers too, since they share its line: past it the
+	// relay takes no more clients, whatever is sending. A hub's is set below
+	// an edge's, so that a hub feeding its edges sends new clients to them.
+	// Zero or less is no limit.
+	MaxEgressKbps int64
+
+	// MaxCPUPercent is the share of the host's CPU, in percent of all of it,
+	// at which the relay is full, with the same ceiling 10% above it. It
+	// bounds what neither of the others does: streams small enough to fill
+	// the CPU before the line. Zero or less is no limit. Linux only.
+	MaxCPUPercent int64
 }
 
 // Peer represents a remote relay to connect to for announce discovery.
 type Peer struct {
 	// Address is the remote relay's host:port, such as "relay-tokyo:4433",
-	// dialed over native QUIC (moqt://).
+	// dialed over native QUIC (moqt://), or an SRV name without a port, such
+	// as "_moqt._udp.relays.example.com", whose records give the hosts and
+	// ports.
 	Address string
 }

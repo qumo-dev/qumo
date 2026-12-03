@@ -2,12 +2,11 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cors"
+	"github.com/qumo-dev/qumo/internal/meter"
 )
 
 type Server struct {
@@ -24,17 +24,22 @@ type Server struct {
 	MOQServer *moqt.Server
 	// MOQDialer is used for outbound peer connections. The caller must set
 	// TLSConfig with NextProtos: []string{moqt.NextProtoMOQ} only, so that
-	// ALPN negotiation does not accidentally select "h3"; the relay command
-	// sets (*PeerTrust).DialerTLS, which also names PeeringName. The relay
-	// dials with a copy whose CheckRedirect follows no redirect.
+	// ALPN negotiation does not accidentally select "h3". The relay command
+	// sets one that also names PeeringName and asks its certificate
+	// reloader (cert_reload.go) for the peer certificate and CA at each
+	// handshake, so that renewed ones take effect without a restart.
+	// (*PeerTrust).DialerTLS gives the same configuration for one fixed
+	// PeerTrust, which does not follow reloads. The relay dials with a copy
+	// whose CheckRedirect follows no redirect.
 	MOQDialer *moqt.Dialer
-	// PeerCertificate is this relay's own peer certificate (DER), or nil
-	// without a peer identity. A dialed peer that presents it is this relay
+	// PeerCertificate returns this relay's own peer certificate (DER), the
+	// one it holds at the time, or nil without a peer identity; nil itself
+	// for none. A dialed peer that presents it is this relay
 	// itself, reached through a name in Config.Peers that resolves to it
 	// too: that session is dropped and not retried. So is a session with another relay holding the same
 	// certificate, which nothing tells apart from this one: every relay
 	// needs a peer certificate of its own.
-	PeerCertificate []byte
+	PeerCertificate func() []byte
 	Config          *Config
 	TrackMux        *moqt.TrackMux
 
@@ -58,15 +63,24 @@ type Server struct {
 	// asked.
 	Authorize func(ctx context.Context, req auth.Request) (*auth.Grant, error)
 
-	// End reports the end of a checked session, with its final byte totals:
-	// the Verifier's End. Nil reports nothing, as with auth off. It is
-	// called after the session has closed, so it can't hold a session open.
+	// End, when set, is told the end of a checked session, with its final
+	// byte totals. The relay records the end itself (Meter); nil sends it
+	// nowhere else. It is called after the session has closed, so it can't
+	// hold a session open.
 	End func(ctx context.Context, req auth.Request) error
 
 	// Tickets verifies the tickets client sessions present on Auth Streams
 	// (admit.go): the Verifier's Ticket. Nil refuses every ticket with
 	// NOT_SUPPORTED, as with auth off.
 	Tickets TicketVerifier
+
+	// Meter, when set, receives session usage records (QUMO_USAGE_URL). Nil
+	// reports no usage.
+	Meter *meter.Reporter
+
+	// usage tracks session byte totals and reports them through Meter; nil
+	// when Meter is nil.
+	usage *usageReporter
 
 	// AuthDeadline is how long a session that connected with no credential
 	// may hold no grant that grants something before it is closed. Zero or
@@ -99,6 +113,12 @@ type Server struct {
 	sampler       *statsSampler
 	samplerCancel context.CancelFunc
 
+	// load is what the relay knows of its own load, against
+	// Config.MaxClientSessions, Config.MaxEgressKbps and Config.MaxCPUPercent:
+	// whether it is full, and whether a new client session is refused
+	// (load.go). Created and started with the sampler.
+	load *loadMonitor
+
 	// sessionEnds counts checked sessions whose end report hasn't been sent
 	// yet (waitSessionEnds).
 	sessionEnds pendingCount
@@ -110,6 +130,10 @@ type Server struct {
 	// peerSessions holds the dialed addresses this relay has a session to
 	// right now, a subset of connected; also guarded by connectedMu.
 	peerSessions map[string]struct{}
+
+	// resolver resolves the names among Config.Peers (peer_resolve.go);
+	// nil is net.DefaultResolver.
+	resolver peerResolver
 
 	// routeMu guards alternates: per-BroadcastPath route-election losers that
 	// are retained (not cancelled) so they can be promoted if the active route's
@@ -171,11 +195,18 @@ func (s *Server) HandleWebTransport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := s.upgradeRequest(r, auth.TransportWebTransport)
-	g, err := s.admit(r.Context(), req)
+	g, release, err := s.admitClient(r.Context(), req)
+	if errors.Is(err, errFull) {
+		refuseFull(w)
+		return
+	}
 	if err != nil {
 		w.WriteHeader(auth.RefusalStatus(err))
 		return
 	}
+	// The session is served within serveUpgrade, so it holds its place
+	// until it ends.
+	defer release()
 	s.serveUpgrade(w, r, s.webtransportHandler, g, req)
 }
 
@@ -203,7 +234,15 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := s.upgradeRequest(r, auth.TransportWebSocket)
-	g, err := s.admit(r.Context(), req)
+	g, release, err := s.admitClient(r.Context(), req)
+	if errors.Is(err, errFull) {
+		// A full relay is, to the client, like one it cannot reach: it
+		// moves to its next relay either way, so the page need not tell
+		// the two apart. It is refused before the upgrade, as a
+		// WebTransport session is, and takes no session.
+		refuseFull(w)
+		return
+	}
 	if err != nil {
 		// A browser hides the status of a failed WebSocket handshake from
 		// the page, which could then not tell a refusal from a relay it
@@ -215,7 +254,20 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(withAdmission(r.Context(), a)))
 		return
 	}
+	defer release()
 	s.serveUpgrade(w, r, h, g, req)
+}
+
+// refuseFull answers a client session refused at the relay's ceiling,
+// before it is upgraded: 503 with Retry-After, which is HTTP's "overloaded,
+// retry after this long" (RFC 9110, sections 15.6.4 and 10.2.3). A
+// WebTransport upgrade is an extended CONNECT; a WebSocket upgrade may be
+// answered with any status but 101 (RFC 6455, section 4.2.2). A browser
+// shows the page neither the status nor the header, only a session that
+// did not open; a client with another relay tries it.
+func refuseFull(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", retryAfter(fullRetryAfter))
+	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
 // serveUpgrade hands a request admitted with g to upgrader, with its
@@ -248,6 +300,17 @@ func (s *Server) init() {
 		samplerCtx, cancel := context.WithCancel(context.Background())
 		s.samplerCancel = cancel
 		go s.sampler.run(samplerCtx)
+
+		var maxSessions, maxEgress, maxCPU int64
+		if s.Config != nil {
+			maxSessions, maxEgress, maxCPU = s.Config.MaxClientSessions, s.Config.MaxEgressKbps, s.Config.MaxCPUPercent
+		}
+		s.load = newLoadMonitor(maxSessions, maxEgress, maxCPU)
+		go s.load.run(samplerCtx, s.sampler.egress)
+		if s.Meter != nil {
+			s.usage = newUsageReporter(s.Meter)
+			go s.usage.runForget(samplerCtx)
+		}
 
 		if s.TrackMux == nil {
 			s.TrackMux = moqt.NewTrackMux(0)
@@ -499,63 +562,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// ConnectPeers dials configured peer relays and upstream addresses, discovering
-// their announcements via ANNOUNCE_PLEASE. Received announcements are registered
-// on the local TrackMux so that subscribers can transparently access remote content.
-// It blocks until ctx is cancelled.
-func (s *Server) ConnectPeers(ctx context.Context) {
-	s.init()
-	var wg sync.WaitGroup
-
-	dialPeer := func(addr string) {
-		addr = strings.TrimSpace(addr)
-		if addr == "" {
-			return
-		}
-		if !s.markConnected(addr) {
-			return
-		}
-		wg.Go(func() {
-			s.maintainPeer(ctx, Peer{Address: addr})
-			s.markUnconnected(addr)
-		})
-	}
-
-	// Each configured peer host is resolved to all its A/AAAA records (e.g. a
-	// Consul DNS name for a group of hubs), and every address is dialed, so an
-	// edge acts as a multi-homed L7 load balancer across them.
-	for _, peer := range s.Config.Peers {
-		for _, addr := range resolvePeerAddrs(ctx, peer.Address) {
-			dialPeer(addr)
-		}
-	}
-
-	wg.Wait()
-}
-
-// resolvePeerAddrs resolves one peer entry (host:port) to ip:port for every
-// A/AAAA record of its host. An IP address, an unparseable entry, or a host
-// that fails to resolve is returned as is, so the dial loop retries it.
-func resolvePeerAddrs(ctx context.Context, entry string) []string {
-	host, port, err := net.SplitHostPort(entry)
-	if err != nil || net.ParseIP(host) != nil {
-		return []string{entry}
-	}
-
-	lookupCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	ips, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
-	cancel()
-	if err != nil || len(ips) == 0 {
-		return []string{entry}
-	}
-
-	addrs := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		addrs = append(addrs, net.JoinHostPort(ip.IP.String(), port))
-	}
-	return addrs
-}
-
 // ConnectedPeers returns the addresses of the peers this relay has dialed
 // and holds a session to, for tests. A dial that reached this relay itself,
 // or that is between retries, is not among them.
@@ -663,21 +669,25 @@ func (s *Server) maintainPeer(ctx context.Context, peer Peer) {
 			// The handshake verified the peer's certificate against the CA
 			// for the peering name; the one peer it must not be is this
 			// relay.
-			if isSelf(sess.ConnectionState().TLS, s.PeerCertificate) {
+			if isSelf(sess.ConnectionState().TLS, s.ownCertificate()) {
 				// Expected for a name among the peers that resolves to this
 				// relay too. A relay sharing this one's certificate looks the
 				// same, and would never be peered with: hence the reminder.
 				slog.Info("relay: dialed peer is this relay; not dialing it again (a relay sharing this peer certificate looks the same: each needs its own)",
 					"address", peer.Address)
-				_ = sess.CloseWithError(moqt.NoError, "self")
+				closeRefused(sess, moqt.NoError, "self")
 				return
 			}
-			_, identity := classify(sess.ConnectionState().TLS)
-			slog.Info("relay: peer connected", "address", peer.Address, "identity", identity)
+			slog.Info("relay: peer connected", "address", peer.Address, "identity", dialedIdentity(sess.ConnectionState().TLS))
 			s.setPeerSession(peer.Address, true)
+			// When ctx ends (the peer left its name's answer, or the relay is
+			// stopping), the session is closed without error, so the peer
+			// sees a clean close and its announcements end here.
+			stopClose := context.AfterFunc(ctx, func() { closePeerSession(sess, context.Cause(ctx)) })
 			s.serveSession(sess)
 
 			<-sess.Context().Done()
+			stopClose()
 
 			s.setPeerSession(peer.Address, false)
 			slog.Info("peer disconnected", "address", peer.Address)
@@ -706,6 +716,27 @@ func (s *Server) maintainPeer(ctx context.Context, peer Peer) {
 	}
 }
 
+// ownCertificate is PeerCertificate's answer, or nil without one.
+func (s *Server) ownCertificate() []byte {
+	if s.PeerCertificate == nil {
+		return nil
+	}
+	return s.PeerCertificate()
+}
+
+// closePeerSession closes a session this relay dialed, without error, when
+// it no longer peers with it: cause says why.
+func closePeerSession(sess *moqt.Session, cause error) {
+	reason := "peer dropped"
+	if errors.Is(cause, errPeerLeft) {
+		reason = "peer left"
+	}
+	slog.Info("relay: closing peer session", "remote", sess.RemoteAddr(), "cause", cause)
+	if err := sess.CloseWithError(moqt.NoError, reason); err != nil {
+		slog.Debug("relay: closing peer session failed", "remote", sess.RemoteAddr(), "error", err)
+	}
+}
+
 // Relay handles inbound WebTransport and WebSocket sessions (publishers
 // and browser clients), already admitted at the upgrade
 // (HandleWebTransport).
@@ -713,12 +744,12 @@ func (s *Server) Relay(sess *moqt.Session) {
 	a := admissionFrom(sess.Context())
 	if a == nil {
 		// Unreachable through HandleWebTransport; refuse rather than run open.
-		_ = sess.CloseWithError(moqt.UnauthorizedSessionErrorCode, "not admitted")
+		closeRefused(sess, moqt.UnauthorizedSessionErrorCode, "not admitted")
 		return
 	}
 	if a.refusal != "" {
 		// A WebSocket session refused at connect: see handleWebSocket.
-		_ = sess.CloseWithError(moqt.UnauthorizedSessionErrorCode, a.refusal)
+		closeRefused(sess, moqt.UnauthorizedSessionErrorCode, a.refusal)
 		return
 	}
 	s.serveSession(sess)
@@ -733,18 +764,18 @@ func (s *Server) relayPeer(sess *moqt.Session) {
 	a := admissionFrom(sess.Context())
 	if a == nil {
 		// Unreachable through ConnContext; refuse rather than run open.
-		_ = sess.CloseWithError(moqt.UnauthorizedSessionErrorCode, "not admitted")
+		closeRefused(sess, moqt.UnauthorizedSessionErrorCode, "not admitted")
 		return
 	}
 	state := sess.ConnectionState().TLS
-	if isSelf(state, s.PeerCertificate) {
+	if isSelf(state, s.ownCertificate()) {
 		// This relay dialed itself through a name among its peers; the
 		// dialing side drops the session too. Anything else that presents
 		// this relay's own peer certificate is dropped the same way.
 		slog.Info("relay: session dropped: it presented this relay's own peer certificate (a relay that reached itself; anything else needs a certificate of its own)",
 			"remote", sess.RemoteAddr())
 		a.decide(refusedGrant, auth.Request{})
-		_ = sess.CloseWithError(moqt.NoError, "self")
+		closeRefused(sess, moqt.NoError, "self")
 		return
 	}
 	if class, identity := classify(state); class == classPeer {
@@ -754,21 +785,31 @@ func (s *Server) relayPeer(sess *moqt.Session) {
 		return
 	}
 	req := s.nativeRequest(sess)
-	g, err := s.admit(sess.Context(), req)
+	g, release, err := s.admitClient(sess.Context(), req)
 	if err != nil {
 		// Closed before the decision: a subscribe the client already sent
 		// then fails with the session's error (unauthorized), not with the
-		// refused grant's "track does not exist", so the client learns why.
-		_ = sess.CloseWithError(moqt.UnauthorizedSessionErrorCode, "refused")
+		// refused grant's "track does not exist", so the client learns why:
+		// refused, unavailable, or full, as a WebSocket session is told.
+		closeRefused(sess, moqt.UnauthorizedSessionErrorCode, refusalReason(err))
 		a.decide(refusedGrant, req)
 		return
 	}
+	defer release()
 	if g != nil && g.Anonymous() {
 		a.countPending(&s.pendingAnonymous)
 		defer a.unwatch()
 	}
 	a.decide(g, req)
 	s.serveSession(sess)
+}
+
+// closeRefused closes a session the relay does not serve, with code and
+// reason. The session is ending either way; a close that fails is logged.
+func closeRefused(sess *moqt.Session, code moqt.SessionErrorCode, reason string) {
+	if err := sess.CloseWithError(code, reason); err != nil {
+		slog.Debug("relay: closing a session it does not serve failed", "remote", sess.RemoteAddr(), "reason", reason, "error", err)
+	}
 }
 
 // serveSession is the shared core for Relay, relayPeer and maintainPeer.
@@ -809,7 +850,7 @@ func (s *Server) serveSession(sess *moqt.Session) {
 	}()
 	defer sess.CloseWithError(moqt.NoError, moqt.NoError.String())
 	if checked {
-		if l = startLease(sess.Context(), sess, s.Authorize, a.req, a.grant.Revalidate()); l != nil {
+		if l = startLease(sess.Context(), sess, s.Authorize, a.req, a.grant.Revalidate(), s.usage); l != nil {
 			defer l.stop()
 		}
 		if a.grant.Anonymous() {
@@ -856,6 +897,7 @@ func (s *Server) serveSession(sess *moqt.Session) {
 
 		handler := newRelayHandler(ann, sess, s.Config.NodeID,
 			s.Config.GroupCacheSize, s.framePool, s.sampler)
+		handler.tracks.maxGroupBytes = int64(s.Config.MaxGroupBytes)
 
 		slog.Debug("relay: created relayHandler",
 			"node", s.Config.NodeID,

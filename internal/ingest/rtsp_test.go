@@ -13,6 +13,7 @@ import (
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/rtsp"
+	"github.com/qumo-dev/qumo/token"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,16 +24,24 @@ import (
 const testH264SDP = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=No Name\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\na=tool:libavformat 58.76.100\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1; sprop-parameter-sets=Z2QAH6zZQPARab1g,aOvjyyLA; profile-level-id=4D401F\r\na=control:streamid=0\r\n"
 
 // startRTSPServer stands up an RTSPServer checking pushes with authorize (nil:
-// none) on an ephemeral loopback port and returns the bound address once it is
-// listening. The server (and its ListenAndServe goroutine) are torn down on
-// test cleanup.
-func startRTSPServer(tb testing.TB, authorize PublishAuthorizer) net.Addr {
+// none), opted into optIns, on an ephemeral loopback port and returns the bound
+// address once it is listening.
+func startRTSPServer(tb testing.TB, authorize PublishAuthorizer, optIns ...token.OptIn) net.Addr {
 	tb.Helper()
-	server := NewRTSPServer(RTSPConfig{
-		Addr:      "127.0.0.1:0",
+	return serveRTSP(tb, RTSPConfig{
 		TrackMux:  moqt.NewTrackMux(0),
 		Authorize: authorize,
+		OptIns:    optIns,
 	})
+}
+
+// serveRTSP serves config on an ephemeral loopback port and returns the bound
+// address once it is listening. The server (and its ListenAndServe goroutine)
+// are torn down on test cleanup.
+func serveRTSP(tb testing.TB, config RTSPConfig) net.Addr {
+	tb.Helper()
+	config.Addr = "127.0.0.1:0"
+	server := NewRTSPServer(config)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.ListenAndServe(ctx) }()
@@ -219,6 +228,39 @@ func TestRTSPServer_Authorize(t *testing.T) {
 				"the credential from the URL's query, the path without it")
 		})
 	}
+}
+
+// TestRTSPServer_OptIns verifies an ANNOUNCE is opted into an egress with a
+// second ?jwt= on its URL that may publish the opt-in, asked for every
+// credential in order.
+func TestRTSPServer_OptIns(t *testing.T) {
+	authorize := &fakePublishAuthorizer{answer: func(ask publishAsk) (Permission, error) {
+		if ask.path == "/.abr/live/cam" && ask.credential != "abr" {
+			return Permission{}, errors.New("no grant")
+		}
+		return Permission{}, nil
+	}}
+	mux := moqt.NewTrackMux(0)
+	addr := serveRTSP(t, RTSPConfig{TrackMux: mux, Authorize: authorize.authorize, OptIns: []token.OptIn{token.OptInABR}})
+	rc := dialRTSP(t, addr)
+
+	require.Equal(t, rtsp.StatusOK, doRequest(t, rc, announceRequest(t, addr, "/live/cam?jwt=tok&jwt=abr", 1)).StatusCode)
+
+	assert.Equal(t, []publishAsk{
+		{credential: "tok", path: "/live/cam"},
+		{credential: "tok", path: "/.abr/live/cam"},
+		{credential: "abr", path: "/.abr/live/cam"},
+	}, authorize.questions())
+	assert.Eventually(t, func() bool { return published(mux, "/.abr/live/cam") }, 3*time.Second, 10*time.Millisecond)
+}
+
+// TestRTSPServer_RefusesOptInPaths verifies an ANNOUNCE can't name an
+// opt-in's path itself.
+func TestRTSPServer_RefusesOptInPaths(t *testing.T) {
+	addr := startRTSPServer(t, nil, token.OptInABR)
+	rc := dialRTSP(t, addr)
+
+	assert.Equal(t, rtsp.StatusBadRequest, doRequest(t, rc, announceRequest(t, addr, "/.abr/live/cam", 1)).StatusCode)
 }
 
 // TestRTSPServer_Authorize_CutsAtLapse verifies a push is cut when its

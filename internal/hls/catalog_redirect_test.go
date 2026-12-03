@@ -17,8 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/qumo-dev/qumo/internal/devcert"
-	"github.com/qumo-dev/qumo/internal/hlsoptin"
-	"github.com/qumo-dev/qumo/internal/relay"
+	"github.com/qumo-dev/qumo/internal/optin"
 )
 
 // loopbackPublisher serves mux on a loopback native QUIC address and returns
@@ -54,7 +53,7 @@ func loopbackPublisher(tb testing.TB, ctx context.Context, mux *moqt.TrackMux) *
 	}()
 	tb.Cleanup(func() { _ = srv.Close() }) // not actionable: test teardown
 
-	dialer := &moqt.Dialer{TLSConfig: &tls.Config{InsecureSkipVerify: true}, CheckRedirect: relay.StopRedirect} //nolint:gosec // test-only self-signed cert
+	dialer := &moqt.Dialer{TLSConfig: &tls.Config{InsecureSkipVerify: true}, CheckRedirect: stopRedirect} //nolint:gosec // test-only self-signed cert
 	var sess *moqt.Session
 	require.Eventually(tb, func() bool {
 		s, err := dialer.Dial(ctx, "moqt://"+addr+"/", nil)
@@ -110,12 +109,12 @@ func TestFetchCatalog_OptIn(t *testing.T) {
 	defer cancel()
 	mux := moqt.NewTrackMux(0)
 	mux.PublishFunc(ctx, "/acme/cam", serveCatalog(t, catalog))
-	mux.Publish(ctx, "/.hls/acme/cam", hlsoptin.Handler("/acme/cam"))
+	mux.Publish(ctx, "/.hls/acme/cam", optin.Handler("/acme/cam"))
 	mux.PublishFunc(ctx, "/legacy/cam", serveCatalog(t, catalog))
 	mux.Publish(ctx, "/.hls/legacy/cam", moqt.NotFoundTrackHandler)
 	// An opt-in that redirects to its broadcast before that is published: an
 	// error to retry, not an opt-in from before the redirect.
-	mux.Publish(ctx, "/.hls/early/cam", hlsoptin.Handler("/early/cam"))
+	mux.Publish(ctx, "/.hls/early/cam", optin.Handler("/early/cam"))
 	mux.Publish(ctx, "/.hls/gone/cam", moqt.NotFoundTrackHandler)
 	sess := loopbackPublisher(t, ctx, mux)
 
@@ -264,6 +263,12 @@ func TestSameBroadcast(t *testing.T) {
 		"a doubled slash":       {a: "/acme//cam", b: "/acme/cam", want: true},
 		"another broadcast":     {a: "/other/cam", b: "/acme/cam", want: false},
 		"beneath the broadcast": {a: "/acme/cam/hd", b: "/acme/cam", want: false},
+		// The relay routes /victim/../acme/cam beneath /victim/: a redirect
+		// there is not to /acme/cam, however it cleans.
+		"climbing out of another's directory": {a: "/victim/../acme/cam", b: "/acme/cam", want: false},
+		"a . segment":                         {a: "/acme/./cam", b: "/acme/cam", want: false},
+		"a .. segment on either side":         {a: "/acme/cam", b: "/acme/x/../cam", want: false},
+		"a name with dots":                    {a: "/acme/cam..hd", b: "/acme/cam..hd", want: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

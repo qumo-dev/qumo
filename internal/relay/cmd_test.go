@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSetupTLS_MissingFiles(t *testing.T) {
-	_, err := setupTLS("/nonexistent/cert.pem", "/nonexistent/key.pem")
+func Test_loadPublicCertificate_MissingFiles(t *testing.T) {
+	_, err := loadPublicCertificate("/nonexistent/cert.pem", "/nonexistent/key.pem")
 
-	assert.Error(t, err)
+	assert.ErrorContains(t, err, "failed to load TLS certificates")
 }
 
 // --- serveComponents tests ---
@@ -117,6 +117,15 @@ func TestRun_InvalidGroupCacheSize(t *testing.T) {
 	err := Run(nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "GROUP_CACHE_SIZE")
+}
+
+func TestRun_InvalidMaxGroupBytes(t *testing.T) {
+	t.Setenv("RELAY_ADDR", "localhost:4433")
+	t.Setenv("MAX_GROUP_BYTES", "not-a-number")
+
+	err := Run(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MAX_GROUP_BYTES")
 }
 
 // A QUIC setting the relay refuses stops Run, and before the certificate is

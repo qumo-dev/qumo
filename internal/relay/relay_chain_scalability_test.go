@@ -70,7 +70,7 @@ func fanoutSweepRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, qu
 		leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
 	}
 	for i := range K {
-		go leaves[i].ConnectPeers(ctx) //nolint:errcheck
+		go leaves[i].ConnectPeers(ctx)
 	}
 
 	// Publish continuously (group-per-frame).
@@ -331,7 +331,7 @@ func TestRelayChain_SlowSubscriber(t *testing.T) {
 	origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-	go leaf.ConnectPeers(ctx) //nolint:errcheck
+	go leaf.ConnectPeers(ctx)
 
 	// Publish one group of N frames and keep the track open. The group (3.2 MiB)
 	// far exceeds a QUIC stream's initial flow-control window, so the relay's
@@ -407,7 +407,7 @@ func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 	origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-	go leaf.ConnectPeers(ctx) //nolint:errcheck
+	go leaf.ConnectPeers(ctx)
 
 	// Publisher: emit N groups, one frame each, spaced by gap. The gap is the
 	// crux — between groups a caught-up subscriber is parked with NO pending
@@ -504,7 +504,7 @@ func TestRelayChain_Soak(t *testing.T) {
 	origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-	go leaf.ConnectPeers(ctx) //nolint:errcheck
+	go leaf.ConnectPeers(ctx)
 
 	runCtx, runCancel := context.WithTimeout(ctx, dur)
 	defer runCancel()
@@ -652,7 +652,7 @@ func TestRelayChain_ReconnectStorm(t *testing.T) {
 	origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
 	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-	go leaf.ConnectPeers(ctx) //nolint:errcheck
+	go leaf.ConnectPeers(ctx)
 
 	// Continuous publisher for the whole test (group-per-frame, ~500fps).
 	pubMux := moqt.NewTrackMux(moqt.NewHopID())

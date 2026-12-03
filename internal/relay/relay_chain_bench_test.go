@@ -324,7 +324,7 @@ func BenchmarkRelayChain_Series(b *testing.B) {
 				relays[i].Config.Peers = []Peer{{Address: relays[i-1].MOQServer.Addr}}
 			}
 			for i := 1; i < depth; i++ {
-				go relays[i].ConnectPeers(ctx) //nolint:errcheck
+				go relays[i].ConnectPeers(ctx)
 			}
 			reportChainStats(b, cfg, measureSeries(b, pool, relays, cfg))
 		})
@@ -349,7 +349,7 @@ func BenchmarkRelayChain_Fanout(b *testing.B) {
 				leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}} // raw host:port
 			}
 			for i := range fanout {
-				go leaves[i].ConnectPeers(ctx) //nolint:errcheck
+				go leaves[i].ConnectPeers(ctx)
 			}
 			reportChainStats(b, cfg, measureFanout(b, pool, origin, leaves, cfg))
 		})

@@ -51,6 +51,12 @@ func (g *Grant) KeyID() string {
 	return g.keyID
 }
 
+// Publishes reports whether the grant may publish a broadcast: it has a
+// publish pattern. A session whose grant does is reported as a publisher.
+func (g *Grant) Publishes() bool {
+	return publishesBroadcast(g.grant)
+}
+
 // Expires returns when the credential expires, or the zero time when it
 // doesn't say.
 func (g *Grant) Expires() time.Time {

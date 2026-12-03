@@ -67,18 +67,31 @@ token of its own:
   `/.hls/acme/room/42/cam`, which a token rooted at `/acme/room/42/` doesn't
   cover; the opt-in is a token rooted at, e.g., `/.hls/acme/room/42/` with
   `publish` `/cam`.
-- **Signed by the app's own key.** A key confined to `/acme/` also signs for
-  `/.hls/acme/`, so the opt-in needs no other key, and a client presents it
-  as a ticket on the session it publishes on.
+- **Signed by the app's own key, once its key holds HLS.** A key confined to
+  `/acme/` signs for `/.hls/acme/` when its entry in the relay's key set lists
+  the opt-in (`"optIns": ["hls"]`, written by `qumo auth keygen -opt-ins hls`
+  or set by a control plane as its tenant pays), so the opt-in needs no other
+  key, and a client presents it as a ticket on the session it publishes on. A
+  key whose entry lists no `optIns` holds none: the relay refuses the token.
 - **The app decides.** Neither the relay nor the egress checks that the
   bearer publishes `/acme/room/42/cam`: the egress subscribes with its own
   grant. Issue an opt-in only for a broadcast the app means to serve over
   HTTP.
+- **No `.` or `..` segments.** The relay grants paths as written, so
+  `/.hls/acme/../victim/cam` is covered by an opt-in rooted at `/.hls/acme/`
+  even though it would clean to `/victim/cam`. The egress ignores any opt-in
+  path with a `.` or `..` segment. A doubled or trailing slash is still
+  cleaned away.
 
 ```bash
 # an opt-in for /acme/room/42/cam, signed by the app's key confined to /acme/
+# (its key set entry lists "optIns": ["hls"])
 qumo auth token -key signing-key.jwk -root /.hls/acme/room/42/ -publish /cam
 ```
+
+A stream pushed over RTMP or RTSP is opted in by the ingest on its publisher's
+behalf, with `INGEST_OPT_IN=hls` and the same token as a second `?jwt=` on the
+stream key: see [rtmp → Opting streams into HLS and ABR]({{< relref "rtmp#opting-streams-into-hls-and-abr" >}}).
 
 ## Viewers
 
@@ -111,6 +124,20 @@ T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
   CTA-5007 Common Access Token, or RFC 9246 URI signing) and set only
   `HLS_TOKEN_PARAM` to the query parameter its tokens travel in: the
   manifests then carry that parameter, and the egress checks nothing itself.
+
+## Usage reports
+
+With `QUMO_USAGE_URL` (and `QUMO_AUTH_KEYS`), the egress reports what it
+delivers: the seconds it packaged each broadcast (`hls.package_seconds`), as a session of
+its own per broadcast, as a relay reports a publishing session ([usage reports]({{< relref "../configuration#usage-reports" >}})):
+a `session_open`, a `usage` record every 30 s and a `session_close`. The
+records name the `broadcast` and the egress's `run`, and go under the key the
+key set names as holding the broadcast's HLS opt-in (the longest prefix
+that covers it, then the lowest kid), since the egress verifies no token of
+the broadcast's own. A key set that loads, or learns the key, after the
+broadcast arrived loses nothing: the key is looked up every 30 s until found,
+and the session then carries every second since the broadcast began. It counts from when the broadcast's tracks are packaged until its opt-in ends. Two egresses serving one broadcast each report
+it; the `broadcast` and `run` tell their records apart.
 
 ## Storage: S3 object storage or filesystem
 
@@ -211,7 +238,8 @@ All configuration is via environment variables:
 | `RELAY_SIGNING_KEY` | _unset_ | A signing key file (`qumo auth keygen`) the relay's key set trusts. The egress signs a fresh `subscribe`-only credential on every connect, in place of any `?jwt=` in `RELAY_URL`, and renews it on the session before it expires. The key must cover the whole namespace (no `-prefix`). Not with `RELAY_CERT_FILE`. |
 | `RELAY_CERT_FILE`, `RELAY_KEY_FILE` | _unset_ | A peer certificate and key (PEM) for the egress, from the private CA the relay trusts as `CA_FILE`, with the peering name. It must be the egress's own, not the relay's. The relay serves the egress as a relay peer: no credential, no expiry, nothing checked. Not with `RELAY_SIGNING_KEY` or `?jwt=`. Set both or neither; they need a `moqt://` `RELAY_URL`. |
 | `QUMO_AUTH_KEYS` | _unset_ | The key set viewers' tokens are verified against, as the relay reads it (a file or URL): every request needs a token that may `subscribe` to its broadcast. Unset lets every viewer in. See [Viewers](#viewers). |
-| `QUMO_AUTH_KEYS_CACHE` / `QUMO_RELAY_TOKEN` | _unset_ | A file a downloaded key set is kept in, and the bearer token sent to a key-set URL. |
+| `QUMO_AUTH_KEYS_CACHE` / `QUMO_RELAY_TOKEN` | _unset_ | A file a downloaded key set is kept in, and the bearer token sent to a key-set URL and to `QUMO_USAGE_URL`. |
+| `QUMO_USAGE_URL` | _unset_ | Where the seconds each broadcast is packaged are reported ([usage reports](#usage-reports)). Needs `QUMO_AUTH_KEYS`. |
 | `HLS_TOKEN_PARAM` | `jwt` with `QUMO_AUTH_KEYS`, else _unset_ | The query parameter a viewer's token travels in, carried by the manifests onto every URL they name: letters, digits, `-` and `_`. Set it alone for a CDN that checks its own tokens. |
 | `CORS_ALLOWED_ORIGINS` | _unset_ | Comma-separated origins allowed to fetch manifests and segments, or `*` for any. Unset disables CORS. Required when the player is served from another origin (e.g. `http://localhost:5173` for the playground). |
 

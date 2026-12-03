@@ -38,8 +38,9 @@ var errNoViewerCredential = errors.New("hls: no credential")
 //	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL
 //	HLS_TOKEN_PARAM      - the query parameter a viewer's token travels in, carried onto every URL the manifests name (default "jwt" with QUMO_AUTH_KEYS, else none: set it for a CDN that checks its own tokens); an HLS variable name: letters, digits, '-' and '_'
 //
-// The key set is refreshed until ctx ends.
-func viewerAccessFromEnv(ctx context.Context) (viewerAccess, string, error) {
+// The key set is refreshed until ctx ends. The verifier is returned too, nil
+// without a key set, for the usage reports to name keys with.
+func viewerAccessFromEnv(ctx context.Context) (viewerAccess, string, *auth.Verifier, error) {
 	keys := os.Getenv("QUMO_AUTH_KEYS")
 	defaultParam := ""
 	if keys != "" {
@@ -47,10 +48,10 @@ func viewerAccessFromEnv(ctx context.Context) (viewerAccess, string, error) {
 	}
 	access := viewerAccess{param: envconfig.String("HLS_TOKEN_PARAM", defaultParam)}
 	if access.param != "" && !isVariableName(access.param) {
-		return viewerAccess{}, "", fmt.Errorf("hls: HLS_TOKEN_PARAM %q is not an HLS variable name (letters, digits, '-', '_')", access.param)
+		return viewerAccess{}, "", nil, fmt.Errorf("hls: HLS_TOKEN_PARAM %q is not an HLS variable name (letters, digits, '-', '_')", access.param)
 	}
 	if keys == "" {
-		return access, "off: every viewer is let in", nil
+		return access, "off: every viewer is let in", nil, nil
 	}
 	v, err := auth.NewVerifier(auth.VerifierConfig{
 		Keys:      keys,
@@ -58,11 +59,11 @@ func viewerAccessFromEnv(ctx context.Context) (viewerAccess, string, error) {
 		Token:     os.Getenv("QUMO_RELAY_TOKEN"),
 	})
 	if err != nil {
-		return viewerAccess{}, "", fmt.Errorf("hls: %w", err)
+		return viewerAccess{}, "", nil, fmt.Errorf("hls: %w", err)
 	}
 	go v.Run(ctx)
 	access.check = subscribeCheck(v)
-	return access, v.Source(), nil
+	return access, v.Source(), v, nil
 }
 
 // isVariableName reports whether s is an HLS variable name (RFC 8216bis

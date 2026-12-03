@@ -25,8 +25,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
+	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+
+	"github.com/qumo-dev/qumo/internal/optin"
+	"github.com/qumo-dev/qumo/token"
 )
 
 // Session manages the MoQT announcement and fan-out for a single ingested
@@ -37,10 +42,15 @@ import (
 // A Session is safe for concurrent use; however, callers should typically
 // push video and audio from a single goroutine per track.
 type Session struct {
-	path    moqt.BroadcastPath
-	handler *ingestHandler
-	endAnn  func()
-	cancel  context.CancelFunc
+	path     moqt.BroadcastPath
+	trackMux *moqt.TrackMux
+	handler  *ingestHandler
+	endAnn   func()
+	// ctx ends when the session closes, and with it every opt-in.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// mediaBytes counts the media pushed: the payload of every frame.
+	mediaBytes atomic.Uint64
 }
 
 // NewSession creates a new ingest session that announces path on trackMux.
@@ -66,11 +76,40 @@ func NewSession(trackMux *moqt.TrackMux, path moqt.BroadcastPath) (*Session, err
 	slog.Info("ingest session started", "broadcast_path", path)
 
 	return &Session{
-		path:    path,
-		handler: h,
-		endAnn:  endAnn,
-		cancel:  cancel,
+		path:     path,
+		trackMux: trackMux,
+		handler:  h,
+		endAnn:   endAnn,
+		ctx:      ctx,
+		cancel:   cancel,
 	}, nil
+}
+
+// OptIn opts the session's broadcast into the egress o names, as a MoQT
+// publisher does (see package optin): it announces the broadcast's path
+// beneath o's directory, redirecting every subscription to the broadcast, on
+// the session's TrackMux. The opt-in is withdrawn at lapses, or when the
+// session closes; the zero time never lapses.
+func (s *Session) OptIn(o token.OptIn, lapses time.Time) {
+	ctx, cancel := s.ctx, context.CancelFunc(func() {})
+	if !lapses.IsZero() {
+		ctx, cancel = context.WithDeadline(s.ctx, lapses)
+	}
+	path := optin.Path(o.Directory(), s.path)
+	// The announcement ends with ctx.
+	ann, _ := moqt.NewAnnouncement(ctx, path)
+	context.AfterFunc(ctx, func() {
+		cancel()
+		slog.Info("ingest opt-in withdrawn", "broadcast_path", s.path, "opt_in", o)
+	})
+	s.trackMux.Announce(ann, optin.Handler(s.path))
+	slog.Info("ingest opted in", "broadcast_path", s.path, "opt_in", o, "opt_in_path", path)
+}
+
+// MediaBytes returns the bytes of media pushed into the session so far: the
+// payload of every frame.
+func (s *Session) MediaBytes() uint64 {
+	return s.mediaBytes.Load()
 }
 
 // RegisterVideo registers (or replaces) the video track in the MSF catalog
@@ -95,9 +134,11 @@ func (s *Session) RegisterAudio(cfg *AACConfig) error {
 //
 // timestampUS is the presentation timestamp in microseconds.
 func (s *Session) PushVideo(timestampUS int64, data []byte, isKeyframe bool) {
+	s.mediaBytes.Add(uint64(len(data)))
 	f := moqt.NewFrame(mediaFrameSize(timestampUS, len(data)))
 	writeMediaFrame(f, timestampUS, data)
 	s.handler.video.push(f, isKeyframe, timestampUS)
+	s.handler.observe("video", timestampUS, len(data), isKeyframe)
 }
 
 // PushAudio appends converted audio data (raw AAC frame) as an
@@ -105,9 +146,11 @@ func (s *Session) PushVideo(timestampUS int64, data []byte, isKeyframe bool) {
 //
 // timestampUS is the presentation timestamp in microseconds.
 func (s *Session) PushAudio(timestampUS int64, data []byte) {
+	s.mediaBytes.Add(uint64(len(data)))
 	f := moqt.NewFrame(mediaFrameSize(timestampUS, len(data)))
 	writeMediaFrame(f, timestampUS, data)
 	s.handler.audio.push(f)
+	s.handler.observe("audio", timestampUS, len(data), true)
 }
 
 // PushAudioFrames appends one or more raw AAC frames as a single MoQT group,
@@ -126,12 +169,16 @@ func (s *Session) PushAudioFrames(timestampsUS []int64, frames [][]byte) {
 	}
 	built := make([]*moqt.Frame, len(frames))
 	for i, data := range frames {
+		s.mediaBytes.Add(uint64(len(data)))
 		pts := timestampsUS[i]
 		f := moqt.NewFrame(mediaFrameSize(pts, len(data)))
 		writeMediaFrame(f, pts, data)
 		built[i] = f
 	}
 	s.handler.audio.pushFrames(built)
+	for i, data := range frames {
+		s.handler.observe("audio", timestampsUS[i], len(data), i == 0)
+	}
 }
 
 // Close ends the MoQT announcement and signals all subscribers that

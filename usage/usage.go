@@ -9,6 +9,17 @@
 // outnumber publishers by orders of magnitude, so a record per viewer would
 // make a receiver's load grow with the audience.
 //
+// An RTMP or RTSP ingest sends the same records for each stream pushed to
+// it, under the key of the publisher's token: SessionOpen, Usage and
+// SessionClose with the media it took in (IngestMediaBytes).
+//
+// The HLS and ABR egresses report what they deliver, the same way, one
+// session per broadcast they serve: how long they packaged it as HLS
+// (HLSPackageSeconds) or transcoded it into renditions (ABRTranscodeSeconds),
+// under the key that holds the broadcast's opt-in. Those records name the
+// Broadcast, and every record names the Run of the server that sent it, so a
+// receiver can tell two egresses serving one broadcast apart.
+//
 // Byte counts are cumulative and from the relay's point of view (what it
 // received is ingress), so a receiver can take a resent record without
 // counting it twice. A relay that restarts begins a new Run, whose viewer
@@ -46,6 +57,19 @@ const (
 	EgressBytes = "gateway.egress_bytes"
 )
 
+// IngestMediaBytes is the media an RTMP or RTSP ingest took in from a
+// publisher: the payload of every frame, without the protocol around it.
+const IngestMediaBytes = "ingest.media_bytes"
+
+// The seconds an egress served a broadcast for, whole seconds, cumulative.
+const (
+	// HLSPackageSeconds is how long qumo hls packaged a broadcast as HLS.
+	HLSPackageSeconds = "hls.package_seconds"
+	// ABRTranscodeSeconds is how long qumo abr transcoded a broadcast into
+	// renditions.
+	ABRTranscodeSeconds = "abr.transcode_seconds"
+)
+
 // Why a publishing session ended, the Reason of its SessionClose.
 const (
 	// ReasonRefused is a session the relay ended because a re-check refused
@@ -69,8 +93,11 @@ type Record struct {
 	// SessionID names the publishing session of a SessionOpen, Usage or
 	// SessionClose.
 	SessionID string `json:"session_id,omitempty"`
-	// Run names the run of the relay a Viewers total belongs to.
+	// Run names the run of the server that sent the record: a Viewers total
+	// belongs to it, and a session was served by it.
 	Run string `json:"run,omitempty"`
+	// Broadcast names the broadcast an egress's session served (HLS, ABR).
+	Broadcast string `json:"broadcast,omitempty"`
 	// KID is the key that signed the sessions' credentials.
 	KID string `json:"kid"`
 	// Metrics are cumulative byte counts, on every record but a SessionOpen.
@@ -82,7 +109,8 @@ type Record struct {
 }
 
 // Validate reports whether r has the fields its type needs: a KID and a TS;
-// a SessionID on a session record and a Run on Viewers, never both; and
+// a SessionID on a session record, whose Broadcast, an egress's, comes with a
+// Run; a Run on Viewers, with neither a SessionID nor a Broadcast; and
 // Metrics, none negative, on every record but a SessionOpen.
 func (r Record) Validate() error {
 	switch r.Type {
@@ -90,8 +118,8 @@ func (r Record) Validate() error {
 		if r.SessionID == "" {
 			return fmt.Errorf("usage: a %s record needs a session_id", r.Type)
 		}
-		if r.Run != "" {
-			return fmt.Errorf("usage: a %s record has no run", r.Type)
+		if r.Broadcast != "" && r.Run == "" {
+			return fmt.Errorf("usage: a %s record with a broadcast needs a run", r.Type)
 		}
 	case Viewers:
 		if r.Run == "" {
@@ -99,6 +127,9 @@ func (r Record) Validate() error {
 		}
 		if r.SessionID != "" {
 			return errors.New("usage: a viewers record has no session_id")
+		}
+		if r.Broadcast != "" {
+			return errors.New("usage: a viewers record has no broadcast")
 		}
 	default:
 		return fmt.Errorf("usage: unknown record type %q", r.Type)

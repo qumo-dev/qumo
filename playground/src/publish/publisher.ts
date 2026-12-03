@@ -1,8 +1,8 @@
 import { type BroadcastPath, NotFound, type TrackMux, type TrackWriter } from "@qumo/moq";
-import { Broadcast, type Track } from "@qumo/moq/msf";
+import { Broadcast, type Catalog, CurrentVersion, type Track } from "@qumo/moq/msf";
 import { background, withCancel } from "@okdaichi/golikejs/context";
 import { createMediaLogger, MediaTags } from "@okdaichi/media-log";
-import { pickAudioConfig } from "./audio/encoder_config.ts";
+import { OPUS_BITRATE, pickAudioConfig } from "./audio/encoder_config.ts";
 import { AudioInput } from "./audio/input.ts";
 import { Fanout, type SendObserver } from "./fanout.ts";
 import { MediaFrame } from "./media_frame.ts";
@@ -44,19 +44,26 @@ export interface PublishSettings extends VideoWanted {
 	/** The broadcast's path on the relay. */
 	path: string;
 	/**
-	 * Also announce the path beneath {@link HLS_OPT_IN_PREFIX}, asking the HLS
-	 * egress (`qumo hls`) to serve the broadcast.
+	 * Also announce the path beneath {@link OPT_IN_PREFIXES}.hls, asking the
+	 * HLS egress (`qumo hls`) to serve the broadcast.
 	 */
 	hls?: boolean;
+	/**
+	 * Also announce the path beneath {@link OPT_IN_PREFIXES}.abr, asking the
+	 * ABR transcoder (`qumo abr`) to publish renditions of the broadcast
+	 * beside it, at the path with ".abr" appended.
+	 */
+	abr?: boolean;
 }
 
 /**
- * Where a publisher opts into the HLS egress: announcing `/.hls/hls/x` asks it
- * to serve the broadcast `/hls/x`. The announcement carries no tracks: it
+ * Where a publisher opts into an egress: announcing `/.hls/hls/x` asks the HLS
+ * egress to serve the broadcast `/hls/x`, and `/.abr/live/x` asks the ABR
+ * transcoder to transcode `/live/x`. The announcement carries no tracks: it
  * redirects every subscription to the broadcast, where the egress reads the
  * media.
  */
-const HLS_OPT_IN_PREFIX = "/.hls";
+const OPT_IN_PREFIXES = { hls: "/.hls", abr: "/.abr" } as const;
 
 /** The size of the picture being published, in pixels. */
 export interface Picture {
@@ -191,6 +198,11 @@ export class Publisher {
 				packaging: "loc",
 				isLive: true,
 				codec: video.config.codec,
+				// msf draft-02 requires both on a loc video track. The
+				// encoder's normalised config states them; what was asked
+				// for stands in where it does not.
+				bitrate: Math.round(video.config.bitrate ?? settings.bitrate),
+				framerate: Math.round(video.config.framerate ?? settings.framerate),
 				width: video.config.width,
 				height: video.config.height,
 			};
@@ -202,7 +214,10 @@ export class Publisher {
 			// configure a decoder, or package the frames into a container,
 			// without waiting for media. The broadcast serves it as the
 			// "catalog" track.
-			const broadcast = new Broadcast({ version: 1, tracks: tracks(videoTrack) });
+			const broadcast = new Broadcast({
+				version: CurrentVersion,
+				tracks: tracks(videoTrack),
+			});
 
 			const onerror = (name: string, err: Error) => {
 				log.error("publish frame failed", { track: name, err });
@@ -226,8 +241,17 @@ export class Publisher {
 			video.onchunk = (chunk, config) => {
 				if (config?.description !== undefined && !described) {
 					described = true;
-					const initData = encodeBase64(config.description);
-					const settled = this.#describe(broadcast, tracks({ ...videoTrack, initData }));
+					// The parameter sets go in the catalog's initDataList,
+					// referenced from the track by initRef (msf draft-02).
+					const settled = this.#describe(broadcast, {
+						version: CurrentVersion,
+						tracks: tracks({ ...videoTrack, initRef: "video" }),
+						initDataList: [{
+							id: "video",
+							type: "inline",
+							data: encodeBase64(config.description),
+						}],
+					});
 					if (!seenKeyframe) {
 						seenKeyframe = true;
 						void settled.then(run.release);
@@ -297,27 +321,10 @@ export class Publisher {
 					this.onerror?.(err);
 				});
 			announced = true;
-			if (settings.hls === true) {
-				const optIn = `${HLS_OPT_IN_PREFIX}${settings.path}`;
-				log.info("publish: opting into the HLS egress", { path: optIn });
-				// reason: built from the user's path, as above.
-				this.#init.mux.publish(context.done(), optIn as BroadcastPath, {
-					// The opt-in has no tracks of its own: it sends every
-					// subscription to the broadcast, keeping the track name. A
-					// subscriber that does not follow redirects is refused.
-					async serveTrack(writer: TrackWriter) {
-						// reason: the user's path, as above.
-						const err = await writer.redirect({ broadcastPath: settings.path as BroadcastPath });
-						if (err !== undefined) {
-							await NotFound(writer);
-						}
-					},
-				})
-					.catch((err: unknown) => {
-						if (run.stopped) return;
-						// The broadcast itself is up: only the HLS view is lost.
-						log.error("publish: the HLS opt-in was not announced", { err });
-					});
+			for (const egress of ["hls", "abr"] as const) {
+				if (settings[egress] === true) {
+					this.#optIn(context.done(), run, egress, settings.path);
+				}
 			}
 
 			return { width: video.config.width, height: video.config.height };
@@ -356,6 +363,8 @@ export class Publisher {
 				packaging: "loc",
 				isLive: true,
 				codec: config.codec,
+				// Required on a loc audio track by msf draft-02.
+				bitrate: Math.round(config.bitrate ?? OPUS_BITRATE),
 				samplerate: config.sampleRate,
 				channelConfig: String(config.numberOfChannels),
 			};
@@ -365,11 +374,40 @@ export class Publisher {
 		}
 	}
 
+	// Announces the opt-in of the broadcast at path into egress, until done.
+	#optIn(
+		done: Promise<void>,
+		run: Run,
+		egress: keyof typeof OPT_IN_PREFIXES,
+		path: string,
+	): void {
+		const optIn = `${OPT_IN_PREFIXES[egress]}${path}`;
+		log.info(`publish: opting into the ${egress.toUpperCase()} egress`, { path: optIn });
+		// reason: built from the user's path, which the relay accepts or rejects.
+		this.#init.mux.publish(done, optIn as BroadcastPath, {
+			// The opt-in has no tracks of its own: it sends every
+			// subscription to the broadcast, keeping the track name. A
+			// subscriber that does not follow redirects is refused.
+			async serveTrack(writer: TrackWriter) {
+				// reason: the user's path, as above.
+				const err = await writer.redirect({ broadcastPath: path as BroadcastPath });
+				if (err !== undefined) {
+					await NotFound(writer);
+				}
+			},
+		})
+			.catch((err: unknown) => {
+				if (run.stopped) return;
+				// The broadcast itself is up: only the egress's view is lost.
+				log.error(`publish: the ${egress.toUpperCase()} opt-in was not announced`, { err });
+			});
+	}
+
 	// Replaces the catalog. Resolves either way: a catalog that could not be
 	// updated is logged, and the broadcast goes on with the one it has.
-	async #describe(broadcast: Broadcast, tracks: Track[]): Promise<void> {
+	async #describe(broadcast: Broadcast, catalog: Catalog): Promise<void> {
 		try {
-			await broadcast.setCatalog({ version: 1, tracks });
+			await broadcast.setCatalog(catalog);
 			log.info("publish: codec config in catalog");
 		} catch (err) {
 			log.error("publish: the catalog could not be updated", { err });

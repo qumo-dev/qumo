@@ -53,20 +53,27 @@ func BenchmarkFramePool_LargeFrame(b *testing.B) {
 // Group Cache Benchmarks
 // ============================================================================
 
+// appendBenchFrames is how many frames an append benchmark lets a cache hold
+// before emptying it: enough to link several blocks, few enough to bound memory
+// at high b.N (append itself is unbounded).
+const appendBenchFrames = 16 * frameBlockSize
+
 // emptyWhenFull returns gc's frames to pool and empties it once it holds
-// MaxFramesPerGroup frames, as releaseCache does for an evicted group. Append
-// benchmarks call it each iteration so they keep measuring append rather than
-// its at-limit early return (which logs a warning per call). Single writer
+// appendBenchFrames frames, as releaseCache does for an evicted group, so
+// append benchmarks reuse pooled frames as production does. Single writer
 // only: two concurrent callers could Put the same frame twice.
 func emptyWhenFull(gc *groupCache, pool *FramePool) {
 	n := int(gc.count.Load())
-	if n < MaxFramesPerGroup {
+	if n < appendBenchFrames {
 		return
 	}
-	for i := range n {
-		if f := gc.slots[i].Load(); f != nil {
-			pool.Put(f)
+	for b := &gc.head; b != nil && n > 0; b = b.next.Load() {
+		for i := range min(n, frameBlockSize) {
+			if f := b.slots[i].Load(); f != nil {
+				pool.Put(f)
+			}
 		}
+		n -= frameBlockSize
 	}
 	gc.resetForReuse()
 }

@@ -40,7 +40,7 @@ import (
 
 	"github.com/qumo-dev/qumo/internal/cmaf"
 	"github.com/qumo-dev/qumo/internal/envconfig"
-	"github.com/qumo-dev/qumo/internal/hlsoptin"
+	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 )
 
@@ -69,7 +69,7 @@ func main() {
 
 	mux := moqt.NewTrackMux(0)
 
-	broadcast, err := msf.NewBroadcast(msf.Catalog{Version: 1})
+	broadcast, err := msf.NewBroadcast(msf.Catalog{Version: msf.CurrentVersion})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "seed-moq:", err)
 		os.Exit(1)
@@ -102,7 +102,7 @@ func main() {
 	// Opt the broadcast into the HLS egress, which serves what is announced
 	// beneath /.hls/. The opt-in has no tracks of its own: it redirects every
 	// subscription to the broadcast, keeping the track name.
-	mux.Publish(ctx, moqt.BroadcastPath("/.hls"+path), hlsoptin.Handler(moqt.BroadcastPath(path)))
+	mux.Publish(ctx, moqt.BroadcastPath("/.hls"+path), optin.Handler(moqt.BroadcastPath(path)))
 
 	httpMux := http.NewServeMux()
 	httpMux.Handle("/", &moqt.WebTransportHandler{

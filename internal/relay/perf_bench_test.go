@@ -16,11 +16,10 @@ func BenchmarkGroupRing_Fill(b *testing.B) {
 	for i := range frames {
 		frames[i] = make([]byte, 1024)
 	}
-	src := &fakeFrameSource{frames: frames}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		cache := ring.reserve(moqt.GroupSequence(i + 1))
-		ring.fill(src, cache, nil)
+		ring.fill(&fakeFrameSource{frames: frames}, cache, nil)
 	}
 }

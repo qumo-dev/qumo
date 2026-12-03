@@ -26,6 +26,8 @@ func grantClaimsOf(now time.Time, grant map[string]any) map[string]any {
 func TestVerify_Grant(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	tests := map[string]struct {
+		// optIns is what the key set lists for the key.
+		optIns  []OptIn
 		prefix  string
 		claims  map[string]any
 		want    Grant
@@ -54,11 +56,23 @@ func TestVerify_Grant(t *testing.T) {
 			claims: map[string]any{"root": "/acme/app/", "subscribe": []string{"/"}},
 			want:   Grant{Root: "/acme/app/", Subscribe: []string{"/"}},
 		},
-		// The key that grants a broadcast grants its HLS opt-in.
+		// The key that grants a broadcast grants its HLS opt-in, once its key
+		// set entry lists it.
 		"the key's prefix mirrored under /.hls/": {
+			optIns: []OptIn{OptInHLS},
 			prefix: "/acme/app/",
 			claims: map[string]any{"root": "/.hls/acme/app/room/42/", "publish": []string{"/cam"}},
 			want:   Grant{Root: "/.hls/acme/app/room/42/", Publish: []string{"/cam"}},
+		},
+		// But not its ABR opt-in, which its key set entry does not list.
+		"the key's prefix, beneath /.abr/": {
+			prefix: "/acme/app/", claims: map[string]any{"root": "/.abr/acme/app/room/42/", "publish": []string{"/cam"}},
+			wantErr: ErrForbidden, reason: "prefix",
+		},
+		"a key confined beneath /.abr/": {
+			prefix: "/.abr/acme/app/",
+			claims: map[string]any{"root": "/.abr/acme/app/room/42/", "publish": []string{"/cam"}},
+			want:   Grant{Root: "/.abr/acme/app/room/42/", Publish: []string{"/cam"}},
 		},
 		"another tenant's /.hls/ mirror": {
 			prefix: "/acme/app/", claims: map[string]any{"root": "/.hls/other/app/", "publish": []string{"/"}},
@@ -101,8 +115,8 @@ func TestVerify_Grant(t *testing.T) {
 		"a pattern with no slash":     {claims: map[string]any{"root": "/acme/", "publish": []string{"7"}}, wantErr: ErrInvalid, reason: "publish"},
 		"an empty pattern":            {claims: map[string]any{"root": "/acme/", "subscribe": []string{""}}, wantErr: ErrInvalid, reason: "subscribe"},
 		"a malformed wildcard":        {claims: map[string]any{"root": "/acme/", "subscribe": []string{"/{user"}}, wantErr: ErrInvalid, reason: "subscribe"},
-		"a wildcard named twice":      {claims: map[string]any{"root": "/acme/", "post": []string{"/{a}/{a}"}}, wantErr: ErrInvalid, reason: "post"},
-		"a rest wildcard not last":    {claims: map[string]any{"root": "/acme/", "create": []string{"/{a...}/x"}}, wantErr: ErrInvalid, reason: "create"},
+		"a rest wildcard":             {claims: map[string]any{"root": "/acme/", "create": []string{"/x/{a...}"}}, wantErr: ErrInvalid, reason: "create"},
+		"an end-of-path wildcard":     {claims: map[string]any{"root": "/acme/", "post": []string{"/x/{$}"}}, wantErr: ErrInvalid, reason: "post"},
 		"dot-dot in a pattern":        {claims: map[string]any{"root": "/acme/app/", "redact": []string{"/../other"}}, wantErr: ErrInvalid, reason: ".."},
 		"a dot in a pattern":          {claims: map[string]any{"root": "/acme/app/", "publish": []string{"/./x"}}, wantErr: ErrInvalid, reason: `"."`},
 		"patterns are not a list":     {claims: map[string]any{"root": "/acme/", "publish": "/7"}, wantErr: ErrInvalid, reason: "claims"},
@@ -128,7 +142,7 @@ func TestVerify_Grant(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			signer := &rawSigner{prefix: tt.prefix}
+			signer := &rawSigner{prefix: tt.prefix, optIns: tt.optIns}
 
 			got, err := Verify(signer.sign(t, grantClaimsOf(now, tt.claims)), signer.keys(t), now)
 
@@ -172,7 +186,11 @@ func TestSign_RoundTrip(t *testing.T) {
 
 			tok, err := signAt(key, grant, 30*time.Minute, now)
 			require.NoError(t, err)
-			c, err := Verify(tok, map[string]Key{key.ID: key.Public()}, now)
+			// The verifier's key holds every opt-in: what is checked here is
+			// that the grant survives the round trip.
+			trusted := key.Public()
+			trusted.OptIns = OptIns()
+			c, err := Verify(tok, map[string]Key{key.ID: trusted}, now)
 
 			require.NoError(t, err)
 			assert.Equal(t, grant, c.Grant)
@@ -230,6 +248,7 @@ func TestSign_Refusals(t *testing.T) {
 		"a root above the HLS mirror":     {grant: Grant{Root: "/.hls/acme/", Publish: []string{"/app/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"a root beside the HLS mirror":    {grant: Grant{Root: "/.hls/acme/apple/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"a root in another opt-in":        {grant: Grant{Root: "/.other/acme/app/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
+		"another tenant's ABR opt-in":     {grant: Grant{Root: "/.abr/other/app/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"patterns without a root":         {grant: Grant{Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: "without a root"},
 		"a bare root":                     {grant: Grant{Root: "acme/app"}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: "directory"},
 		"a dot-dot root":                  {grant: Grant{Root: "/acme/app/../x/"}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: ".."},
@@ -259,7 +278,7 @@ func TestGrant_Allows(t *testing.T) {
 		Root: "/acme/room/42/", Publish: []string{"/7"}, Subscribe: []string{"/"},
 		Create: []string{"/{user}/comments"},
 		Post:   []string{"/comments", "/7/"},
-		Redact: []string{"/comments", "/notes/{id...}"},
+		Redact: []string{"/comments", "/notes/"},
 	}
 	everything := Grant{Root: "/", Subscribe: []string{"/"}}
 	pathAndBeneath := Grant{Root: "/acme/", Subscribe: []string{"/x", "/x/"}}
@@ -270,7 +289,7 @@ func TestGrant_Allows(t *testing.T) {
 		want   bool
 	}{
 		"publish, the exact path":            {grant: room, action: ActionPublish, path: "/acme/room/42/7", want: true},
-		"publish, beneath an exact path":     {grant: room, action: ActionPublish, path: "/acme/room/42/7/audio"},
+		"publish, beneath a route":           {grant: room, action: ActionPublish, path: "/acme/room/42/7/audio", want: true},
 		"publish, another path":              {grant: room, action: ActionPublish, path: "/acme/room/42/8"},
 		"subscribe, beneath the root":        {grant: room, action: ActionSubscribe, path: "/acme/room/42/8", want: true},
 		"subscribe, deep beneath the root":   {grant: room, action: ActionSubscribe, path: "/acme/room/42/8/audio", want: true},
@@ -279,7 +298,7 @@ func TestGrant_Allows(t *testing.T) {
 		"subscribe, above the root":          {grant: room, action: ActionSubscribe, path: "/acme/room"},
 		"create, a wildcard segment":         {grant: room, action: ActionCreate, path: "/acme/room/42/alice/comments", want: true},
 		"create, a wildcard of two segments": {grant: room, action: ActionCreate, path: "/acme/room/42/a/b/comments"},
-		"post, the exact path":               {grant: room, action: ActionPost, path: "/acme/room/42/comments", want: true},
+		"post, the route itself":             {grant: room, action: ActionPost, path: "/acme/room/42/comments", want: true},
 		"post, beneath a directory":          {grant: room, action: ActionPost, path: "/acme/room/42/7/audio", want: true},
 		"post, the directory itself":         {grant: room, action: ActionPost, path: "/acme/room/42/7"},
 		"redact, a second pattern":           {grant: room, action: ActionRedact, path: "/acme/room/42/notes/1/2", want: true},
@@ -322,5 +341,52 @@ func TestGrant_Patterns(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			assert.Equal(t, want, g.Patterns(action))
 		})
+	}
+}
+
+// Which opt-ins a key holds is the key set's to say, as a control plane sells
+// them: a token for an opt-in its key does not hold is refused at Verify,
+// while Sign signs for every opt-in of the key's prefix and leaves that to
+// the relay, so an app need not be reissued its key when its tenant pays.
+func TestVerify_OptIns(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	hls := map[string]any{"root": "/.hls/acme/room/", "publish": []string{"/cam"}}
+	abr := map[string]any{"root": "/.abr/acme/room/", "publish": []string{"/cam"}}
+	own := map[string]any{"root": "/acme/room/", "publish": []string{"/cam"}}
+	tests := map[string]struct {
+		optIns []OptIn
+		claims map[string]any
+		ok     bool
+	}{
+		"none listed holds no HLS":            {optIns: nil, claims: hls, ok: false},
+		"HLS paid for":                        {optIns: []OptIn{OptInHLS}, claims: hls, ok: true},
+		"none listed does not hold ABR":       {optIns: nil, claims: abr, ok: false},
+		"ABR paid for":                        {optIns: []OptIn{OptInHLS, OptInABR}, claims: abr, ok: true},
+		"ABR alone holds no HLS":              {optIns: []OptIn{OptInABR}, claims: hls, ok: false},
+		"an empty list holds no HLS":          {optIns: []OptIn{}, claims: hls, ok: false},
+		"an empty list holds no ABR":          {optIns: []OptIn{}, claims: abr, ok: false},
+		"the key's own prefix, whatever held": {optIns: []OptIn{}, claims: own, ok: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			signer := &rawSigner{prefix: "/acme/", optIns: tt.optIns}
+			_, err := Verify(signer.sign(t, grantClaimsOf(now, tt.claims)), signer.keys(t), now)
+			if tt.ok {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrForbidden)
+			}
+		})
+	}
+}
+
+func TestSign_EveryOptInOfTheKeysPrefix(t *testing.T) {
+	key, err := GenerateKey("/acme/")
+	require.NoError(t, err)
+	for _, o := range OptIns() {
+		_, err := Sign(key, Grant{Grant: moqt.Grant{Root: o.Directory() + "acme/room/", Publish: []string{"/cam"}}}, time.Minute)
+		assert.NoError(t, err, "%s: the relay, not Sign, decides whether the key holds it", o)
+		_, err = Sign(key, Grant{Grant: moqt.Grant{Root: o.Directory() + "other/", Publish: []string{"/cam"}}}, time.Minute)
+		assert.ErrorIs(t, err, ErrForbidden, "%s: never another tenant's", o)
 	}
 }

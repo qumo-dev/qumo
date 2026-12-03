@@ -365,6 +365,57 @@ func registerTestVideo(t *testing.T, sess *Session) {
 	require.NoError(t, sess.RegisterVideo(cfg))
 }
 
+func TestRTPClock_Extend(t *testing.T) {
+	tests := map[string]struct {
+		in   []uint32
+		want []int64
+	}{
+		"advances":             {in: []uint32{100, 3100}, want: []int64{100, 3100}},
+		"wraps":                {in: []uint32{1<<32 - 1, 2999}, want: []int64{1<<32 - 1, 1<<32 + 2999}},
+		"wraps twice":          {in: []uint32{1<<31 + 1, 0, 1<<31 - 1, 1<<32 - 2, 5}, want: []int64{1<<31 + 1, 1 << 32, 1<<32 + 1<<31 - 1, 2<<32 - 2, 2<<32 + 5}},
+		"back over the wrap":   {in: []uint32{5, 1<<32 - 1, 8}, want: []int64{5, -1, 8}},
+		"back, as B-frames do": {in: []uint32{9000, 3000, 6000}, want: []int64{9000, 3000, 6000}},
+		"repeats":              {in: []uint32{7, 7}, want: []int64{7, 7}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var c rtpClock
+			var got []int64
+			for _, ts := range tt.in {
+				got = append(got, c.extend(ts))
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A source whose 32-bit RTP clock wraps keeps its timestamps advancing, in
+// the frame and in its envelope, on both tracks.
+func TestRTSPTrack_ClockWrap(t *testing.T) {
+	sess, video := newAggregationSession(t, "/live/rtp-wrap")
+	defer sess.Close()
+	idr := []byte{0x65, 1}
+	for _, ts := range []uint32{1<<32 - 9000, 0, 9000} { // 100 ms apart at 90 kHz
+		video.handleVideoRTP(&rtsp.RTPPacket{Header: rtsp.RTPHeader{Timestamp: ts, Marker: true}, Payload: idr})
+	}
+	audio := &rtspTrack{session: sess, aacDepack: &aacDepacketizer{clockRate: 48_000, sizeLength: 13, indexLength: 3, indexDelta: 3}}
+	for _, ts := range []uint32{1<<32 - 4800, 0, 4800} { // 100 ms apart at 48 kHz
+		audio.handleAudioRTP(&rtsp.RTPPacket{Header: rtsp.RTPHeader{Timestamp: ts}, Payload: buildMpeg4Generic([][]byte{{1, 2}}, 13, 3)})
+	}
+
+	for seq := moqt.GroupSequence(1); seq <= 3; seq++ {
+		want := int64(seq-1) * 100_000
+		for name, buf := range map[string]*trackBuffer{"video": sess.handler.video.buf, "audio": sess.handler.audio.buf} {
+			g := buf.get(seq)
+			require.NotNil(t, g, "%s group %d", name, seq)
+			require.Len(t, g.frames, 1)
+			envelope, _ := decodeMediaFrameBody(g.next(0).Body())
+			assert.Equal(t, want, envelope, "%s group %d", name, seq)
+			assert.Equal(t, uint64(want), g.next(0).Timestamp, "%s group %d", name, seq)
+		}
+	}
+}
+
 // TestParseInterleavedChannels verifies the RTSP SETUP Transport-header
 // parser. ffmpeg sends parameters in varying order (e.g.
 // "RTP/AVP/TCP;unicast;interleaved=0-1"), which must still parse.

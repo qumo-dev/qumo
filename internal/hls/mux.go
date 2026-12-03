@@ -10,28 +10,18 @@ import (
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+
+	"github.com/qumo-dev/qumo/internal/optin"
 )
 
-// broadcastPathFromAnnounce strips the announcement prefix from annPath to find
-// the target broadcast path where the publisher uploads media.
-//
-// For example, with prefix "/.hls/":
-//
-//	"/.hls/live/cam1" -> "/live/cam1"
-//	"/.hls/cam"       -> "/cam"
-//	"/.hls"           -> "/"
-func broadcastPathFromAnnounce(annPath, prefix string) string {
-	cleanPrefix := strings.TrimSuffix(prefix, "/")
-	p := strings.TrimPrefix(annPath, cleanPrefix)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-	return path.Clean(p)
-}
-
 // sameBroadcast reports whether a and b name one broadcast, however spelled:
-// the egress cleans the paths it derives, a publisher may not.
+// the egress cleans the paths it derives, a publisher may not. Paths with a
+// "." or ".." segment name none: cleaning one can climb into another
+// directory than the one the relay routes it in.
 func sameBroadcast(a, b moqt.BroadcastPath) bool {
+	if optin.HasDotSegment(string(a)) || optin.HasDotSegment(string(b)) {
+		return false
+	}
 	return path.Clean(string(a)) == path.Clean(string(b))
 }
 

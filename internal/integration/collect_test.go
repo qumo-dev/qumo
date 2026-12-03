@@ -45,7 +45,8 @@ type Collector struct {
 	Dialer *moqt.Dialer
 	URL    string             // relay URL (e.g. https://host:port)
 	Path   moqt.BroadcastPath // broadcast path to subscribe to
-	// MaxGroups bounds how many groups to drain per media track before stopping.
+	// MaxGroups bounds how many groups to drain per media track before
+	// stopping. It must be positive.
 	MaxGroups int
 	// WantTracks names the tracks the catalog must list before media is
 	// drained. An ingest publishes its catalog before the publisher's codec
@@ -59,6 +60,9 @@ type Collector struct {
 // always returns an [Observation] (possibly partially filled) even on error.
 func (c *Collector) Collect(ctx context.Context) (*Observation, error) {
 	obs := &Observation{Tracks: map[string]*TrackObs{}}
+	if c.MaxGroups <= 0 {
+		return obs, fmt.Errorf("interop: Collector.MaxGroups must be positive, got %d", c.MaxGroups)
+	}
 
 	sess, err := c.Dialer.Dial(ctx, c.URL, moqt.NewTrackMux(0))
 	if err != nil {

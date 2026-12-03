@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
-	"github.com/qumo-dev/qumo/internal/ffpub"
 	"github.com/qumo-dev/qumo/internal/ingest"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +21,7 @@ import (
 //
 // Run with: go test -tags=integration ./internal/integration/...
 func TestRTSPInterop_Matrix(t *testing.T) {
-	if !ffpub.Available() {
+	if !ffpubAvailable() {
 		t.Skip("ffmpeg not on PATH")
 	}
 

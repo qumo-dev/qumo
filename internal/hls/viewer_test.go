@@ -235,7 +235,7 @@ func TestViewerAccessFromEnv(t *testing.T) {
 			t.Setenv("QUMO_AUTH_KEYS", tt.keys)
 			t.Setenv("HLS_TOKEN_PARAM", tt.param)
 
-			access, _, err := viewerAccessFromEnv(t.Context())
+			access, _, _, err := viewerAccessFromEnv(t.Context())
 
 			if tt.wantErr {
 				assert.Error(t, err)

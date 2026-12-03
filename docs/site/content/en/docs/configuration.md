@@ -22,7 +22,7 @@ qumo relay
 | Variable | Default | Description |
 |---|---|---|
 | `RELAY_ADDR` | `:4433` | Bind address (QUIC/MoQT). Dual-stack — binds both IPv4 and IPv6, so `localhost` works on hosts where it resolves to `::1` (e.g. Windows). Also serves HTTP health/metrics on the same port. |
-| `CERT_FILE` / `KEY_FILE` | `certs/server.crt` / `certs/server.key` | TLS certificate and key. Required — the relay exits at startup if it can't load them. |
+| `CERT_FILE` / `KEY_FILE` | `certs/server.crt` / `certs/server.key` | TLS certificate and key. Required — the relay exits at startup if it can't load them. Re-read about once a minute while it runs: a renewed pair is presented from the next handshake on, with no restart ([Certificate renewal]({{< relref "deployment/tls" >}}#certificate-renewal)). |
 
 The node's **topology role** is a CLI flag, not an env var. It is an
 operator-facing label logged at startup for visibility only — it does not
@@ -38,21 +38,45 @@ qumo relay --role hub    # or "edge"; omit for a standalone / flat relay
 |---|---|---|
 | `RELAY_NAME` | `relay-<hostname>` | Human-readable node identifier. |
 
-## Static peers
+## Peers
 
 | Variable | Default | Description |
 |---|---|---|
-| `PEERS` | (empty) | Comma-separated relays to dial, as `host:4433`. Each host is resolved to all its addresses and every address is dialed, so a DNS name for a group of relays (`role-hub.qumo-relay.service.consul:4433`) connects to each; a relay that reaches itself that way drops that session. The node relays their announcements. Needs `CA_FILE` and a peer identity (below). |
+| `PEERS` | (empty) | Comma-separated relays to dial: `ip:port`, `host:port`, or an SRV name without a port (below). The node relays their announcements. Needs `CA_FILE` and a peer identity (below). |
 
-There is no runtime peer-discovery service — the list is static, resolved and
-dialed once at startup and re-dialed with backoff on disconnect. A relay
-that starts later must dial the earlier ones; they learn of it only when
-they restart. Every resolved address is dialed and retried for as long as
-the relay runs, so name peers by addresses they listen on: `localhost`
-resolves to `::1` as well, and a relay bound to `127.0.0.1` leaves that
-dial warning forever. A peer that stops cleanly (SIGINT, GOAWAY) is
-re-dialed at once; one that vanishes without closing is noticed after the
-QUIC idle timeout, 60 s. See
+A `PEERS` entry takes one of three forms:
+
+- **`ip:port`** is dialed as it is.
+- **`host:port`**: the host is resolved to all its addresses (A and AAAA) and
+  every address is dialed at the port, so a DNS name for a group of relays
+  (`hubs.example.com:4433`, a Kubernetes headless service, a Docker network
+  alias) connects to each of them.
+- **A name without a port** is an SRV name, looked up as written
+  (`_moqt._udp.hubs.example.com`, or a service name a DNS server answers SRV
+  for directly). Every target is resolved and dialed at its record's port.
+  Priority and weight choose among targets, and a relay peers with all of
+  them, so both are ignored.
+
+Literal addresses are dialed at once, and the names are looked up together.
+Names are resolved again every 30 s, as gRPC's and Envoy's DNS resolvers do:
+an address that joins a name's answer is dialed, and one that leaves it is
+dropped, its session closed without error. A lookup that fails, or that
+answers no address, keeps the name's last answer and is logged, so a DNS
+outage drops no peer; an SRV target whose own lookup fails keeps its last
+addresses while the others are updated. A name that has never resolved is
+retried sooner, with backoff from 1 s up to the interval. A relay that
+finds its own address in an answer drops that session once and doesn't dial
+the address again while it stays in the answer. The relay takes each DNS
+answer as the full set of a name's peers, so a DNS server that returns only
+some of a name's records (Route 53 multivalue answers, Consul's
+`a_record_limit`) makes peers come and go.
+
+An address is retried with backoff for as long as it is in the answer (a
+literal one, for as long as the relay runs), so name peers by addresses they
+listen on: `localhost` resolves to `::1` as well, and a relay bound to
+`127.0.0.1` leaves that dial warning forever. A peer that stops cleanly
+(SIGINT, GOAWAY) is re-dialed at once; one that vanishes without closing is
+noticed after the QUIC idle timeout, 60 s. See
 [Deployment → Peer topology]({{< relref "deployment/peer-topology" >}}) for
 how they fit together, and [Deployment → Nomad]({{< relref "deployment/nomad" >}})
 for a worked example of giving relays stable addresses on Nomad.
@@ -76,6 +100,8 @@ The four valid settings:
 - `CA_FILE` and a peer identity: this relay accepts peers but dials none;
 - all three with `PEERS`: full peering.
 
+These files are re-read about once a minute too, like `CERT_FILE` ([Certificate renewal]({{< relref "deployment/tls" >}}#certificate-renewal)).
+
 The relay refuses to start with only one of the two peer files, a peer identity without `CA_FILE`, `PEERS` without all three, or a peer certificate the CA didn't issue, that lacks the peering name, or that isn't valid. A browser is never asked for a certificate.
 
 See [Deployment → TLS & mTLS]({{< relref "deployment/tls" >}}).
@@ -91,7 +117,11 @@ See [Deployment → TLS & mTLS]({{< relref "deployment/tls" >}}).
 | Variable | Default | Description |
 |---|---|---|
 | `GROUP_CACHE_SIZE` | `8` | Completed groups each track's ring retains for late/backfill subscribers. Raise to absorb longer subscriber startup lag, at the cost of per-track memory. |
+| `MAX_GROUP_BYTES` | `67108864` | Memory one group may take in the cache (64 MiB). A group past it is aborted: the relay stops reading it and resets its streams (`qumo_relay_groups_aborted_total{reason="limit"}`). A frame is charged at least `FRAME_CAPACITY`. |
 | `FRAME_CAPACITY` | `1500` | Frame buffer capacity in bytes (roughly one network MTU). |
+| `MAX_CLIENT_SESSIONS` | `0` | Client sessions at which the relay is full (`qumo_relay_full`): a control plane that reads it offers the relay last. From 10% above it (rounded up) the relay refuses new client sessions at connect. Relay peers are never refused. `0` is no limit. |
+| `MAX_EGRESS_KBPS` | `0` | Egress rate in kbit/s (media sent to subscribers, clients and peers alike, over the last 10 s) at which the relay is full, with the same ceiling 10% above it. It counts everything the relay sends, peers included, since they share its line: past the ceiling the relay takes no more clients, whatever is sending. Set a hub's below an edge's, so that a hub busy feeding its edges sends new clients to them. `0` is no limit. |
+| `MAX_CPU_PERCENT` | `0` | Busy share of the host's CPU, in percent of all of it over the last 10 s, at which the relay is full, with the same ceiling 10% above it. It bounds what the line does not: streams small enough (audio) to fill the CPU first. It counts the whole host, other processes and the time a hypervisor gave to other guests (steal) included, and in a container that is the machine's CPU, not the container's share. At most `90`; `0` is no limit. Linux only: where the CPU times can't be read, a relay with it set does not start (`qumo doctor` says so). |
 | `RELAY_UDP_RCVBUF` | `262144` | UDP receive buffer (`SO_RCVBUF`) for the relay's QUIC listener socket. Raise on deployments pushing beyond ~15K concurrent sessions in burst. Set to `0` to use the unmodified OS default. |
 | `RELAY_GOGC` | (unset) | GC target percentage. Opt-in: if unset (and `GOGC` is unset), the Go runtime default (100) is used. A fan-out relay's goroutine stacks dominate RSS, so GC-scan CPU grows with session count; `RELAY_GOGC=600..1600` reached ~18–20K sessions on an 8-core host. `GOGC` (the runtime's own env var) always wins if set. Do **not** use `GOMEMLIMIT` for this workload — it forces constant GC and collapses throughput. |
 
@@ -191,7 +221,7 @@ Without a key set, auth is off: the relay admits every session unchecked and log
 |---|---|---|
 | `QUMO_AUTH_KEYS` | (unset) | The key set: a JWK Set of Ed25519 public keys, what [`qumo auth keygen`](../cli/auth/#keygen) writes. Its form says where it is: an `https://` URL (or `http://` on a loopback host only) is downloaded about every 30 s (±10%, so relays restarted together spread out) with `If-None-Match`; a path or a `file://` URL is a file, re-read when it changes. Any other scheme is refused at startup. |
 | `QUMO_AUTH_KEYS_CACHE` | (unset: no cache) | A file the relay keeps the last downloaded key set in, and loads at startup, so a relay that restarts while the key-set URL can't be reached still has its keys. For a key-set URL only. |
-| `QUMO_RELAY_TOKEN` | (unset) | Sent as a bearer token to a key-set URL and to `QUMO_USAGE_URL`. |
+| `QUMO_RELAY_TOKEN` | (unset) | Sent as a bearer token to a key-set URL and to `QUMO_USAGE_URL`. With a peer identity (`PEER_CERT_FILE`, an ECDSA key) those requests are also signed with it: `X-Relay-Certificate` (base64 of the certificate's PEM), `X-Relay-Timestamp` (unix seconds) and `X-Relay-Signature`, the key's ECDSA signature (ASN.1, base64) over SHA-256 of `qumo-relay-request`, the method, the request URI (path and query), the timestamp and the hex SHA-256 of the body, one per line. A retry is signed again. A 401 is logged with the server's `Date` beside the local time, since a receiver refuses a signature more than a few minutes off its clock. |
 | `QUMO_USAGE_URL` | (unset: no reports) | Where the relay reports each verified session's usage (below). Needs a key set. |
 
 **Relay peers are never checked:** sessions whose client certificate `CA_FILE` verifies and that carries the peering name, and peers this relay dials (`PEERS`). A session whose certificate `CA_FILE` verifies without the name is a client like any other, and needs a credential ([Peer trust](#peer-trust-optional)).
@@ -223,10 +253,10 @@ A token's `exp`, `nbf` and `iat` are checked when a session starts, and its **gr
 With `QUMO_USAGE_URL` set, the relay POSTs a JSON array of records to it every 10 s. Go's [`github.com/qumo-dev/qumo/usage`](https://pkg.go.dev/github.com/qumo-dev/qumo/usage) is the format, `usage.Record`, for a receiver to decode and check (`Record.Validate`):
 
 ```json
-[{"type": "session_open", "session_id": "…", "kid": "…", "ts": "…"},
- {"type": "usage", "session_id": "…", "kid": "…",
+[{"type": "session_open", "session_id": "…", "run": "…", "kid": "…", "ts": "…"},
+ {"type": "usage", "session_id": "…", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 10162, "gateway.egress_bytes": 9223}, "ts": "…"},
- {"type": "session_close", "session_id": "…", "kid": "…",
+ {"type": "session_close", "session_id": "…", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 10438, "gateway.egress_bytes": 9165}, "reason": "closed", "ts": "…"},
  {"type": "viewers", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 120, "gateway.egress_bytes": 880412}, "ts": "…"}]
@@ -237,6 +267,8 @@ Byte counts are cumulative and from the relay's point of view (what it received 
 **Sessions that publish a broadcast are reported one by one,** as the first three records: an open, usage every 30 s, and a close. A session publishes when its token has a `publish` pattern, or from when it is granted a ticket that has one: its open comes then, and what it moved as a viewer up to its last 30 s check stays in its key's viewer total, the rest counting as its usage.
 
 **Every other session is a viewer, and viewers are reported together.** Viewers outnumber publishers by orders of magnitude, and a record per viewer would make the receiver's load grow with the audience. Their bytes are added up per key into one running total since the relay started, sent as a `viewers` record naming the key and the relay's `run`. The `run` is new each time the relay starts, so a restart begins new totals rather than lowering old ones. There is no open or close for viewers, and a total is sent only when it has changed.
+
+**[`qumo hls`](../cli/hls/#usage-reports) and [`qumo abr`](../cli/abr/#usage-reports) send the same session records for each broadcast they serve,** naming its `broadcast` and the egress's `run`: the seconds they packaged it (`hls.package_seconds`) or transcoded it (`abr.transcode_seconds`), under the key that holds its opt-in. Two egresses serving one broadcast both report it, told apart by `run`. **Every record names the `run` of the server that sent it,** the relay's and an ingest's session records too: a receiver that checks records with an older `usage.Record.Validate` refuses them, so update it before the servers.
 
 Records go out in batches of at most 500. A failed send, a 401, 403, 408, 413 or 429 included, keeps the records and retries them (logged once, then again when it recovers); only a batch the receiver can't read (400 or 422) is dropped. When the relay shuts down, it waits up to 5 s for its last sessions to record their end before the final send.
 

@@ -10,8 +10,7 @@
 //   - AVAILABILITY: frame-loss rate, latency drift (first vs last slice — a
 //     growing backlog), memory growth (a leak), and survival (no panic).
 //
-// Frames are published ONE PER GROUP rather than many-in-one-group: the relay
-// caches at most MaxFramesPerGroup (256) frames of a group.
+// Frames are published ONE PER GROUP rather than many-in-one-group.
 //
 //	go test -tags=integration -run='TestRelayChain_Stress' -timeout 180s \
 //	    ./internal/relay/ -v
@@ -253,7 +252,7 @@ func TestRelayChain_FanoutStress(t *testing.T) {
 				leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
 			}
 			for i := range k {
-				go leaves[i].ConnectPeers(ctx) //nolint:errcheck
+				go leaves[i].ConnectPeers(ctx)
 			}
 
 			sent, recvPerLeaf, lats, heapGrowth := stressFanoutRun(t, ctx, pool, origin, leaves, gap, stressDuration)

@@ -23,6 +23,17 @@ func TestNewFramePool_Capacity(t *testing.T) {
 	}
 }
 
+// A frame bigger than maxPooledFrame is not pooled, so one huge frame does not
+// pin its buffer for every later Get.
+func TestFramePool_Put_DropsHugeBuffers(t *testing.T) {
+	pool := NewFramePool(100)
+	for range 100 {
+		pool.Put(moqt.NewFrame(maxPooledFrame + 1))
+	}
+
+	assert.LessOrEqual(t, pool.Get().Cap(), maxPooledFrame)
+}
+
 // A frame put back with data comes out of Get empty.
 func TestFramePool_Get_ResetsReturnedFrame(t *testing.T) {
 	pool := NewFramePool(DefaultNewFrameCapacity)

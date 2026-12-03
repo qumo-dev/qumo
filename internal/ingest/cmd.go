@@ -19,7 +19,10 @@ import (
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
+	"github.com/qumo-dev/qumo/internal/meter"
+	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
+	"github.com/qumo-dev/qumo/internal/relaycred"
 	"github.com/qumo-dev/qumo/internal/upstream"
 	"github.com/qumo-dev/qumo/token"
 )
@@ -40,7 +43,9 @@ const (
 //	RTMP_SERVE_ADDR      - MoQT listen address for subscribers to dial directly (default: ":4433" without RELAY_URL, none with it)
 //	QUMO_AUTH_KEYS       - the key set a publisher's credential (?jwt= on the stream key) is verified against, as the relay reads it (default: none, every publish is accepted)
 //	QUMO_AUTH_KEYS_CACHE - a file a downloaded key set is kept in between runs
-//	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL
+//	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL and to QUMO_USAGE_URL
+//	QUMO_USAGE_URL       - where each stream's usage is reported, under the key of the publisher's token: the media it took in (package usage); needs QUMO_AUTH_KEYS (default: none, no reports)
+//	INGEST_OPT_IN        - the egresses (hls, abr) a stream is opted into on its publisher's behalf, comma-separated: with auth on, those a second ?jwt= on the stream key may publish the opt-in of (/.abr/live/cam for /live/cam); with it off, every stream's (default: none)
 //	RELAY_URL, RELAY_SIGNING_KEY, RELAY_PUBLISH, RELAY_CA_FILE, RELAY_TLS_INSECURE
 //	                     - the relay to publish through (upstream.FromEnv lists them)
 //	CERT_FILE            - TLS certificate file for the MoQT listener (default: "certs/server.crt")
@@ -49,8 +54,8 @@ const (
 //	QUIC_*               - QUIC transport settings (quicconfig.FromEnv lists them)
 func RunRTMP(_ []string) error {
 	return runPush("rtmp", "RTMP_INGEST_ADDR", defaultRTMPIngestAddr, "RTMP_SERVE_ADDR",
-		func(addr string, mux *moqt.TrackMux, authorize PublishAuthorizer) pushServer {
-			return NewRTMPServer(RTMPConfig{Addr: addr, TrackMux: mux, Authorize: authorize})
+		func(c pushConfig) pushServer {
+			return NewRTMPServer(RTMPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns, Meter: c.meter})
 		})
 }
 
@@ -63,8 +68,8 @@ func RunRTMP(_ []string) error {
 // on the URL it pushes to.
 func RunRTSP(_ []string) error {
 	return runPush("rtsp", "RTSP_INGEST_ADDR", defaultRTSPIngestAddr, "RTSP_SERVE_ADDR",
-		func(addr string, mux *moqt.TrackMux, authorize PublishAuthorizer) pushServer {
-			return NewRTSPServer(RTSPConfig{Addr: addr, TrackMux: mux, Authorize: authorize})
+		func(c pushConfig) pushServer {
+			return NewRTSPServer(RTSPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns, Meter: c.meter})
 		})
 }
 
@@ -79,10 +84,18 @@ var (
 	_ pushServer = (*RTSPServer)(nil)
 )
 
+// pushConfig is what runPush gives the push server it makes.
+type pushConfig struct {
+	addr      string
+	mux       *moqt.TrackMux
+	authorize PublishAuthorizer
+	optIns    []token.OptIn
+	meter     *meter.Reporter // nil: no usage reports
+}
+
 // runPush runs the push ingest server newServer makes, named name, until
 // SIGINT or SIGTERM, with its broadcasts published as originFromEnv says.
-func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string,
-	newServer func(addr string, mux *moqt.TrackMux, authorize PublishAuthorizer) pushServer) error {
+func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string, newServer func(pushConfig) pushServer) error {
 	ingestAddr := envconfig.String(ingestEnv, defaultIngestAddr)
 	quicConfig, err := quicconfig.FromEnv(nil)
 	if err != nil {
@@ -101,12 +114,24 @@ func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string,
 	if err != nil {
 		return err
 	}
+	m, err := meter.FromEnv(name)
+	if err != nil {
+		return err
+	}
+	// The meter sends what is left once more after the server has shut down
+	// and every stream has recorded its close.
+	defer m.Start()()
 	trackMux := moqt.NewTrackMux(0)
-	srv := newServer(ingestAddr, trackMux, authorize)
+	srv := newServer(pushConfig{addr: ingestAddr, mux: trackMux, authorize: authorize, optIns: out.optIns, meter: m})
 
 	log.Println("	Ingest  :", ingestAddr)
 	out.logBanner()
 	log.Println("	Auth    :", authName)
+	usageURL := "none"
+	if m != nil {
+		usageURL = relaycred.RelayName(os.Getenv("QUMO_USAGE_URL"))
+	}
+	log.Println("	Usage   :", usageURL)
 
 	go func() {
 		if err := srv.ListenAndServe(ctx); err != nil && ctx.Err() == nil {
@@ -138,13 +163,19 @@ type origin struct {
 	certFile, keyFile string
 	allowedOrigins    []string
 	quic              *quic.Config
+	// optIns are the egresses streams are opted into (INGEST_OPT_IN).
+	optIns []token.OptIn
 }
 
 // originFromEnv reads where the ingest command name publishes: through the
 // relay upstream.FromEnv reads, and on a MoQT listener at serveEnv, which
 // defaults to ":4433" without a relay and to none with one.
 func originFromEnv(name, serveEnv string, quicConfig *quic.Config) (*origin, error) {
-	up, err := upstream.FromEnv(name, quicConfig)
+	optIns, err := token.ParseOptIns(envconfig.String("INGEST_OPT_IN", ""))
+	if err != nil {
+		return nil, fmt.Errorf("%s: INGEST_OPT_IN: %w", name, err)
+	}
+	up, err := upstream.FromEnv(name, quicConfig, optIns)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -161,17 +192,23 @@ func originFromEnv(name, serveEnv string, quicConfig *quic.Config) (*origin, err
 		keyFile:        envconfig.String("KEY_FILE", "certs/server.key"),
 		allowedOrigins: cors.LoadAllowed(),
 		quic:           quicConfig,
+		optIns:         optIns,
 	}, nil
 }
 
 // logBanner prints where the broadcasts go, for the startup banner.
 func (o *origin) logBanner() {
-	log.Println("	Relay   :", upstream.RelayName(o.relayURL))
+	log.Println("	Relay   :", relaycred.RelayName(o.relayURL))
 	serve := o.serveAddr
 	if serve == "" {
 		serve = "none"
 	}
 	log.Println("	Serve   :", serve)
+	optIns := "none"
+	if len(o.optIns) > 0 {
+		optIns = fmt.Sprint(o.optIns)
+	}
+	log.Println("	Opt-ins :", optIns)
 }
 
 // serve publishes trackMux's broadcasts until ctx ends: through the relay, and
@@ -255,6 +292,10 @@ func publishAuthorizerFromEnv(ctx context.Context, name, beneath string) (Publis
 // server: its path lies outside RELAY_PUBLISH.
 var errOutsidePublish = errors.New("the path lies outside RELAY_PUBLISH, beneath which the relay takes this server's broadcasts")
 
+// errOptInNamesNone refuses an opt-in path with a "." or ".." segment, which
+// names no broadcast (optin.Broadcast).
+var errOptInNamesNone = errors.New("an opt-in path with a . or .. segment names no broadcast")
+
 // errNoCredential refuses a push that presented no credential while auth is
 // on.
 var errNoCredential = errors.New("no credential: present a token that may publish the broadcast as ?jwt=")
@@ -263,28 +304,40 @@ var errNoCredential = errors.New("no credential: present a token that may publis
 // beneath, a directory the relay takes the server's broadcasts beneath (""
 // for anywhere), and, with v, its credential must let it publish there; the
 // push is then cut when the credential expires. It returns nil, accepting
-// every push, for neither.
+// every push, for neither. An opt-in's path, such as /.abr/live/cam, lies
+// beneath beneath when its broadcast's does; whether a credential may publish
+// it is v's, which grants it only to a key that holds the opt-in.
 func publishAuthorizer(v *auth.Verifier, beneath string) PublishAuthorizer {
 	if v == nil && beneath == "" {
 		return nil
 	}
-	return func(credential string, path moqt.BroadcastPath) (time.Time, error) {
-		if beneath != "" && !strings.HasPrefix(string(path), beneath) {
-			return time.Time{}, fmt.Errorf("%s: %w (%s)", path, errOutsidePublish, beneath)
+	return func(credential string, path moqt.BroadcastPath) (Permission, error) {
+		broadcast := path
+		if o, ok := optin.Of(path); ok {
+			b, named := optin.Broadcast(string(path), o.Directory())
+			if !named {
+				// Cleaned, it could name a broadcast outside the
+				// directory the relay grants its exact path in.
+				return Permission{}, fmt.Errorf("%s: %w", path, errOptInNamesNone)
+			}
+			broadcast = moqt.BroadcastPath(b)
+		}
+		if beneath != "" && !strings.HasPrefix(string(broadcast), beneath) {
+			return Permission{}, fmt.Errorf("%s: %w (%s)", path, errOutsidePublish, beneath)
 		}
 		if v == nil {
-			return time.Time{}, nil
+			return Permission{}, nil
 		}
 		if credential == "" {
-			return time.Time{}, errNoCredential
+			return Permission{}, errNoCredential
 		}
 		g, err := v.Check(credential, token.ActionPublish, path)
 		if err != nil {
-			return time.Time{}, err
+			return Permission{}, err
 		}
 		if !g.Allows(token.ActionPublish, path) {
-			return time.Time{}, fmt.Errorf("the credential may not publish %s", path)
+			return Permission{}, fmt.Errorf("the credential may not publish %s", path)
 		}
-		return g.Expires(), nil
+		return Permission{Lapses: g.Expires(), KeyID: g.KeyID()}, nil
 	}
 }

@@ -13,17 +13,17 @@ import (
 // stops being acceptable (ITU-T G.114).
 const relayMaxLatency = 400 * time.Millisecond
 
-// subscriberMaxLatency is the Max Latency egress expires a subscriber's groups
-// at: the subscriber's own (requestedMs, in milliseconds as moq-lite carries
-// it), capped at relayMaxLatency. A Max Latency of 0 is taken as unset and gets
-// relayMaxLatency, unlike moq-lite (where 0 asks for the latest group only):
-// clients send 0 when they do not set one, and honouring it as "latest only"
-// reset groups still in flight to subscribers that keep up.
-func subscriberMaxLatency(requestedMs uint64) time.Duration {
-	if requestedMs == 0 || requestedMs > uint64(relayMaxLatency/time.Millisecond) {
+// subscriberMaxLatency is the bound egress expires a subscriber's groups at,
+// by their arrival at the relay: the subscriber's Max Age, capped at
+// relayMaxLatency. A Max Age of 0 is taken as unset and gets relayMaxLatency:
+// clients send 0 when they do not set one. (gomoqt's track writer applies
+// moq-lite's own reading of it, the latest group only, by frame timestamps, to
+// group streams still open; this bound is the relay's, by wall clock.)
+func subscriberMaxLatency(requested time.Duration) time.Duration {
+	if requested <= 0 || requested > relayMaxLatency {
 		return relayMaxLatency
 	}
-	return time.Duration(requestedMs) * time.Millisecond
+	return requested
 }
 
 // maxLiveGroupStreams bounds the group streams kept for one subscriber,

@@ -6,10 +6,11 @@ import (
 	"log/slog"
 	"net"
 	"sync"
-	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/rtmp"
+	"github.com/qumo-dev/qumo/token"
 )
 
 // RTMPConfig holds configuration for an [RTMPServer].
@@ -21,10 +22,23 @@ type RTMPConfig struct {
 	TrackMux *moqt.TrackMux
 
 	// Authorize, when set, decides whether each publish may go ahead, from
-	// the ?jwt= its stream key (or app) carries; a refused one is answered
-	// NetStream.Publish.Denied. The stream is cut when the permission
-	// lapses. Nil accepts every publish.
+	// the ?jwt= its stream key (or app) carries, or any of several; a
+	// refused one is answered NetStream.Publish.Denied. The stream is cut
+	// when the permission lapses. Nil accepts every publish.
 	Authorize PublishAuthorizer
+
+	// OptIns are the egresses each stream is opted into, on the publisher's
+	// behalf, when one of its credentials may publish the opt-in (Authorize
+	// is asked for the opt-in's path, such as /.abr/live/cam): a publisher
+	// presents a second ?jwt= for it. Nil opts none in.
+	OptIns []token.OptIn
+
+	// Meter, when set, reports each stream's usage under the key of the
+	// credential Authorize granted it with (Permission.KeyID): an open,
+	// the media it took in every 30 s, and a close
+	// (usage.IngestMediaBytes). A stream no key granted,
+	// with auth off, is not reported.
+	Meter *meter.Reporter
 }
 
 // RTMPServer accepts RTMP publish connections and bridges each stream to
@@ -144,17 +158,20 @@ func (s *RTMPServer) handleConn(ctx context.Context, conn *rtmp.Conn) {
 	defer conn.Close()
 
 	var (
-		path   moqt.BroadcastPath
-		lapses time.Time
+		path        moqt.BroadcastPath
+		credentials []string
+		granted     Permission
 	)
 	mr, err := conn.AcceptStreamFunc(func(app, streamKey string) error {
-		var credential string
-		path, credential = rtmpTarget(app, streamKey)
+		path, credentials = rtmpTarget(app, streamKey)
+		if err := checkPushPath(path); err != nil {
+			return err
+		}
 		if s.config.Authorize == nil {
 			return nil
 		}
 		var err error
-		lapses, err = s.config.Authorize(credential, path)
+		granted, err = authorizeAny(s.config.Authorize, credentials, path)
 		return err
 	})
 	if err != nil {
@@ -168,7 +185,7 @@ func (s *RTMPServer) handleConn(ctx context.Context, conn *rtmp.Conn) {
 	}
 	defer mr.Close()
 
-	ctx, cancel := untilLapse(ctx, lapses)
+	ctx, cancel := untilLapse(ctx, granted.Lapses)
 	defer cancel()
 	// A read blocked on the connection doesn't see ctx end; closing the
 	// connection ends it.
@@ -187,6 +204,8 @@ func (s *RTMPServer) handleConn(ctx context.Context, conn *rtmp.Conn) {
 		return
 	}
 	defer sess.Close()
+	optIn(sess, s.config.Authorize, credentials, s.config.OptIns, granted.KeyID)
+	defer meterStream(s.config.Meter, granted.KeyID, sess)()
 
 	slog.Info("RTMP ingest started",
 		"remote", conn.RemoteAddr(),

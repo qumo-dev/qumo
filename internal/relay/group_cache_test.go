@@ -1,13 +1,18 @@
 package relay
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+	"github.com/qumo-dev/gomoqt/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +44,20 @@ func TestGroupCache_Append_ClonesData(t *testing.T) {
 
 	require.Len(t, collectFrames(gc), 1)
 	assert.Equal(t, "original", string(collectFrames(gc)[0].Body()))
+}
+
+// A frame's timestamp is kept as it arrived: the clone copies more than the
+// body WriteTo writes.
+func TestGroupCache_Append_KeepsTimestamp(t *testing.T) {
+	gc := newGroupCache(1)
+	f := moqt.NewFrame(4)
+	f.Timestamp = 33
+
+	gc.append(f, NewFramePool(64))
+
+	got := collectFrames(gc)
+	require.Len(t, got, 1)
+	assert.Equal(t, uint64(33), got[0].Timestamp)
 }
 
 func TestGroupCache_Next(t *testing.T) {
@@ -76,7 +95,7 @@ func TestGroupCache_ConcurrentAppend(t *testing.T) {
 	gc := newGroupCache(1)
 
 	const goroutines = 10
-	const appendsPerGoroutine = 20 // Stay under MaxFramesPerGroup (256)
+	const appendsPerGoroutine = 200 // spans several blocks
 
 	var wg sync.WaitGroup
 	for range goroutines {
@@ -91,6 +110,185 @@ func TestGroupCache_ConcurrentAppend(t *testing.T) {
 	wg.Wait()
 
 	assert.Len(t, collectFrames(gc), goroutines*appendsPerGoroutine)
+}
+
+// A group's last frame is yielded even when it is appended, and the group marked
+// complete, while a reader is between its two reads. No seam opens that window
+// on demand, so the test runs the race until it would have been hit many times:
+// with the reads in the other order, it lost about 1 frame in 20,000 groups.
+func TestGroupCache_Frames_LastFrameBesideCompletion(t *testing.T) {
+	const groups = 400_000
+
+	frame := moqt.NewFrame(8)
+	_, err := frame.Write([]byte{1})
+	require.NoError(t, err)
+
+	lost := 0
+	for range groups {
+		gc := newGroupCache(1)
+		filled := make(chan struct{})
+		go func() {
+			defer close(filled)
+			gc.append(frame, DefaultFramePool)
+			gc.markComplete()
+		}()
+
+		got := 0
+		for range gc.frames(func() bool { runtime.Gosched(); return true }) {
+			got++
+		}
+		<-filled
+		if got != 1 {
+			lost++
+		}
+	}
+
+	assert.Zero(t, lost, "groups whose last frame was not yielded")
+}
+
+// frames yields every frame of a group in order however many blocks it takes,
+// while the group is still being filled and after.
+func TestGroupCache_Frames_AcrossBlocks(t *testing.T) {
+	for _, n := range []int{0, 1, frameBlockSize - 1, frameBlockSize, frameBlockSize + 1, 3*frameBlockSize + 7} {
+		t.Run(fmt.Sprintf("%d frames", n), func(t *testing.T) {
+			gc := newGroupCache(1)
+			appended := 0
+			// wait plays the filler: one frame per call, then the group's end.
+			wait := func() bool {
+				if appended == n {
+					gc.markComplete()
+					return true
+				}
+				f := moqt.NewFrame(4)
+				_, err := f.Write(binary.BigEndian.AppendUint32(nil, uint32(appended)))
+				require.NoError(t, err)
+				gc.append(f, DefaultFramePool)
+				appended++
+				return true
+			}
+
+			assertFrameOrder(t, gc, wait, n)
+			assertFrameOrder(t, gc, func() bool { return false }, n)
+			assert.Nil(t, gc.next(n))
+		})
+	}
+}
+
+// assertFrameOrder reads gc and checks it yields n frames numbered from 0.
+func assertFrameOrder(tb testing.TB, gc *groupCache, wait func() bool, n int) {
+	tb.Helper()
+	i := 0
+	for f := range gc.frames(wait) {
+		assert.Equal(tb, uint32(i), binary.BigEndian.Uint32(f.Body()))
+		i++
+	}
+	assert.Equal(tb, n, i)
+}
+
+func TestGroupRing_Reserve_ReusesGroupOfManyBlocks(t *testing.T) {
+	pool := NewFramePool(8)
+	ring := newGroupRing(1, pool)
+	long := ring.reserve(1)
+	ring.fill(&fakeFrameSource{frames: make([][]byte, 2*frameBlockSize+1)}, long, nil)
+
+	ring.releaseCache(long)
+	long.released.Store(false)
+
+	assert.Empty(t, collectFrames(long))
+	assert.Nil(t, long.next(frameBlockSize))
+}
+
+func TestGroupRing_Fill_Limit(t *testing.T) {
+	const capacity = 100
+	tests := map[string]struct {
+		limit      int64
+		frames     [][]byte
+		wantFrames int
+		wantAbort  bool
+	}{
+		"at the limit": {
+			limit: 2 * (capacity + frameOverhead), frames: make([][]byte, 2), wantFrames: 2,
+		},
+		"one frame past the limit": {
+			limit: 2 * (capacity + frameOverhead), frames: make([][]byte, 3), wantFrames: 2, wantAbort: true,
+		},
+		"a large frame is charged its size": {
+			limit: 1000, frames: [][]byte{make([]byte, 2000)}, wantFrames: 0, wantAbort: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ring := newGroupRing(DefaultGroupCacheSize, NewFramePool(capacity))
+			ring.maxGroupBytes = tt.limit
+			src := &fakeFrameSource{frames: tt.frames}
+			cache := ring.reserve(1)
+
+			ring.fill(src, cache, nil)
+
+			assert.Len(t, collectFrames(cache), tt.wantFrames)
+			assert.True(t, cache.isComplete(), "readers must not wait for more")
+			assert.Equal(t, tt.wantAbort, cache.isAborted())
+			assert.Equal(t, tt.wantAbort, src.cancelled, "upstream told to stop")
+			if tt.wantAbort {
+				assert.Equal(t, moqt.GroupTooLargeErrorCode, cache.abortedWith(), "the relay's own limit")
+			}
+		})
+	}
+}
+
+// The limit is per group: a group reusing the cache of one that was charged, or
+// aborted, starts afresh.
+func TestGroupRing_Fill_LimitAfterReuse(t *testing.T) {
+	ring := newGroupRing(1, NewFramePool(8))
+	ring.maxGroupBytes = 2 * (8 + frameOverhead)
+
+	for seq := range 20 {
+		cache := ring.reserve(moqt.GroupSequence(seq + 1))
+		over := seq%2 == 0
+		n := 2
+		if over {
+			n = 3
+		}
+		ring.fill(&fakeFrameSource{frames: make([][]byte, n)}, cache, nil)
+
+		assert.Equal(t, over, cache.isAborted(), "group %d", seq+1)
+	}
+}
+
+// A group reset upstream is not taken for one that ended, and subscribers get
+// upstream's reason for the reset.
+func TestGroupRing_Fill_UpstreamReset(t *testing.T) {
+	tests := map[string]struct {
+		err       error
+		wantAbort bool
+		wantCode  moqt.GroupErrorCode
+	}{
+		"clean end": {err: io.EOF},
+		"cut off":   {err: io.ErrUnexpectedEOF, wantAbort: true, wantCode: moqt.InternalGroupErrorCode},
+		"reset by the publisher": {
+			err:       &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.EvictedGroupErrorCode), Remote: true}},
+			wantAbort: true,
+			wantCode:  moqt.EvictedGroupErrorCode,
+		},
+		"reset by the publisher, wrapped": {
+			err:       fmt.Errorf("read: %w", &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.ExpiredGroupErrorCode), Remote: true}}),
+			wantAbort: true,
+			wantCode:  moqt.ExpiredGroupErrorCode,
+		},
+		"not a group reset": {err: errors.New("session closed"), wantAbort: true, wantCode: moqt.InternalGroupErrorCode},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ring := newGroupRing(DefaultGroupCacheSize, DefaultFramePool)
+			cache := ring.reserve(1)
+
+			ring.fill(&fakeFrameSource{frames: [][]byte{{1}}, err: tt.err}, cache, nil)
+
+			assert.True(t, cache.isComplete())
+			assert.Equal(t, tt.wantAbort, cache.isAborted())
+			assert.Equal(t, tt.wantCode, cache.abortedWith())
+		})
+	}
 }
 
 // ============================================================================
