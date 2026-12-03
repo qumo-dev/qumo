@@ -9,6 +9,10 @@
 // outnumber publishers by orders of magnitude, so a record per viewer would
 // make a receiver's load grow with the audience.
 //
+// An RTMP or RTSP ingest sends the same records for each stream pushed to
+// it, under the key of the publisher's token: SessionOpen, Usage and
+// SessionClose with the media it took in (IngestMediaBytes).
+//
 // Byte counts are cumulative and from the relay's point of view (what it
 // received is ingress), so a receiver can take a resent record without
 // counting it twice. A relay that restarts begins a new Run, whose viewer
@@ -45,6 +49,10 @@ const (
 	// EgressBytes is what the relay sent.
 	EgressBytes = "gateway.egress_bytes"
 )
+
+// IngestMediaBytes is the media an RTMP or RTSP ingest took in from a
+// publisher: the payload of every frame, without the protocol around it.
+const IngestMediaBytes = "ingest.media_bytes"
 
 // Why a publishing session ended, the Reason of its SessionClose.
 const (

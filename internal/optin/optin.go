@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+
+	"github.com/qumo-dev/qumo/token"
 )
 
 // Handler serves the opt-in of broadcast, announced as broadcast's path
@@ -20,6 +22,18 @@ import (
 // redirect only to broadcast. It panics if broadcast is not a valid path.
 func Handler(broadcast moqt.BroadcastPath) moqt.TrackHandler {
 	return moqt.RedirectHandler(moqt.Redirect{BroadcastPath: broadcast})
+}
+
+// Of returns the egress p opts a broadcast into, when p lies beneath an
+// opt-in directory: token.OptInABR for /.abr/live/cam1. It reports false for
+// a path beneath none.
+func Of(p moqt.BroadcastPath) (token.OptIn, bool) {
+	for _, o := range token.OptIns() {
+		if strings.HasPrefix(string(p), o.Directory()) {
+			return o, true
+		}
+	}
+	return "", false
 }
 
 // Path returns the opt-in of broadcast beneath dir, an opt-in directory:
