@@ -34,13 +34,14 @@ const (
 // stream objects are then retained without bound and the garbage collector
 // falls behind.
 //
-// 0-RTT, datagrams and partial delivery on reset are what MoQ sessions need,
-// so they are always on.
+// 0-RTT, datagrams, partial delivery on reset, and stream credit release
+// (required by WebTransport) are what MoQ sessions need, so they are always on.
 func quicConfigFromEnv() (*quic.Config, error) {
 	return quicconfig.FromEnv(&quic.Config{
 		Allow0RTT:                        true,
 		EnableDatagrams:                  true,
 		EnableStreamResetPartialDelivery: true,
+		RequireStreamCreditRelease:       true,
 		KeepAlivePeriod:                  defaultQUICKeepAlive,
 		MaxIdleTimeout:                   defaultQUICMaxIdleTimeout,
 	})

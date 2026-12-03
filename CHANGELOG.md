@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **WebTransport sessions no longer hang on close after `WT_SESSION_GONE` (`internal/relay`, `gomoqt` v0.30.1).** Bumped `gomoqt` to `v0.30.1` (`webtransport-go v0.13.0-okdaichi.7`, which aborts the `WT_SESSION_GONE` wait on `CancelRead`/`CancelWrite` per `quic-go/webtransport-go#374`) and enabled `RequireStreamCreditRelease` in `quicConfigFromEnv`.
 - **A group of more than 256 frames reached subscribers cut short, as if it had ended (`internal/relay`).** Groups are bounded by memory instead: `MAX_GROUP_BYTES` (default 64 MiB), past which a group's streams are reset (`qumo_relay_groups_aborted_total`).
 - **A group reset upstream is reset for subscribers, with upstream's error code, instead of ending as if it were whole (`internal/relay`).** It counts in `qumo_relay_groups_aborted_total{reason="upstream"}`.
 - **A subscriber could miss a group's last frame when it reached the relay together with the group's end (`internal/relay`, `internal/ingest`).** Both relays and ingests were affected, one-frame groups (audio) the most.

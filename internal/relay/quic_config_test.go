@@ -28,6 +28,7 @@ func TestQUICConfigFromEnv_Defaults(t *testing.T) {
 	assert.True(t, cfg.Allow0RTT)
 	assert.True(t, cfg.EnableDatagrams)
 	assert.True(t, cfg.EnableStreamResetPartialDelivery)
+	assert.True(t, cfg.RequireStreamCreditRelease)
 	assert.Equal(t, 10*time.Second, cfg.KeepAlivePeriod)
 	assert.Equal(t, 60*time.Second, cfg.MaxIdleTimeout)
 	// The stream limits stay quic-go's: they are the relay's backpressure.
