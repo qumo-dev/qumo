@@ -62,7 +62,7 @@ func sanitizeLog(s string) string {
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
 //	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
 //	MAX_GROUP_BYTES              - memory one group may take in the cache
-//	                               (default: 33554432, 32 MiB)
+//	                               (default: 67108864, 64 MiB)
 //	FRAME_CAPACITY               - frame buffer size in bytes (default: 1500)
 //	QUIC_*                 - QUIC transport settings: initial packet
 //	                               size, path MTU discovery, keep-alive, idle

@@ -26,7 +26,7 @@ func TestRelay_Groups(t *testing.T) {
 	}{
 		"more frames than one cache block":  {frames: 600, wantWhole: true},
 		"reset by the publisher":            {frames: 5, reset: true, wantCode: moqt.PublishAbortedErrorCode},
-		"past the relay's limit on a group": {frames: 25_000, wantCode: moqt.InternalGroupErrorCode},
+		"past the relay's limit on a group": {frames: 50_000, wantCode: moqt.InternalGroupErrorCode},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

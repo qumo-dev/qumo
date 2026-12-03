@@ -32,12 +32,15 @@ const (
 const DefaultGroupCacheSize = 8
 
 // DefaultMaxGroupBytes bounds the memory one group takes in the cache, and so a
-// track's ring to its size times that. It is about 13 s of a 20 Mbit/s track.
+// track's ring to its size times that. It is a ceiling, not an allocation: a
+// group takes what its frames take. 64 MiB holds an 8 to 10 s GOP of a 4K
+// stream at 40 to 50 Mbit/s, so a legitimate long-GOP stream is not aborted
+// for every viewer.
 //
 // Memory is not bounded per track on top: evicted groups stay while a slow
 // subscriber reads them, so such a limit would let a few subscribers that stop
 // reading get the track's new groups aborted for everyone.
-const DefaultMaxGroupBytes = 32 << 20
+const DefaultMaxGroupBytes = 64 << 20
 
 // frameOverhead is charged per frame on top of its buffer, so frames with no
 // payload are bounded too.
