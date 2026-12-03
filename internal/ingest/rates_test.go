@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/msf"
 	"github.com/qumo-dev/qumo/internal/mediarate"
 	"github.com/stretchr/testify/assert"
@@ -144,6 +145,36 @@ func TestIngestHandler_Observe_RegisteredAgain(t *testing.T) {
 	pushVideo(h, 24, 375_000, 2, 4)
 
 	assert.Equal(t, mediarate.NominalVideoBitrate(1280, 720), *catalogTrack(t, h, "video").Bitrate, "two groups since registered again, the second not yet ended")
+}
+
+// Frames pushed through a Session are measured: its push methods report every
+// frame, video by keyframe and audio by the group it is pushed in.
+func TestSession_Push_StatesMeasuredRates(t *testing.T) {
+	sess, err := NewSession(moqt.NewTrackMux(0), "/live/rates")
+	require.NoError(t, err)
+	defer sess.Close()
+	require.NoError(t, sess.RegisterVideo(testAVC(testSPS(nil))))
+	require.NoError(t, sess.RegisterAudio(&AACConfig{ObjectType: 2, SampleRate: 48_000, ChannelConfig: 2}))
+
+	// Three groups of a second of 24 fps video, 375,000 bytes each: 3 Mbit/s.
+	for g := range 3 {
+		for i := range 24 {
+			sess.PushVideo(int64(g)*1_000_000+int64(i)*1_000_000/24, make([]byte, 375_000/24), i == 0)
+		}
+	}
+	sess.PushVideo(3_000_000, make([]byte, 100), true)
+	// AAC at 48 kHz in groups of three frames of 192 bytes: 72 kbit/s.
+	const frameUS = 1_000_000 * 1024 / 48_000
+	for k := int64(0); k < 120; k += 3 {
+		sess.PushAudioFrames(
+			[]int64{k * frameUS, (k + 1) * frameUS, (k + 2) * frameUS},
+			[][]byte{make([]byte, 192), make([]byte, 192), make([]byte, 192)})
+	}
+
+	video := catalogTrack(t, sess.handler, "video")
+	assert.Equal(t, int64(3_000_000), *video.Bitrate)
+	assert.Equal(t, int64(24), *video.Framerate)
+	assert.InDelta(t, 72_000, *catalogTrack(t, sess.handler, "audio").Bitrate, 100)
 }
 
 // A frame of a track not registered is ignored.
