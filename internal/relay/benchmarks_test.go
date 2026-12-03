@@ -141,7 +141,7 @@ func BenchmarkGroupCache_ConcurrentAppendAndNext(b *testing.B) {
 				for i := 0; i < b.N/writers; i++ {
 					gc.append(frame, pool)
 					// Reset periodically so the working set stays bounded at
-					// high b.N (append otherwise self-limits at MaxFramesPerGroup).
+					// high b.N (append itself is unbounded).
 					if i%framesCap == 0 {
 						gc.resetForReuse()
 					}

@@ -373,6 +373,14 @@ var (
 		Help:      "Total number of times subscribers were skipped forward due to falling behind.",
 	})
 
+	// metricGroupsAbortedTotal counts groups that ended early at the relay.
+	metricGroupsAbortedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "groups_aborted_total",
+		Help:      "Total number of groups that ended early, by reason: limit (past MAX_GROUP_BYTES) or upstream (reset or cut off upstream).",
+	}, []string{"reason"})
+
 	// metricEgressGroupResetsTotal counts group streams egress reset because
 	// the subscriber's Max Latency expired them or they were past
 	// maxLiveGroupStreams (group_expiry.go). quic-go does not report delivery,

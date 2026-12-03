@@ -61,6 +61,8 @@ func sanitizeLog(s string) string {
 //	                               requests (internal/reqsign).
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
 //	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
+//	MAX_GROUP_BYTES              - memory one group may take in the cache
+//	                               (default: 67108864, 64 MiB)
 //	FRAME_CAPACITY               - frame buffer size in bytes (default: 1500)
 //	QUIC_*                 - QUIC transport settings: initial packet
 //	                               size, path MTU discovery, keep-alive, idle
@@ -126,6 +128,10 @@ func Run(args []string) error {
 	groupCacheSize, err := envInt("GROUP_CACHE_SIZE", DefaultGroupCacheSize)
 	if err != nil {
 		return fmt.Errorf("invalid GROUP_CACHE_SIZE: %w", err)
+	}
+	maxGroupBytes, err := envInt("MAX_GROUP_BYTES", DefaultMaxGroupBytes)
+	if err != nil {
+		return fmt.Errorf("invalid MAX_GROUP_BYTES: %w", err)
 	}
 	frameCapacity, err := envInt("FRAME_CAPACITY", 1500)
 	if err != nil {
@@ -246,6 +252,7 @@ func Run(args []string) error {
 		NodeID:         nodeID,
 		Role:           flags.Role,
 		GroupCacheSize: groupCacheSize,
+		MaxGroupBytes:  maxGroupBytes,
 		FrameCapacity:  frameCapacity,
 		Peers:          peers,
 		NextSessionURI: os.Getenv("GOAWAY_REDIRECT_URI"),

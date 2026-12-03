@@ -36,6 +36,10 @@ type Config struct {
 	// DefaultGroupCacheSize.
 	GroupCacheSize int
 
+	// MaxGroupBytes bounds the memory one group takes in the cache. A group
+	// that would go past it is aborted. ≤0 falls back to DefaultMaxGroupBytes.
+	MaxGroupBytes int
+
 	// FrameCapacity is the capacity (bytes) of recycled frame buffers. ≤0
 	// falls back to DefaultFramePool (DefaultNewFrameCapacity).
 	FrameCapacity int

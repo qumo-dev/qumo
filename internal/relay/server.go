@@ -883,6 +883,7 @@ func (s *Server) serveSession(sess *moqt.Session) {
 
 		handler := newRelayHandler(ann, sess, s.Config.NodeID,
 			s.Config.GroupCacheSize, s.framePool, s.sampler)
+		handler.tracks.maxGroupBytes = int64(s.Config.MaxGroupBytes)
 
 		slog.Debug("relay: created relayHandler",
 			"node", s.Config.NodeID,

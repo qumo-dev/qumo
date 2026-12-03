@@ -33,6 +33,13 @@ func (fp *FramePool) Get() *moqt.Frame {
 	return frame
 }
 
+// maxPooledFrame is the largest buffer Put keeps, so one huge frame does not
+// leave a buffer of its size behind.
+const maxPooledFrame = 1 << 20
+
 func (fp *FramePool) Put(f *moqt.Frame) {
+	if f != nil && f.Cap() > max(maxPooledFrame, fp.Capacity) {
+		return
+	}
 	fp.pool.Put(f)
 }

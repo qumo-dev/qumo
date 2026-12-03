@@ -11,7 +11,7 @@
 //     growing backlog), memory growth (a leak), and survival (no panic).
 //
 // Frames are published ONE PER GROUP (a real media stream is group-per-frame)
-// rather than many-in-one-group — gomoqt caps a single group at ~256 frames.
+// rather than many-in-one-group.
 //
 //	go test -tags=integration -run='TestRelayChain_Stress' -timeout 180s \
 //	    ./internal/relay/ -v

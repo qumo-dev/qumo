@@ -564,6 +564,10 @@ type trackManager struct {
 	// package defaults so a minimally-constructed Server (e.g. tests) works.
 	cacheSize int
 	pool      *FramePool
+
+	// maxGroupBytes is each track's groupRing.maxGroupBytes; ≤0 leaves the
+	// default. Set before the first track.
+	maxGroupBytes int64
 }
 
 func newTrackManager(cacheSize int, pool *FramePool) *trackManager {
@@ -663,6 +667,9 @@ func newTrackDistributor(manager *trackManager, trackID string, sampler *statsSa
 		done:              make(chan struct{}),
 	}
 	d.ring.stages = d.stages
+	if manager.maxGroupBytes > 0 {
+		d.ring.maxGroupBytes = manager.maxGroupBytes
+	}
 	// Fixed worker pool: these goroutines live for the lifetime of the
 	// distributor, eliminating per-group goroutine creation/destruction and the
 	// per-fill closure allocation. Concurrency is still bounded to nWorkers
@@ -785,6 +792,18 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 					continue
 				}
 
+				// A group that ended early is not opened for a subscriber that
+				// has not started it: it could only get part of it.
+				if cache.isAborted() {
+					d.ring.decrRef(cache)
+					drops.report(moqt.SubscribeDrop{
+						StartGroup: seq,
+						EndGroup:   seq,
+						ErrorCode:  moqt.SubscribeErrorCodeInternal,
+					})
+					continue
+				}
+
 				switch d.deliverGroup(twCtx, tw, openTO, woken, cache, &expiry, maxLatency) {
 				case deliveryStopped:
 					return
@@ -794,9 +813,10 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 						EndGroup:   seq,
 						ErrorCode:  moqt.SubscribeErrorCodeTimeout,
 					})
-				case groupSent, groupStopped:
-					// A stopped group was the subscriber's own choice: it is
-					// not reported back to it as dropped.
+				case groupSent, groupStopped, groupAborted:
+					// A stopped group was the subscriber's own choice, and an
+					// aborted one's reset already tells it: neither is
+					// reported back to it as dropped.
 					drops.sent(seq)
 					drops.flush()
 				}
@@ -883,6 +903,9 @@ const (
 	// one, or one of a rendition it is leaving. Only that group is abandoned;
 	// egress continues with the next.
 	groupStopped
+	// groupAborted means the group ended early at the relay, so its stream was
+	// reset; egress continues with the next group.
+	groupAborted
 )
 
 // deliverGroup writes one group (cache) to the subscriber's track writer and
@@ -999,6 +1022,10 @@ func (d *trackDistributor) deliverGroup(ctx context.Context, tw *moqt.TrackWrite
 	d.sampler.addEgress(egressTotal)
 	if cancelled {
 		return deliveryStopped
+	}
+	if cache.isAborted() {
+		gw.CancelWrite(cache.abortedWith())
+		return groupAborted
 	}
 
 	d.deliveryHistogram.Observe(time.Since(start).Seconds())
