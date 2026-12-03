@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Migration: write `/live/` for `/live/{rest...}`; give each broadcast its own route and grant the narrowest one.
   - Tokens already issued widen too: before deploying, reissue any that relied on an exact path with narrower routes, or let them expire.
 - **MSF catalogs follow draft-02 (`internal/ingest`, `internal/abr`, `playground`).** A catalog's version is `"draft-02"`, and every LOC track states the rates draft-02 requires: video its bitrate and frame rate, audio its bitrate. Ingest takes the frame rate from the SPS when it declares one, starts from estimates otherwise, and states the rates it measures over the first two seconds; ABR does the same for a source catalog that lacks them.
-- **Max Age is a duration (`internal/ingest`, `internal/abr`, `internal/relay`).** Tracks declare `MaxAge: 2 * time.Second`, and a relay asks upstream for a Max Age of 400 ms, its own bound, since moq-lite-06 reads 0 as the latest group only.
+- **Max Age is a duration (`internal/ingest`, `internal/abr`, `internal/relay`, `internal/hls`).** Tracks declare `MaxAge: 2 * time.Second`. Since moq-lite-06 reads 0 as the latest group only, a relay asks upstream for 400 ms, its own bound, and HLS and ABR subscribe with 2 s.
 - **A relay aborts a group past `MAX_GROUP_BYTES` with moq-lite's `GROUP_TOO_LARGE` (`internal/relay`)**, upstream and to its subscribers, instead of `INTERNAL_ERROR`.
 
 ### Added

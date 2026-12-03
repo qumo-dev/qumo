@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/msf"
@@ -90,10 +91,16 @@ func run(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src
 	return g.Wait()
 }
 
+// sourceMaxAge is the Max Age the pipeline subscribes to the source with.
+// moq-lite-06 reads a Max Age of 0 as the latest group only, which would reset
+// a group the transcoder is still reading once the next one starts; 2s is the
+// Max Age qumo's publishers declare.
+const sourceMaxAge = 2 * time.Second
+
 // subscribeCatalog subscribes to the source's catalog through the opt-in,
 // which must redirect to the source.
 func (p *pipeline) subscribeCatalog(ctx context.Context) (*moqt.TrackReader, error) {
-	tr, err := p.sess.Subscribe(ctx, p.optIn, msf.DefaultCatalogTrackName, nil)
+	tr, err := p.sess.Subscribe(ctx, p.optIn, msf.DefaultCatalogTrackName, &moqt.SubscribeConfig{MaxAge: sourceMaxAge})
 	if err != nil {
 		return nil, fmt.Errorf("abr: subscribe catalog through the opt-in %s: %w", p.optIn, err)
 	}
@@ -271,7 +278,7 @@ func (p *pipeline) forward(ctx context.Context, t msf.Track, init []byte) error 
 // end. open may refuse the group, which is then skipped.
 func (p *pipeline) readTrack(ctx context.Context, name string,
 	open func(moqt.GroupSequence) bool, frame func(moqt.GroupSequence, int, *moqt.Frame), end func()) error {
-	tr, err := p.sess.Subscribe(ctx, p.src, moqt.TrackName(name), nil)
+	tr, err := p.sess.Subscribe(ctx, p.src, moqt.TrackName(name), &moqt.SubscribeConfig{MaxAge: sourceMaxAge})
 	if err != nil {
 		return fmt.Errorf("abr: subscribe %s: %w", name, err)
 	}
