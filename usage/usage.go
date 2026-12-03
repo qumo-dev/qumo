@@ -109,14 +109,17 @@ type Record struct {
 }
 
 // Validate reports whether r has the fields its type needs: a KID and a TS;
-// a SessionID on a session record, which may name a Broadcast; a Run on
-// Viewers, which has neither; and Metrics, none negative, on every record but
-// a SessionOpen.
+// a SessionID on a session record, whose Broadcast, an egress's, comes with a
+// Run; a Run on Viewers, with neither a SessionID nor a Broadcast; and
+// Metrics, none negative, on every record but a SessionOpen.
 func (r Record) Validate() error {
 	switch r.Type {
 	case SessionOpen, Usage, SessionClose:
 		if r.SessionID == "" {
 			return fmt.Errorf("usage: a %s record needs a session_id", r.Type)
+		}
+		if r.Broadcast != "" && r.Run == "" {
+			return fmt.Errorf("usage: a %s record with a broadcast needs a run", r.Type)
 		}
 	case Viewers:
 		if r.Run == "" {
