@@ -60,7 +60,7 @@ func TestRelay_SessionAuth_WebSocket(t *testing.T) {
 			_, srv := startAuthRelay(t, tt.server.authorize, nil, withWebSocket)
 			ws := startWebSocket(t, srv)
 
-			err := announceOver(t, ws+"/acme/app?jwt=header.payload.signature", nil, nil, path)
+			err := announceOver(t, ws+"/acme/app?jwt=header.payload.signature", nil, path)
 
 			if tt.server.err == nil {
 				require.NoError(t, err)

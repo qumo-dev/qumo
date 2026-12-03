@@ -235,13 +235,18 @@ func TestHandler_ServeHTTP_ConcurrentSegments(t *testing.T) {
 // timeline the packager keeps.
 func TestNewStreamHandler_Rejects(t *testing.T) {
 	fix := newTrackFixture(t)
+	// A track on a timeline the packager does not keep.
+	ninetyKHz, err := ledger.Create(context.Background(), mem.New(), "live/cam1/video", ledger.TrackSchema{
+		Timescale: 90000, TimeSource: ledger.TimeSourceIngest, Encoding: encodingMoQLite05,
+	}, ledger.Config{})
+	require.NoError(t, err)
 	tests := map[string]struct {
 		track *ledger.Track
 		opts  streamOptions
 	}{
 		"nil track":     {track: nil, opts: streamOptions{Packager: testPackager}},
 		"no packager":   {track: fix.track, opts: streamOptions{}},
-		"another scale": {track: ninetyKHzTrack(t), opts: streamOptions{Packager: testPackager}},
+		"another scale": {track: ninetyKHz, opts: streamOptions{Packager: testPackager}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -300,22 +305,9 @@ func TestHandler_ServeHTTP_Window(t *testing.T) {
 
 // A window larger than the track lists everything and drops nothing.
 func TestHandler_ServeHTTP_WindowLargerThanTrack(t *testing.T) {
-	fix := newTrackFixtureGroups(t, 2)
+	fix := newTrackFixture(t)
 
-	handler, err := newStreamHandler(fix.track, streamOptions{
-		Packager: testPackager,
-		Window:   10,
-	})
-	require.NoError(t, err)
-	ts := httptest.NewServer(handler)
-	defer ts.Close()
-
-	resp, err := http.Get(ts.URL + "/playlist.m3u8")
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	got := string(body)
+	got := renderManifest(t, fix.track, "playlist.m3u8", streamOptions{Window: 10})
 
 	assert.Contains(t, got, "#EXT-X-MEDIA-SEQUENCE:0")
 	assert.Contains(t, got, fix.metas[0].ID.String()+".m4s")
@@ -327,33 +319,13 @@ func TestHandler_ServeHTTP_WindowLargerThanTrack(t *testing.T) {
 // in the listed groups reveals it, and the resets already gone from the playlist
 // have to be counted so discontinuity numbering survives them.
 func TestHandler_ServeHTTP_WindowAcrossEpochs(t *testing.T) {
-	ctx := context.Background()
-	store := mem.New()
-	track, err := ledger.Create(ctx, store, "live/cam1/video", fixtureSchema, ledger.Config{})
-	require.NoError(t, err)
-
-	writer, err := track.Writer(ctx)
-	require.NoError(t, err)
-
 	// Three groups, then a producer restart, then three more. Windowing to the
 	// last four puts the epoch boundary one segment into the window; windowing
 	// to two puts it behind the window entirely.
-	appendGroups := func(n int64) {
-		for i := range n {
-			_, err := writer.AppendGroup(ctx, ledger.GroupInfo{
-				ID:        ledger.NewGroupID(0, uint64(i)),
-				MediaTime: i * twoSeconds,
-				Duration:  twoSeconds,
-			}, groupPayload("frames"))
-			require.NoError(t, err)
-		}
-	}
-	appendGroups(3)
-	require.NoError(t, writer.NewEpoch(ctx))
-	appendGroups(3)
+	track, _ := newEpochFixture(t, 3, 3)
 
 	t.Run("boundary inside the window", func(t *testing.T) {
-		got := playlistFor(t, track, 4)
+		got := renderManifest(t, track, "playlist.m3u8", streamOptions{Window: 4})
 		assert.Contains(t, got, "#EXT-X-DISCONTINUITY",
 			"the epoch change is listed, so its reset is marked")
 		assert.NotContains(t, got, "#EXT-X-DISCONTINUITY-SEQUENCE",
@@ -363,13 +335,13 @@ func TestHandler_ServeHTTP_WindowAcrossEpochs(t *testing.T) {
 	t.Run("window opens on the boundary", func(t *testing.T) {
 		// The last three segments are exactly the new epoch, so the reset sits
 		// at the first listed segment.
-		got := playlistFor(t, track, 3)
+		got := renderManifest(t, track, "playlist.m3u8", streamOptions{Window: 3})
 		assert.Contains(t, got, "#EXT-X-DISCONTINUITY",
 			"a window opening on a new epoch still announces the reset")
 	})
 
 	t.Run("boundary behind the window", func(t *testing.T) {
-		got := playlistFor(t, track, 2)
+		got := renderManifest(t, track, "playlist.m3u8", streamOptions{Window: 2})
 		assert.NotContains(t, got, "\n#EXT-X-DISCONTINUITY\n",
 			"the reset is no longer between two listed segments")
 		assert.Contains(t, got, "#EXT-X-DISCONTINUITY-SEQUENCE:1",
@@ -381,52 +353,11 @@ func TestHandler_ServeHTTP_WindowAcrossEpochs(t *testing.T) {
 // ended. EpochWindow caps how many a manifest lists, so a player is not left to
 // open the stream on a finished session and watch it through.
 func TestHandler_ServeHTTP_EpochWindow(t *testing.T) {
-	ctx := context.Background()
-	store := mem.New()
-	track, err := ledger.Create(ctx, store, "live/cam1/video", fixtureSchema, ledger.Config{})
-	require.NoError(t, err)
-
-	writer, err := track.Writer(ctx)
-	require.NoError(t, err)
-
-	appendGroups := func(n int64) []ledger.GroupInfo {
-		var out []ledger.GroupInfo
-		for i := range n {
-			meta, err := writer.AppendGroup(ctx, ledger.GroupInfo{
-				ID:        ledger.NewGroupID(0, uint64(i)),
-				MediaTime: i * twoSeconds,
-				Duration:  twoSeconds,
-				Wallclock: fixtureEpoch.Add(time.Duration(i) * 2 * time.Second).UnixNano(),
-			}, groupPayload("frames"))
-			require.NoError(t, err)
-			out = append(out, meta)
-		}
-		return out
-	}
-
 	// Three lifetimes: two that have ended, then the one currently running.
-	oldest := appendGroups(3)
-	require.NoError(t, writer.NewEpoch(ctx))
-	previous := appendGroups(4)
-	require.NoError(t, writer.NewEpoch(ctx))
-	live := appendGroups(2)
+	track, epochs := newEpochFixture(t, 3, 4, 2)
+	oldest, previous, live := epochs[0], epochs[1], epochs[2]
 
 	ended := append(append([]ledger.GroupInfo{}, oldest...), previous...)
-
-	render := func(opts streamOptions) string {
-		opts.Packager = testPackager
-		handler, err := newStreamHandler(track, opts)
-		require.NoError(t, err)
-		ts := httptest.NewServer(handler)
-		defer ts.Close()
-
-		resp, err := http.Get(ts.URL + "/playlist.m3u8")
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return string(body)
-	}
 
 	listed := func(t *testing.T, got string, want []ledger.GroupInfo, unwanted []ledger.GroupInfo) {
 		t.Helper()
@@ -447,7 +378,7 @@ func TestHandler_ServeHTTP_EpochWindow(t *testing.T) {
 		"window spans the restart": {EpochWindow: 1, Window: 8},
 	} {
 		t.Run("one lifetime, "+name, func(t *testing.T) {
-			got := render(opts)
+			got := renderManifest(t, track, "playlist.m3u8", opts)
 			listed(t, got, live, ended)
 			assert.Contains(t, got, "#EXT-X-MEDIA-SEQUENCE:7",
 				"the seven segments of the two ended lifetimes are behind the manifest")
@@ -463,7 +394,7 @@ func TestHandler_ServeHTTP_EpochWindow(t *testing.T) {
 	// Two keeps the session before the restart, so a viewer already playing it
 	// reaches the new one across a discontinuity instead of losing its segments.
 	t.Run("two lifetimes", func(t *testing.T) {
-		got := render(streamOptions{EpochWindow: 2})
+		got := renderManifest(t, track, "playlist.m3u8", streamOptions{EpochWindow: 2})
 		listed(t, got, append(append([]ledger.GroupInfo{}, previous...), live...), oldest)
 		assert.Contains(t, got, "#EXT-X-MEDIA-SEQUENCE:3",
 			"only the oldest lifetime is behind the manifest")
@@ -476,20 +407,20 @@ func TestHandler_ServeHTTP_EpochWindow(t *testing.T) {
 
 	// More lifetimes than exist lists them all, the same as no epoch window.
 	t.Run("more than the track has", func(t *testing.T) {
-		listed(t, render(streamOptions{EpochWindow: 9}), append(ended, live...), nil)
+		listed(t, renderManifest(t, track, "playlist.m3u8", streamOptions{EpochWindow: 9}), append(ended, live...), nil)
 	})
 
 	// Zero is off, which is the previous behaviour: every lifetime is listed,
 	// and the oldest is what a player would start on.
 	t.Run("zero lists every lifetime", func(t *testing.T) {
-		got := render(streamOptions{})
+		got := renderManifest(t, track, "playlist.m3u8", streamOptions{})
 		listed(t, got, append(ended, live...), nil)
 		assert.Contains(t, got, "#EXT-X-MEDIA-SEQUENCE:0")
 	})
 }
 
-// newEpochFixture builds a track of three producer lifetimes, returning the
-// groups of each in order.
+// newEpochFixture builds a track of one producer lifetime per perEpoch entry,
+// each of that many groups, returning the groups of each in order.
 func newEpochFixture(tb testing.TB, perEpoch ...int64) (*ledger.Track, [][]ledger.GroupInfo) {
 	tb.Helper()
 	ctx := context.Background()
@@ -616,26 +547,6 @@ func TestHandler_ServeHTTP_WindowOfOne(t *testing.T) {
 	assert.Contains(t, got, "#EXT-X-MEDIA-SEQUENCE:4")
 }
 
-// playlistFor renders the HLS playlist for a track through a windowed handler.
-func playlistFor(tb testing.TB, track *ledger.Track, window int) string {
-	tb.Helper()
-
-	handler, err := newStreamHandler(track, streamOptions{
-		Packager: testPackager,
-		Window:   window,
-	})
-	require.NoError(tb, err)
-	ts := httptest.NewServer(handler)
-	defer ts.Close()
-
-	resp, err := http.Get(ts.URL + "/playlist.m3u8")
-	require.NoError(tb, err)
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(tb, err)
-	return string(body)
-}
-
 // A windowed MPD lists only the window, and says how far back it reaches. Its
 // availabilityStartTime anchors the presentation, so it must name where the
 // presentation began rather than where the window currently starts — otherwise
@@ -644,25 +555,7 @@ func TestHandler_ServeHTTP_WindowDASH(t *testing.T) {
 	const total = 10
 	fix := newTrackFixtureGroups(t, total)
 
-	manifestFor := func(window int) string {
-		handler, err := newStreamHandler(fix.track, streamOptions{
-			Packager: testPackager,
-			Window:   window,
-		})
-		require.NoError(t, err)
-		ts := httptest.NewServer(handler)
-		defer ts.Close()
-
-		resp, err := http.Get(ts.URL + "/manifest.mpd")
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return string(body)
-	}
-
-	got := manifestFor(3)
+	got := renderManifest(t, fix.track, "manifest.mpd", streamOptions{Window: 3})
 
 	assert.Contains(t, got, `timeShiftBufferDepth="PT6S"`,
 		"three two-second segments is how far back the window reaches")
@@ -676,7 +569,7 @@ func TestHandler_ServeHTTP_WindowDASH(t *testing.T) {
 
 	// The presentation did not move, so neither may its anchor.
 	assert.Equal(t,
-		availabilityStartTime(t, manifestFor(0)),
+		availabilityStartTime(t, renderManifest(t, fix.track, "manifest.mpd", streamOptions{})),
 		availabilityStartTime(t, got),
 		"availabilityStartTime names the presentation start, not the window start")
 }
@@ -748,14 +641,8 @@ func TestHandler_ServeHTTP_StoreFailureIsServerError(t *testing.T) {
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
-			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode,
-				"a store outage must not read as a missing segment")
-
-			body, err := io.ReadAll(resp.Body)
-			require.NoError(t, err)
-			// http.Error terminates with a newline; the point is that the body
-			// is exactly this and nothing of the store error.
-			assert.Equal(t, http.StatusText(http.StatusInternalServerError)+"\n", string(body))
+			// A 500, never a 404 that reads as a missing segment.
+			assertGenericServerError(t, resp)
 		})
 	}
 }
@@ -1024,16 +911,6 @@ func TestHandler_ServeHTTP_QueryParam(t *testing.T) {
 	handler.ServeHTTP(served, httptest.NewRequest(http.MethodGet, "/track/"+segment+"?jwt=t", nil))
 	assert.Equal(t, http.StatusOK, served.Code, "a segment URL with the query still resolves")
 	assertFragment(t, served.Body.Bytes(), fix.metas[0], "frames-A")
-}
-
-// ninetyKHzTrack is a track on a timeline the packager does not keep.
-func ninetyKHzTrack(tb testing.TB) *ledger.Track {
-	tb.Helper()
-	track, err := ledger.Create(context.Background(), mem.New(), "live/cam1/video", ledger.TrackSchema{
-		Timescale: 90000, TimeSource: ledger.TimeSourceIngest, Encoding: encodingMoQLite05,
-	}, ledger.Config{})
-	require.NoError(tb, err)
-	return track
 }
 
 // A stored group that cannot be packaged — its stated duration short of what

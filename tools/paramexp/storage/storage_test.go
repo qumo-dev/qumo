@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func TestObservations_FailureFilter(t *testing.T) {
 }
 
 func TestObservations_ReplicateAggregation(t *testing.T) {
-	// One experiment, 3 replicates with m = 10, 20, 30 → mean 20, popvar 66.67, N 3.
+	// One experiment, 3 replicates with m = 10, 20, 30 → mean 20, sample variance 100, N 3.
 	s, _ := Open(":memory:")
 	defer s.Close()
 	var run Run
@@ -99,7 +100,7 @@ func TestObservations_ReplicateAggregation(t *testing.T) {
 	o := obs[0]
 	assert.Equal(t, 3, o.N)
 	assert.InDelta(t, 20.0, o.Metrics["m"], 1e-9)
-	assert.InDelta(t, 100.0, o.Variances["m"], 1e-9) // sample variance (÷N-1) of {10,20,30}: (100+0+100)/2
+	assert.InDelta(t, 100.0, o.Variances["m"], 1e-9) // ÷(N-1): (100+0+100)/2
 
 	// A failed replicate excludes the whole experiment when includeFailures=false.
 	e2 := &experiment.Experiment{RunID: run.ID, Vector: experiment.ParamVector{"w": "8"}, Phase: "lhs", CreatedAt: time.Now()}
@@ -112,9 +113,20 @@ func TestObservations_ReplicateAggregation(t *testing.T) {
 	assert.Len(t, all, 2, "failed-replicate experiment included when asked")
 }
 
-func TestSchemaIdempotent(t *testing.T) {
-	// Opening twice (same schema) must not error.
-	s1, err := Open(":memory:")
+func TestOpen_ReopensExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.db")
+	s1, err := Open(path)
 	require.NoError(t, err)
-	s1.Close()
+	var run Run
+	run.StartedAt = time.Now()
+	require.NoError(t, s1.SaveRun(&run))
+	require.NoError(t, s1.Close())
+
+	// Opening it again re-applies the schema over the existing tables.
+	s2, err := Open(path)
+	require.NoError(t, err)
+	defer s2.Close()
+	run2 := Run{StartedAt: time.Now()}
+	require.NoError(t, s2.SaveRun(&run2))
+	assert.Greater(t, run2.ID, run.ID, "the first run is still there")
 }

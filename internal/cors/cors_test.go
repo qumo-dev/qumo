@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -66,9 +65,9 @@ func TestNewChecker_Logging(t *testing.T) {
 	assert.False(t, checker(r))
 
 	logOutput := buf.String()
-	assert.True(t, strings.Contains(logOutput, "webtransport origin rejected"))
-	assert.True(t, strings.Contains(logOutput, "origin=http://evil.example"))
-	assert.True(t, strings.Contains(logOutput, "host=127.0.0.1:4433"))
+	assert.Contains(t, logOutput, "webtransport origin rejected")
+	assert.Contains(t, logOutput, "origin=http://evil.example")
+	assert.Contains(t, logOutput, "host=127.0.0.1:4433")
 }
 
 func TestLoadAllowed(t *testing.T) {
@@ -82,20 +81,8 @@ func TestLoadAllowed(t *testing.T) {
 			" http://localhost:5178 , https://demo.qumo.dev ,* ",
 			[]string{"http://localhost:5178", "https://demo.qumo.dev", "*"},
 		},
-		"ignores empty items between commas": {
-			"a,,b",
-			[]string{"a", "b"},
-		},
-		"ignores trailing commas": {
-			"a,b,",
-			[]string{"a", "b"},
-		},
-		"ignores leading commas": {
-			",a,b",
-			[]string{"a", "b"},
-		},
-		"ignores whitespace items": {
-			"a, ,b",
+		"ignores empty and blank items": {
+			",a,, ,b,",
 			[]string{"a", "b"},
 		},
 	}

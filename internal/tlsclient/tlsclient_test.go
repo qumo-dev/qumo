@@ -23,7 +23,7 @@ import (
 // one is given, or skip verification entirely when insecure is set. insecure
 // dominates a caFile, matching crypto/tls.
 func TestApply(t *testing.T) {
-	cert := writeCertFile(t, "relay.pem")
+	cert, _ := writeKeyPair(t)
 	bogus := filepath.Join(t.TempDir(), "absent.pem") // never written, so missing
 
 	t.Run("system roots by default", func(t *testing.T) {
@@ -72,63 +72,6 @@ func TestApply(t *testing.T) {
 		tc := &tls.Config{}
 		assert.Error(t, Apply(tc, empty, false))
 	})
-}
-
-func TestLoadCAPool(t *testing.T) {
-	dir := t.TempDir()
-	certPEM := selfSignedCertPEM(t)
-	good := filepath.Join(dir, "cert.pem")
-	require.NoError(t, os.WriteFile(good, certPEM, 0o600))
-	bad := filepath.Join(dir, "bad.pem")
-	require.NoError(t, os.WriteFile(bad, []byte("not a pem"), 0o600))
-
-	t.Run("valid cert", func(t *testing.T) {
-		pool, err := loadCAPool(good)
-		require.NoError(t, err)
-		assert.NotNil(t, pool)
-	})
-	t.Run("empty path returns a nil pool, no error", func(t *testing.T) {
-		// Empty means "verify against the system roots" — not a missing file.
-		pool, err := loadCAPool("")
-		require.NoError(t, err)
-		assert.Nil(t, pool)
-	})
-	t.Run("no certs in file", func(t *testing.T) {
-		_, err := loadCAPool(bad)
-		assert.Error(t, err)
-	})
-	t.Run("missing file", func(t *testing.T) {
-		_, err := loadCAPool(filepath.Join(dir, "absent.pem"))
-		assert.Error(t, err)
-	})
-}
-
-func writeCertFile(tb testing.TB, name string) string {
-	tb.Helper()
-	path := filepath.Join(tb.TempDir(), name)
-	require.NoError(tb, os.WriteFile(path, selfSignedCertPEM(tb), 0o600))
-	return path
-}
-
-// selfSignedCertPEM generates a throwaway self-signed certificate as PEM — the
-// same shape a dev relay (or `mage cert`) would present.
-func selfSignedCertPEM(tb testing.TB) []byte {
-	tb.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(tb, err)
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	require.NoError(tb, err)
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "localhost"},
-		NotBefore:             time.Now().Add(-time.Minute),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	require.NoError(tb, err)
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func TestApplyClientCert(t *testing.T) {

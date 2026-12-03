@@ -29,35 +29,25 @@ func TestStartLease_NothingToDo(t *testing.T) {
 // the session at the revalidate, re-sending the connect request as a
 // revalidate with the same id.
 func TestLease_RevalidateEnds(t *testing.T) {
-	tests := map[string]struct {
-		err        error
-		wantReason string
-	}{
-		"refused": {err: auth.RefusedError{Status: http.StatusUnauthorized}, wantReason: endRefused},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				server := &fakeAuth{err: tt.err}
-				sess := &fakeLeasedSession{}
-				sess.setStats(1500, 300)
-				l := startLease(t.Context(), sess, server.authorize, leaseRequest, 30*time.Second, nil)
-				defer l.stop()
+	synctest.Test(t, func(t *testing.T) {
+		server := &fakeAuth{err: auth.RefusedError{Status: http.StatusUnauthorized}}
+		sess := &fakeLeasedSession{}
+		sess.setStats(1500, 300)
+		l := startLease(t.Context(), sess, server.authorize, leaseRequest, 30*time.Second, nil)
+		defer l.stop()
 
-				time.Sleep(30*time.Second - time.Nanosecond)
-				synctest.Wait()
-				assert.Empty(t, server.received(), "revalidated before the cadence")
+		time.Sleep(30*time.Second - time.Nanosecond)
+		synctest.Wait()
+		assert.Empty(t, server.received(), "revalidated before the cadence")
 
-				time.Sleep(time.Nanosecond)
-				synctest.Wait()
-				assert.Equal(t, []sessionClose{{code: moqt.UnauthorizedSessionErrorCode, msg: tt.wantReason}}, sess.closed())
-				want := leaseRequest
-				want.Event = auth.EventRevalidate
-				want.Bytes = auth.Bytes{Sent: 1500, Received: 300}
-				assert.Equal(t, []auth.Request{want}, server.received())
-			})
-		})
-	}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		assert.Equal(t, []sessionClose{{code: moqt.UnauthorizedSessionErrorCode, msg: endRefused}}, sess.closed())
+		want := leaseRequest
+		want.Event = auth.EventRevalidate
+		want.Bytes = auth.Bytes{Sent: 1500, Received: 300}
+		assert.Equal(t, []auth.Request{want}, server.received())
+	})
 }
 
 // TestLease_RevalidateTakesCadence verifies an admitted revalidate keeps the

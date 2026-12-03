@@ -7,7 +7,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -25,13 +24,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRTMPInterop_Matrix drives ffmpeg as an RTMP publisher through a matrix of
-// encoder configurations, subscribes back over MoQT (WebTransport), and asserts
-// the gate. It stands up an in-process RTMP ingest + MoQT subscriber endpoint
+// TestRTMPInterop_Matrix drives ffmpeg as an RTMP publisher through
+// interopMatrix, subscribes back over MoQT (WebTransport), and asserts the
+// gate. It stands up an in-process RTMP ingest + MoQT subscriber endpoint
 // sharing one TrackMux (mirroring the standalone ingest, ingest.RunRTMP), then
 // exercises the true RTMP transport-interop path (handshake, chunking, command
-// sequencing). Subscribers use WebTransport — in this codebase native QUIC is
-// relay-peer-only.
+// sequencing).
 //
 // Skips cleanly when ffmpeg is not on PATH. Run with:
 //
@@ -41,58 +39,58 @@ func TestRTMPInterop_Matrix(t *testing.T) {
 		t.Skip("ffmpeg not on PATH")
 	}
 
-	mux := moqt.NewTrackMux(0)
-	rtmpAddr, serveURL := setupRTMPPipeline(t, mux)
+	rtmpAddr, serveURL := setupRTMPPipeline(t)
+	runInteropMatrix(t, "rtmp://"+rtmpAddr, serveURL)
+}
 
-	// Matrix: B-frames on/off, audio on/off, two GOP lengths, two
-	// resolution/framerate combos. Dimensions are intentionally not asserted —
-	// the RTMP ingest does not parse width/height from the SPS yet (it leaves
-	// them 0 in the catalog), so the gate's dimension check is disabled
-	// (Width/Height = 0).
-	const ctsWindow = 1_000_000 // 1s; allows B-frame composition reordering
-	matrix := []struct {
-		name string
-		cfg  ffpubConfig
-		exp  Expectations
-	}{
-		{
-			name: "no_bframes_no_audio",
-			cfg:  ffpubConfig{GOP: 30, Width: 320, Height: 240, Framerate: 30},
-			exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: ctsWindow},
-		},
-		{
-			name: "bframes_audio",
-			cfg:  ffpubConfig{BFrames: true, Audio: true, GOP: 30, Width: 320, Height: 240, Framerate: 30},
-			exp:  Expectations{WantVideo: true, WantAudio: true, VideoCodecPrefix: "avc1.", AudioCodecPrefix: "mp4a.40.", MinVideoFrames: 5, MinAudioFrames: 2, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: ctsWindow},
-		},
-		{
-			name: "gop60_720p30",
-			cfg:  ffpubConfig{GOP: 60, Width: 1280, Height: 720, Framerate: 30},
-			exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: ctsWindow},
-		},
-		{
-			name: "gop15_320x240_15fps",
-			cfg:  ffpubConfig{GOP: 15, Width: 320, Height: 240, Framerate: 15},
-			exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: ctsWindow},
-		},
-	}
+// interopMatrix is the encoder matrix the interop tests publish: B-frames
+// on/off, audio on/off, two GOP lengths, two resolution/framerate combos.
+// Dimensions are not asserted (Width/Height = 0): neither ingest parses them
+// from the SPS (RTMP leaves them 0 in the catalog, RTSP hardcodes 1920x1080).
+// The 1 s CTS window allows B-frame composition reordering.
+const interopCTSWindowUS = 1_000_000
 
-	for _, m := range matrix {
+var interopMatrix = []struct {
+	name string
+	cfg  ffpubConfig
+	exp  Expectations
+}{
+	{
+		name: "no_bframes_no_audio",
+		cfg:  ffpubConfig{GOP: 30, Width: 320, Height: 240, Framerate: 30},
+		exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: interopCTSWindowUS},
+	},
+	{
+		name: "bframes_audio",
+		cfg:  ffpubConfig{BFrames: true, Audio: true, GOP: 30, Width: 320, Height: 240, Framerate: 30},
+		exp:  Expectations{WantVideo: true, WantAudio: true, VideoCodecPrefix: "avc1.", AudioCodecPrefix: "mp4a.40.", MinVideoFrames: 5, MinAudioFrames: 2, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: interopCTSWindowUS},
+	},
+	{
+		name: "gop60_720p30",
+		cfg:  ffpubConfig{GOP: 60, Width: 1280, Height: 720, Framerate: 30},
+		exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: interopCTSWindowUS},
+	},
+	{
+		name: "gop15_320x240_15fps",
+		cfg:  ffpubConfig{GOP: 15, Width: 320, Height: 240, Framerate: 15},
+		exp:  Expectations{WantVideo: true, VideoCodecPrefix: "avc1.", MinVideoFrames: 5, MinKeyframes: 1, RequireInitData: true, MaxCTSWindowUS: interopCTSWindowUS},
+	},
+}
+
+// runInteropMatrix publishes each interopMatrix case with ffmpeg to
+// ingestURL plus a path of its own, collects it from serveURL, and asserts
+// the gate.
+func runInteropMatrix(t *testing.T, ingestURL, serveURL string) {
+	t.Helper()
+	for _, m := range interopMatrix {
 		t.Run(m.name, func(t *testing.T) {
 			path := "/live/" + m.name
 			pubCtx, cancelPub := context.WithCancel(context.Background())
 			defer cancelPub()
 
-			// Start ffmpeg publishing to this subtest's broadcast path.
-			pub := newFFPub(ffpubConfig{
-				URL:       fmt.Sprintf("rtmp://%s%s", rtmpAddr, path),
-				BFrames:   m.cfg.BFrames,
-				Audio:     m.cfg.Audio,
-				GOP:       m.cfg.GOP,
-				Width:     m.cfg.Width,
-				Height:    m.cfg.Height,
-				Framerate: m.cfg.Framerate,
-			})
+			cfg := m.cfg
+			cfg.URL = ingestURL + path
+			pub := newFFPub(cfg)
 			require.NoError(t, pub.Start(pubCtx))
 			t.Cleanup(func() { _ = pub.Wait() })
 
@@ -102,12 +100,11 @@ func TestRTMPInterop_Matrix(t *testing.T) {
 			collectCtx, cancelCollect := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancelCollect()
 			obs, err := (&Collector{
-				Dialer:       &moqt.Dialer{TLSConfig: subscriberTLS(t)},
-				URL:          serveURL,
-				Path:         moqt.BroadcastPath(path),
-				MaxGroups:    3,
-				GroupTimeout: 4 * time.Second,
-				WantTracks:   m.exp.TrackNames(),
+				Dialer:     &moqt.Dialer{TLSConfig: testClientTLS()},
+				URL:        serveURL,
+				Path:       moqt.BroadcastPath(path),
+				MaxGroups:  3,
+				WantTracks: m.exp.TrackNames(),
 			}).Collect(collectCtx)
 			require.NoError(t, err, "collect failed")
 
@@ -123,9 +120,9 @@ func TestRTMPInterop_Matrix(t *testing.T) {
 // subscriber endpoint (WebTransport) sharing one TrackMux — the same wiring as
 // the standalone ingest (ingest.RunRTMP). Returns the RTMP address
 // (host:port) and the WebTransport subscriber URL (https://host:port/).
-func setupRTMPPipeline(t *testing.T, mux *moqt.TrackMux) (rtmpAddr, serveURL string) {
+func setupRTMPPipeline(t *testing.T) (rtmpAddr, serveURL string) {
 	t.Helper()
-
+	mux := moqt.NewTrackMux(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
@@ -160,8 +157,14 @@ func setupRTMPPipeline(t *testing.T, mux *moqt.TrackMux) (rtmpAddr, serveURL str
 		return false
 	}, 5*time.Second, 50*time.Millisecond, "RTMP ingest never became reachable")
 
-	// MoQT subscriber endpoint over WebTransport (HTTP/3), serving subscribers
-	// from the shared TrackMux. Mirrors ingest.RunRTMP exactly.
+	return rtmpAddr, serveMoQ(t, mux)
+}
+
+// serveMoQ stands up a MoQT subscriber endpoint over WebTransport (HTTP/3)
+// serving subscribers from mux, as the standalone ingest (ingest.RunRTMP)
+// does, and returns its URL (https://host:port/) once it accepts sessions.
+func serveMoQ(t *testing.T, mux *moqt.TrackMux) string {
+	t.Helper()
 	certFile, keyFile := createTempCert(t)
 	wtHandler := &moqt.WebTransportHandler{
 		TrackMux:    mux,
@@ -187,10 +190,9 @@ func setupRTMPPipeline(t *testing.T, mux *moqt.TrackMux) (rtmpAddr, serveURL str
 		_ = moqSrv.Shutdown(shutCtx)
 	})
 
-	// Wait until the subscriber endpoint accepts WebTransport/MoQT sessions.
-	serveURL = "https://" + quicAddr + "/"
+	serveURL := "https://" + quicAddr + "/"
 	require.Eventually(t, func() bool {
-		probe := &moqt.Dialer{TLSConfig: subscriberTLS(t)}
+		probe := &moqt.Dialer{TLSConfig: testClientTLS()}
 		pctx, c := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer c()
 		sess, derr := probe.Dial(pctx, serveURL, moqt.NewTrackMux(0))
@@ -200,16 +202,7 @@ func setupRTMPPipeline(t *testing.T, mux *moqt.TrackMux) (rtmpAddr, serveURL str
 		_ = sess.CloseWithError(moqt.NoError, "probe")
 		return true
 	}, 5*time.Second, 100*time.Millisecond, "subscriber endpoint never became reachable")
-
-	return rtmpAddr, serveURL
-}
-
-func subscriberTLS(t *testing.T) *tls.Config {
-	t.Helper()
-	return &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // self-signed in-process test cert
-		MinVersion:         tls.VersionTLS13,
-	}
+	return serveURL
 }
 
 // createTempCert generates an ephemeral self-signed cert + key and returns

@@ -15,12 +15,13 @@ func TestNewGrant(t *testing.T) {
 
 	g := NewGrant(tg, 30*time.Second)
 
-	assert.Equal(t, tg, g.grant)
 	assert.Equal(t, 30*time.Second, g.Revalidate())
 	assert.Equal(t, "42", g.Subject())
 	assert.Empty(t, g.KeyID())
 }
 
+// Allows is token.Grant.Allows on the broadcast path's string; the matching
+// rules themselves are token's (token.TestGrant_Allows).
 func TestGrant_Allows(t *testing.T) {
 	room := NewGrant(token.Grant{
 		Root:      "/room/123/",

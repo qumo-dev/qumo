@@ -17,7 +17,7 @@ function skipped(group: number, track = "audio", problem: GroupProblem = "skippe
 	return { kind: "group", track, problem, first: group, last: group, count: 1 };
 }
 
-// Entries one second apart from `at`, so none of them merge.
+// Entries two seconds apart from `at`, so none of them merge.
 function entries(at: number, ...events: LogEvent[]): LogEntry[] {
 	return events.map((event, i) => ({ at: at + i * 2000, until: at + i * 2000, event }));
 }

@@ -9,17 +9,11 @@ import (
 	"github.com/qumo-dev/qumo/internal/rtsp"
 )
 
-// benchStartServer (the testing.TB variant of startRTSPServer) lives in
-// rtsp_loop_bench_test.go and is shared across this package's benchmarks — do
-// not re-declare it here.
-
 // BenchmarkRTSPConnCycle measures the per-connection accept→handle→teardown
-// cost — the accept-loop goroutine path (connWg.Add → go handleConn → Done)
-// changed by removing the deferred connWg.Done(). Each iteration opens a fresh
-// loopback connection, issues one OPTIONS request, reads the response, and
-// closes. Regression/improvement guard for the accept-loop change.
+// cost of the accept loop. Each iteration opens a fresh loopback connection,
+// issues one OPTIONS request, reads the response, and closes.
 func BenchmarkRTSPConnCycle(b *testing.B) {
-	_, addr := benchStartServer(b)
+	addr := startRTSPServer(b, nil)
 	u, err := url.Parse("rtsp://" + addr.String() + "/bench")
 	if err != nil {
 		b.Fatal(err)

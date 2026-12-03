@@ -25,6 +25,7 @@ func TestDetectKnees_RespectsObjective(t *testing.T) {
 	}
 	for _, objective := range []string{"throughput_fps", "latency_p99_ms"} {
 		knees := DetectKnees(obs, space, objective)
+		require.NotEmpty(t, knees, "objective %s", objective)
 		for _, k := range knees {
 			assert.Equal(t, objective, k.Metric, "knee metric must match objective")
 		}

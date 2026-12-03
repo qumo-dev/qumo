@@ -14,8 +14,8 @@ import (
 // single-subscriber case through the relay's realistic operating regime.
 var fanoutSizes = []int{1, 2, 4, 16, 64, 100}
 
-// runEgressFanout drives `nSubs` goroutines that each repeat the per-frame
-// egress-side accounting the relay does on every delivered frame:
+// runEgressFanout drives `nSubs` goroutines that each repeat the egress-side
+// accounting for a delivered frame:
 //
 //	frame := cache.next(i)
 //	n := frame.Len()
@@ -23,14 +23,13 @@ var fanoutSizes = []int{1, 2, 4, 16, 64, 100}
 //
 // withCounters=false drops the shared-counter Add calls, yielding the
 // contention-free baseline (next + Len only). Comparing the two across the
-// fan-out sweep isolates the cache-line ping-pong cost of the shared counters.
+// fan-out sweep isolates the cache-line ping-pong cost of the shared counter.
 //
-// batched=true models the deliverGroup optimization (#333): instead of one
-// egressCounter.Add per frame, bytes are accumulated locally and flushed once
-// per group (every nFrames frames), cutting shared-counter CAS operations from
-// O(frames) to O(groups). The per-frame (batched=false) and
-// per-group (batched=true) sweeps together let benchstat show the batching win
-// directly under fan-out contention.
+// batched=true models what deliverGroup does (#333): bytes are accumulated
+// locally and flushed once per group (every nFrames frames), cutting
+// shared-counter CAS operations from O(frames) to O(groups). batched=false is
+// the per-frame Add it replaced; the two sweeps together let benchstat show the
+// batching win under fan-out contention.
 //
 // This is a maximal-contention upper bound: in production gw.WriteFrame (a
 // QUIC stream write) spaces the Add calls apart in time, reducing contention.
@@ -91,7 +90,8 @@ func runEgressFanout(b *testing.B, nSubs int, withCounters, batched bool) {
 
 // BenchmarkEgressAccounting_Fanout measures the per-frame egress accounting
 // (next + egressCounter.Add) under increasing fan-out. Hypothesis: the shared
-// per-track prometheus.Counter ping-pongs under contention, so ns/op grows super-linearly with subscriber count.
+// per-track prometheus.Counter ping-pongs under contention, so ns/op grows
+// super-linearly with subscriber count.
 func BenchmarkEgressAccounting_Fanout(b *testing.B) {
 	for _, n := range fanoutSizes {
 		b.Run(fmt.Sprintf("subs=%d", n), func(b *testing.B) {
@@ -115,9 +115,9 @@ func BenchmarkEgressAccounting_Fanout_Batched(b *testing.B) {
 }
 
 // BenchmarkEgressRead_Fanout is the contention-free baseline: the same loop
-// without the two shared-atomics Add calls. ns/op should stay roughly flat
-// across the fan-out sweep. The gap between this and the counters variant is
-// the contention cost attributable to the shared counters.
+// without the shared-counter Add. ns/op should stay roughly flat across the
+// fan-out sweep. The gap between this and the counter variants is the
+// contention cost attributable to the shared counter.
 func BenchmarkEgressRead_Fanout(b *testing.B) {
 	for _, n := range fanoutSizes {
 		b.Run(fmt.Sprintf("subs=%d", n), func(b *testing.B) {

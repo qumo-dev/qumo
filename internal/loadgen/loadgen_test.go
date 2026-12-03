@@ -127,7 +127,7 @@ func TestBindCommon(t *testing.T) {
 	require.NoError(t, os.WriteFile(ca, selfSignedCertPEM(t), 0o600))
 
 	t.Run("ca or insecure required", func(t *testing.T) {
-		fs := newTestFlagSet(t)
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		finalize := bindCommon(fs)
 		require.NoError(t, fs.Parse([]string{"--relay", "host:9"}))
 		_, err := finalize()
@@ -135,7 +135,7 @@ func TestBindCommon(t *testing.T) {
 	})
 
 	t.Run("insecure satisfies without ca", func(t *testing.T) {
-		fs := newTestFlagSet(t)
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		finalize := bindCommon(fs)
 		require.NoError(t, fs.Parse([]string{"--relay", "host:9", "--insecure"}))
 		target, err := finalize()
@@ -145,7 +145,7 @@ func TestBindCommon(t *testing.T) {
 	})
 
 	t.Run("derives metrics url from relay", func(t *testing.T) {
-		fs := newTestFlagSet(t)
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		finalize := bindCommon(fs)
 		require.NoError(t, fs.Parse([]string{"--relay", "example:4433", "--ca", ca}))
 		target, err := finalize()
@@ -155,7 +155,7 @@ func TestBindCommon(t *testing.T) {
 	})
 
 	t.Run("explicit metrics url wins", func(t *testing.T) {
-		fs := newTestFlagSet(t)
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		finalize := bindCommon(fs)
 		require.NoError(t, fs.Parse([]string{"--relay", "example:4433", "--ca", ca, "--metrics", "http://mon:9100/metrics"}))
 		target, err := finalize()
@@ -239,18 +239,11 @@ func TestRun_Dispatch(t *testing.T) {
 		assert.NoError(t, Run([]string{"help"}))
 	})
 	t.Run("subscribe without N errors", func(t *testing.T) {
-		assert.Error(t, Run([]string{"subscribe", "--ca", "/nonexistent"}))
+		assert.ErrorContains(t, Run([]string{"subscribe", "--ca", "/nonexistent"}), "usage: loadgen subscribe")
 	})
 	t.Run("subscribe with non-numeric N errors", func(t *testing.T) {
-		assert.Error(t, Run([]string{"subscribe", "notanumber"}))
+		assert.ErrorContains(t, Run([]string{"subscribe", "notanumber"}), "invalid session count")
 	})
-}
-
-// ---- helpers ----
-
-func newTestFlagSet(tb testing.TB) *flag.FlagSet {
-	tb.Helper()
-	return flag.NewFlagSet("test", flag.ContinueOnError)
 }
 
 func selfSignedCertPEM(tb testing.TB) []byte {

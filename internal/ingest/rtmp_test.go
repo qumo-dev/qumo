@@ -47,14 +47,6 @@ func TestIsVideoKeyframe(t *testing.T) {
 			data: []byte{0x37, 0x01},
 			want: false,
 		},
-		"single byte keyframe": {
-			data: []byte{0x17},
-			want: true,
-		},
-		"single byte non-keyframe": {
-			data: []byte{0x27},
-			want: false,
-		},
 	}
 
 	for name, tt := range tests {

@@ -62,7 +62,7 @@ func (s *rawSigner) signWithHeader(tb testing.TB, header, claims map[string]any)
 // member given twice, or one that isn't an object).
 func (s *rawSigner) signWithRawHeader(tb testing.TB, rawHeader string, now time.Time) string {
 	tb.Helper()
-	return s.signSegments(tb, encodeRaw(tb, rawHeader), encodeJSON(tb, validClaims(now)))
+	return s.signSegments(tb, encodeRaw(rawHeader), encodeJSON(tb, validClaims(now)))
 }
 
 // signWithRawClaims mints a token whose claims segment is rawClaims, already
@@ -93,8 +93,7 @@ func encodeJSON(tb testing.TB, v any) string {
 }
 
 // encodeRaw base64url-encodes raw JSON for a token segment.
-func encodeRaw(tb testing.TB, raw string) string {
-	tb.Helper()
+func encodeRaw(raw string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 

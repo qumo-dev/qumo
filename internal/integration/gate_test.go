@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,8 +10,6 @@ import (
 // wellFormedObs builds a synthetic Observation that satisfies the default
 // Expectations. Individual tests then mutate it to introduce a defect.
 func wellFormedObs() *Observation {
-	w := int64(1920)
-	h := int64(1080)
 	return &Observation{
 		CatalogFetched: true,
 		Order:          []string{"video", "audio"},
@@ -20,8 +19,8 @@ func wellFormedObs() *Observation {
 				Role:     "video",
 				Codec:    "avc1.64001f",
 				InitData: "AAAA",
-				Width:    int(w),
-				Height:   int(h),
+				Width:    1920,
+				Height:   1080,
 				Frames: []FrameObs{
 					{PTSUS: 0, IsKeyframe: true, Bytes: 100},
 					{PTSUS: 33_333, IsKeyframe: false, Bytes: 50},
@@ -66,102 +65,80 @@ func TestEvaluate_BFrames_PTSReorderWithinWindow(t *testing.T) {
 	assert.True(t, v.Pass, "PTS reorder within window should pass; got: %v", v.Failures)
 }
 
-func TestEvaluate_BFrames_PTSRegressionBeyondWindow(t *testing.T) {
-	obs := wellFormedObs()
-	obs.Tracks["video"].Frames = []FrameObs{
-		{PTSUS: 0, IsKeyframe: true},
-		{PTSUS: 500_000}, // huge forward jump is fine...
-		{PTSUS: 100},     // ...but a 499.9k regression exceeds the 100k window.
-	}
-	v := Evaluate(obs, defaultExp())
-	assert.False(t, v.Pass)
-	assert.Contains(t, joinFailures(v), "PTS regressed beyond CTS window")
-}
-
 func TestEvaluate_NilObservation(t *testing.T) {
 	v := Evaluate(nil, defaultExp())
 	assert.False(t, v.Pass)
-	assert.Contains(t, joinFailures(v), "nil observation")
+	assert.Contains(t, v.String(), "nil observation")
 }
 
 func TestEvaluate_Defects(t *testing.T) {
-	t.Run("catalog not fetched", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.CatalogFetched = false
-		assert.False(t, Evaluate(obs, defaultExp()).Pass)
-	})
-	t.Run("video track missing", func(t *testing.T) {
-		obs := wellFormedObs()
-		delete(obs.Tracks, "video")
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "video track missing")
-	})
-	t.Run("wrong codec prefix", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.Tracks["video"].Codec = "avc3.64001f" // Annex-B marker, not avc1
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "does not have prefix")
-	})
-	t.Run("missing initData", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.Tracks["video"].InitData = ""
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "no initData")
-	})
-	t.Run("wrong dimensions", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.Tracks["video"].Width = 1280
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "width 1280 != expected 1920")
-	})
-	t.Run("too few frames", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.Tracks["audio"].Frames = obs.Tracks["audio"].Frames[:1]
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "frame count 1 < minimum 2")
-	})
-	t.Run("no keyframe", func(t *testing.T) {
-		obs := wellFormedObs()
-		for i := range obs.Tracks["video"].Frames {
-			obs.Tracks["video"].Frames[i].IsKeyframe = false
-		}
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "keyframe count 0 < minimum 1")
-	})
-	t.Run("track read error", func(t *testing.T) {
-		obs := wellFormedObs()
-		obs.Tracks["video"].ReadError = errSentinel{}
-		v := Evaluate(obs, defaultExp())
-		assert.False(t, v.Pass)
-		assert.Contains(t, joinFailures(v), "video track read error")
-	})
+	tests := map[string]struct {
+		defect  func(obs *Observation)
+		failure string
+	}{
+		"catalog not fetched": {
+			defect:  func(obs *Observation) { obs.CatalogFetched = false },
+			failure: "catalog not fetched",
+		},
+		"video track missing": {
+			defect:  func(obs *Observation) { delete(obs.Tracks, "video") },
+			failure: "video track missing",
+		},
+		"wrong codec prefix": {
+			defect:  func(obs *Observation) { obs.Tracks["video"].Codec = "avc3.64001f" }, // Annex-B marker, not avc1
+			failure: "does not have prefix",
+		},
+		"missing initData": {
+			defect:  func(obs *Observation) { obs.Tracks["video"].InitData = "" },
+			failure: "no initData",
+		},
+		"wrong dimensions": {
+			defect:  func(obs *Observation) { obs.Tracks["video"].Width = 1280 },
+			failure: "width 1280 != expected 1920",
+		},
+		"too few frames": {
+			defect:  func(obs *Observation) { obs.Tracks["audio"].Frames = obs.Tracks["audio"].Frames[:1] },
+			failure: "frame count 1 < minimum 2",
+		},
+		"no keyframe": {
+			defect: func(obs *Observation) {
+				for i := range obs.Tracks["video"].Frames {
+					obs.Tracks["video"].Frames[i].IsKeyframe = false
+				}
+			},
+			failure: "keyframe count 0 < minimum 1",
+		},
+		"track read error": {
+			defect:  func(obs *Observation) { obs.Tracks["video"].ReadError = errors.New("sentinel") },
+			failure: "video track read error",
+		},
+		"PTS regression beyond the CTS window": {
+			defect: func(obs *Observation) {
+				obs.Tracks["video"].Frames = []FrameObs{
+					{PTSUS: 0, IsKeyframe: true},
+					{PTSUS: 500_000}, // huge forward jump is fine...
+					{PTSUS: 100},     // ...but a 499.9k regression exceeds the 100k window.
+				}
+			},
+			failure: "PTS regressed beyond CTS window",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			obs := wellFormedObs()
+			tt.defect(obs)
+
+			v := Evaluate(obs, defaultExp())
+
+			assert.False(t, v.Pass)
+			assert.Contains(t, v.String(), tt.failure)
+		})
+	}
 }
 
 func TestTrackObs_KeyframeCount(t *testing.T) {
 	tr := &TrackObs{Frames: []FrameObs{{IsKeyframe: true}, {}, {IsKeyframe: true}}}
 	assert.Equal(t, 2, tr.KeyframeCount())
-}
-
-// errSentinel is a minimal error for fixture ReadError fields.
-type errSentinel struct{}
-
-func (errSentinel) Error() string { return "sentinel" }
-
-func joinFailures(v Verdict) string {
-	out := ""
-	for i, f := range v.Failures {
-		if i > 0 {
-			out += "\n"
-		}
-		out += f
-	}
-	return out
 }
 
 func TestExpectations_TrackNames(t *testing.T) {

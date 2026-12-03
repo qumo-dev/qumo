@@ -2,7 +2,6 @@ package amf3
 
 import (
 	"bytes"
-	"errors"
 	"testing"
 	"time"
 
@@ -132,13 +131,11 @@ func TestMarshalUnmarshal_ByteArray(t *testing.T) {
 
 func TestUnmarshal_InvalidMarker(t *testing.T) {
 	_, err := Unmarshal([]byte{0x7F})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrInvalidMarker))
+	assert.ErrorIs(t, err, ErrInvalidMarker)
 }
 
 func TestUnmarshal_InvalidStringRef(t *testing.T) {
 	// markerString + ref index 1 (but no refs exist)
 	_, err := Unmarshal([]byte{0x06, 0x02})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrInvalidRef))
+	assert.ErrorIs(t, err, ErrInvalidRef)
 }

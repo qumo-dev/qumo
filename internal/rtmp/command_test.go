@@ -163,8 +163,7 @@ func TestSendCommand_EncodeError(t *testing.T) {
 	unsupportedArg := func() {}
 
 	err := c.sendCommand(0, "name", 1, unsupportedArg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "amf0")
+	assert.ErrorIs(t, err, amf0.ErrUnsupportedType)
 }
 
 func TestReadNextCommand(t *testing.T) {

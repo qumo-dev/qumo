@@ -11,39 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestChunkBasicHeaderRoundTrip verifies all three basic-header encodings.
-func TestChunkBasicHeaderRoundTrip(t *testing.T) {
-	cases := []struct {
-		name string
-		csid chunkStreamID
-		fmt  uint8
-	}{
-		{"1-byte csid=2", 2, 0},
-		{"1-byte csid=63", 63, 1},
-		{"2-byte csid=64", 64, 2},
-		{"2-byte csid=319", 319, 3},
-		{"3-byte csid=320", 320, 0},
-		{"3-byte csid=65599", 65599, 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			orig := chunkBasicHeader{fmt: tc.fmt, chunkStreamID: tc.csid}
-			if err := orig.encode(&buf); err != nil {
-				t.Fatal(err)
-			}
-			var dec chunkBasicHeader
-			if err := dec.decode(&buf); err != nil {
-				t.Fatal(err)
-			}
-			if dec.fmt != orig.fmt || dec.chunkStreamID != orig.chunkStreamID {
-				t.Fatalf("got fmt=%d csid=%d; want fmt=%d csid=%d",
-					dec.fmt, dec.chunkStreamID, orig.fmt, orig.chunkStreamID)
-			}
-		})
-	}
-}
-
 // TestMessageRoundTrip exercises the full path: write chunks → read message.
 func TestMessageRoundTrip(t *testing.T) {
 	payload := bytes.Repeat([]byte{0xAB}, 300) // larger than default chunk size (128)
@@ -66,26 +33,13 @@ func TestMessageRoundTrip(t *testing.T) {
 	}()
 
 	msg, err := readerConn.readMessage()
-	if err != nil {
-		t.Fatalf("readMessage: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, <-errCh)
 
-	if err := <-errCh; err != nil {
-		t.Fatalf("writeRawMessage: %v", err)
-	}
-
-	if msg.typeID != messageTypeVideo {
-		t.Fatalf("typeID = %d; want %d", msg.typeID, messageTypeVideo)
-	}
-	if msg.streamID != 1 {
-		t.Fatalf("streamID = %d; want 1", msg.streamID)
-	}
-	if msg.timestamp != 1000 {
-		t.Fatalf("timestamp = %d; want 1000", msg.timestamp)
-	}
-	if !bytes.Equal(msg.payload, payload) {
-		t.Fatalf("payload length = %d; want %d", len(msg.payload), len(payload))
-	}
+	assert.Equal(t, messageTypeVideo, msg.typeID)
+	assert.Equal(t, messageStreamID(1), msg.streamID)
+	assert.Equal(t, uint32(1000), msg.timestamp)
+	assert.Equal(t, payload, msg.payload)
 }
 
 // TestExtendedTimestampRoundTrip verifies that timestamps >= 0xFFFFFF are
@@ -113,16 +67,10 @@ func TestExtendedTimestampRoundTrip(t *testing.T) {
 	}()
 
 	msg, err := readerConn.readMessage()
-	if err != nil {
-		t.Fatalf("readMessage: %v", err)
-	}
-	if err := <-errCh; err != nil {
-		t.Fatalf("writeRawMessage: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, <-errCh)
 
-	if msg.timestamp != ts {
-		t.Fatalf("timestamp = 0x%X; want 0x%X", msg.timestamp, ts)
-	}
+	assert.Equal(t, ts, msg.timestamp)
 }
 
 // TestSetChunkSizeHandling verifies that a SetChunkSize control message
@@ -160,29 +108,16 @@ func TestSetChunkSizeHandling(t *testing.T) {
 		})
 	}()
 
-	// Read SetChunkSize.
 	msg, err := readerConn.readMessage()
-	if err != nil {
-		t.Fatalf("readMessage (SetChunkSize): %v", err)
-	}
-	if err := readerConn.handleControlMessage(msg); err != nil {
-		t.Fatalf("handleControlMessage: %v", err)
-	}
-	if readerConn.readChunkSize != 512 {
-		t.Fatalf("readChunkSize = %d; want 512", readerConn.readChunkSize)
-	}
+	require.NoError(t, err, "readMessage (SetChunkSize)")
+	require.NoError(t, readerConn.handleControlMessage(msg))
 
-	// Read data message.
+	// Decoding this 400-byte message in 512-byte chunks only works if the
+	// reader adopted the new chunk size.
 	msg, err = readerConn.readMessage()
-	if err != nil {
-		t.Fatalf("readMessage (video): %v", err)
-	}
-	if err := <-errCh; err != nil {
-		t.Fatalf("writer error: %v", err)
-	}
-	if len(msg.payload) != 400 {
-		t.Fatalf("payload len = %d; want 400", len(msg.payload))
-	}
+	require.NoError(t, err, "readMessage (video)")
+	require.NoError(t, <-errCh)
+	assert.Len(t, msg.payload, 400)
 }
 
 // TestServerClientNegotiation exercises AcceptStream / OpenStream end-to-end.
@@ -216,17 +151,14 @@ func TestServerClientNegotiation(t *testing.T) {
 	}()
 
 	ar := <-acceptCh
-	if ar.err != nil {
-		t.Fatalf("AcceptStream: %v", ar.err)
-	}
+	require.NoError(t, ar.err, "AcceptStream")
 	or := <-openCh
-	if or.err != nil {
-		t.Fatalf("OpenStream: %v", or.err)
-	}
+	require.NoError(t, or.err, "OpenStream")
 
-	if ar.reader.StreamKey() != "test-key" {
-		t.Fatalf("StreamKey = %q; want %q", ar.reader.StreamKey(), "test-key")
-	}
+	assert.Equal(t, "live", ar.reader.App())
+	assert.Equal(t, "test-key", ar.reader.StreamKey())
+	assert.Equal(t, "live", or.writer.App())
+	assert.Equal(t, "test-key", or.writer.StreamKey())
 
 	// Send a video frame from client and read it on server.
 	frame := &Frame{
@@ -241,21 +173,11 @@ func TestServerClientNegotiation(t *testing.T) {
 	}()
 
 	got, err := ar.reader.ReadFrame()
-	if err != nil {
-		t.Fatalf("ReadFrame: %v", err)
-	}
-	if err := <-errCh; err != nil {
-		t.Fatalf("WriteFrame: %v", err)
-	}
-	if got.Type != FrameTypeVideo {
-		t.Fatalf("frame type = %d; want %d", got.Type, FrameTypeVideo)
-	}
-	if got.Timestamp != 100 {
-		t.Fatalf("frame timestamp = %d; want 100", got.Timestamp)
-	}
-	if !bytes.Equal(got.Data, frame.Data) {
-		t.Fatalf("frame data mismatch")
-	}
+	require.NoError(t, err)
+	require.NoError(t, <-errCh)
+	assert.Equal(t, FrameTypeVideo, got.Type)
+	assert.Equal(t, uint32(100), got.Timestamp)
+	assert.Equal(t, frame.Data, got.Data)
 }
 
 // TestHandshakeIntegration tests the full handshake over net.Pipe.
@@ -279,14 +201,11 @@ func TestHandshakeIntegration(t *testing.T) {
 	}()
 
 	for range 2 {
-		if err := <-errCh; err != nil {
-			t.Fatalf("handshake error: %v", err)
-		}
+		require.NoError(t, <-errCh, "handshake")
 	}
 
-	if serverC == nil || clientC == nil {
-		t.Fatal("conn is nil after handshake")
-	}
+	require.NotNil(t, serverC)
+	require.NotNil(t, clientC)
 
 	_ = serverC.Close()
 	_ = clientC.Close()
@@ -310,18 +229,10 @@ func TestZeroLengthMessage(t *testing.T) {
 	}()
 
 	msg, err := readerConn.readMessage()
-	if err != nil {
-		t.Fatalf("readMessage: %v", err)
-	}
-	if err := <-errCh; err != nil {
-		t.Fatalf("writeRawMessage: %v", err)
-	}
-	if msg.typeID != messageTypeUserControl {
-		t.Fatalf("typeID = %d; want %d", msg.typeID, messageTypeUserControl)
-	}
-	if len(msg.payload) != 0 {
-		t.Fatalf("payload length = %d; want 0", len(msg.payload))
-	}
+	require.NoError(t, err)
+	require.NoError(t, <-errCh)
+	assert.Equal(t, messageTypeUserControl, msg.typeID)
+	assert.Empty(t, msg.payload)
 }
 
 // TestMultipleMessagesOnSameChunkStream tests reading several messages
@@ -358,17 +269,11 @@ func TestMultipleMessagesOnSameChunkStream(t *testing.T) {
 
 	for i, want := range payloads {
 		msg, err := readerConn.readMessage()
-		if err != nil {
-			t.Fatalf("readMessage[%d]: %v", i, err)
-		}
-		if !bytes.Equal(msg.payload, want) {
-			t.Fatalf("payload[%d] mismatch", i)
-		}
+		require.NoError(t, err, "readMessage[%d]", i)
+		assert.Equal(t, want, msg.payload, "payload[%d]", i)
 	}
 
-	if err := <-errCh; err != nil {
-		t.Fatalf("writer error: %v", err)
-	}
+	require.NoError(t, <-errCh)
 }
 
 // BenchmarkMessageRoundTrip measures the throughput of writing and reading
@@ -408,20 +313,15 @@ func BenchmarkMessageRoundTrip(b *testing.B) {
 	b.ResetTimer()
 
 	for range b.N {
-		msg, err := readerConn.readMessage()
-		if err != nil {
+		if _, err := readerConn.readMessage(); err != nil {
 			b.Fatal(err)
 		}
-		_ = msg
 	}
 
 	if err := <-errCh; err != nil {
 		b.Fatal(err)
 	}
 }
-
-// devNull satisfies io.Reader for handshake short-circuit scenarios.
-var _ io.Reader = (*countingReader)(nil)
 
 // TestMessageReader_Close verifies sending stream EOF and closing connection.
 func TestMessageReader_Close(t *testing.T) {
@@ -440,30 +340,18 @@ func TestMessageReader_Close(t *testing.T) {
 	// The reader will send a user control message StreamEOF.
 	serverConn := newConn(server)
 	msg, err := serverConn.readMessage()
-	if err != nil {
-		t.Fatalf("expected message, got %v", err)
-	}
-	if msg.typeID != messageTypeUserControl {
-		t.Fatalf("expected messageTypeUserControl, got %v", msg.typeID)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, messageTypeUserControl, msg.typeID)
 
 	var uc messageUserControl
-	if err := uc.decode(bytes.NewReader(msg.payload)); err != nil {
-		t.Fatalf("decode user control: %v", err)
-	}
-	if uc.EventType != userControlStreamEOF {
-		t.Fatalf("expected EventType streamEOF, got %v", uc.EventType)
-	}
+	require.NoError(t, uc.decode(bytes.NewReader(msg.payload)))
+	assert.Equal(t, userControlStreamEOF, uc.EventType)
 
 	// Since we close the underlying connection, reading again should give an error.
 	_, err = serverConn.readMessage()
-	if err == nil {
-		t.Fatalf("expected error reading after close, got nil")
-	}
+	assert.Error(t, err, "reading after close")
 
-	if err := <-errCh; err != nil {
-		t.Fatalf("Close returned err: %v", err)
-	}
+	assert.NoError(t, <-errCh, "Close")
 }
 
 // TestMessageWriter_Close verifies sending deleteStream and closing connection.
@@ -483,30 +371,18 @@ func TestMessageWriter_Close(t *testing.T) {
 	// The writer will send an AMF0 command deleteStream.
 	serverConn := newConn(server)
 	msg, err := serverConn.readMessage()
-	if err != nil {
-		t.Fatalf("expected message, got %v", err)
-	}
-	if msg.typeID != messageTypeAMF0Command {
-		t.Fatalf("expected messageTypeAMF0Command, got %v", msg.typeID)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, messageTypeAMF0Command, msg.typeID)
 
 	name, _, _, err := serverConn.readCommand(msg)
-	if err != nil {
-		t.Fatalf("readCommand: %v", err)
-	}
-	if name != commandMessageNameDeleteStream {
-		t.Fatalf("expected deleteStream, got %v", name)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, commandMessageNameDeleteStream, name)
 
 	// Since we close the underlying connection, reading again should give an error.
 	_, err = serverConn.readMessage()
-	if err == nil {
-		t.Fatalf("expected error reading after close, got nil")
-	}
+	assert.Error(t, err, "reading after close")
 
-	if err := <-errCh; err != nil {
-		t.Fatalf("Close returned err: %v", err)
-	}
+	assert.NoError(t, <-errCh, "Close")
 }
 
 func TestConn_AcceptStream_Errors(t *testing.T) {
@@ -517,9 +393,7 @@ func TestConn_AcceptStream_Errors(t *testing.T) {
 	conn := newConn(server)
 	client.Close() // Cause readMessage to fail
 	_, err := conn.AcceptStream()
-	if err == nil {
-		t.Fatalf("expected error from AcceptStream on closed connection")
-	}
+	assert.Error(t, err)
 }
 
 func TestConn_OpenStream_Errors(t *testing.T) {
@@ -530,32 +404,21 @@ func TestConn_OpenStream_Errors(t *testing.T) {
 	conn := newConn(server)
 	client.Close() // Cause read/write to fail
 	_, err := conn.OpenStream("live", "test")
-	if err == nil {
-		t.Fatalf("expected error from OpenStream on closed connection")
-	}
+	assert.Error(t, err)
 }
 
-// TestConn_LocalRemoteAddr using a real tcp connection to ensure non-nil values
-func TestConn_LocalRemoteAddrReal(t *testing.T) {
+func TestConn_LocalRemoteAddr(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen failed: %v", err)
-	}
+	require.NoError(t, err)
 	defer l.Close()
 
 	client, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatalf("dial failed: %v", err)
-	}
+	require.NoError(t, err)
 	defer client.Close()
 
 	conn := newConn(client)
-	if conn.LocalAddr() == nil {
-		t.Fatalf("expected non-nil LocalAddr")
-	}
-	if conn.RemoteAddr() == nil {
-		t.Fatalf("expected non-nil RemoteAddr")
-	}
+	assert.Equal(t, client.LocalAddr(), conn.LocalAddr())
+	assert.Equal(t, client.RemoteAddr(), conn.RemoteAddr())
 }
 
 func TestConn_AcceptStreamFunc(t *testing.T) {

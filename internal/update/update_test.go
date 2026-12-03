@@ -26,35 +26,6 @@ import (
 // helpers
 // ---------------------------------------------------------------------------
 
-// fakeRelease builds a ghRelease with a tar.gz (or .zip on Windows) archive
-// asset containing a fake binary, and a matching checksums.txt.
-func fakeRelease(t *testing.T, tag string, prerelease bool) (ghRelease, []byte, []byte) {
-	t.Helper()
-
-	binaryContent := []byte("#!/bin/sh\necho hello " + tag)
-	archiveName := assetName(tag)
-
-	var archiveData []byte
-	if strings.HasSuffix(archiveName, ".zip") {
-		archiveData = buildZip(t, binaryContent)
-	} else {
-		archiveData = buildTarGz(t, binaryContent)
-	}
-
-	hash := sha256.Sum256(archiveData)
-	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(hash[:]), archiveName)
-
-	rel := ghRelease{
-		TagName:    tag,
-		Prerelease: prerelease,
-		Assets: []ghAsset{
-			{Name: archiveName, BrowserDownloadURL: "ARCHIVE_URL"},
-			{Name: "checksums.txt", BrowserDownloadURL: "CHECKSUMS_URL"},
-		},
-	}
-	return rel, archiveData, []byte(checksums)
-}
-
 func buildTarGz(t *testing.T, content []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -88,36 +59,6 @@ func buildZip(t *testing.T, content []byte) []byte {
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 	return buf.Bytes()
-}
-
-// serveGitHub starts an httptest server that responds to the GitHub release
-// API endpoints, returning the provided release(s) and serving archive/checksum
-// downloads.
-func serveGitHub(t *testing.T, releases []ghRelease, archiveData, checksumData []byte) *httptest.Server {
-	t.Helper()
-
-	// Pre-render JSON.
-	latestJSON, err := json.Marshal(releases[0])
-	require.NoError(t, err)
-	listJSON, err := json.Marshal(releases)
-	require.NoError(t, err)
-
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
-			w.Header().Set("Content-Type", "application/json")
-			w.Write(latestJSON)
-		case strings.HasSuffix(r.URL.Path, "/releases"):
-			w.Header().Set("Content-Type", "application/json")
-			w.Write(listJSON)
-		case r.URL.Path == "/archive":
-			w.Write(archiveData)
-		case r.URL.Path == "/checksums":
-			w.Write(checksumData)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
 }
 
 // ---------------------------------------------------------------------------
@@ -303,41 +244,41 @@ func TestReplaceBinary(t *testing.T) {
 // detectLatest (integration with httptest)
 // ---------------------------------------------------------------------------
 
-func TestDetectLatest_Stable(t *testing.T) {
-	rel, _, _ := fakeRelease(t, "v1.0.0", false)
-	srv := serveGitHub(t, []ghRelease{rel}, nil, nil)
-	defer srv.Close()
-
-	old := apiBaseURL
-	apiBaseURL = srv.URL
-	defer func() { apiBaseURL = old }()
-
-	got, err := detectLatest(context.Background(), false)
-	require.NoError(t, err)
-	assert.Equal(t, "v1.0.0", got.TagName)
-}
-
-func TestDetectLatest_Prerelease(t *testing.T) {
+func TestDetectLatest(t *testing.T) {
+	draft := ghRelease{TagName: "v1.2.0", Draft: true}
 	pre := ghRelease{TagName: "v1.1.0-rc.1", Prerelease: true}
-	stable := ghRelease{TagName: "v1.0.0", Prerelease: false}
-	releases := []ghRelease{pre, stable}
-
-	listJSON, err := json.Marshal(releases)
+	stable := ghRelease{TagName: "v1.0.0"}
+	latestJSON, err := json.Marshal(stable)
 	require.NoError(t, err)
-
+	listJSON, err := json.Marshal([]ghRelease{draft, pre, stable})
+	require.NoError(t, err)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			w.Write(latestJSON)
+			return
+		}
 		w.Write(listJSON)
 	}))
 	defer srv.Close()
-
 	old := apiBaseURL
 	apiBaseURL = srv.URL
 	defer func() { apiBaseURL = old }()
 
-	got, err := detectLatest(context.Background(), true)
-	require.NoError(t, err)
-	assert.Equal(t, "v1.1.0-rc.1", got.TagName)
+	tests := map[string]struct {
+		includePrerelease bool
+		want              string
+	}{
+		"stable only":            {includePrerelease: false, want: "v1.0.0"},
+		"newest non-draft first": {includePrerelease: true, want: "v1.1.0-rc.1"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := detectLatest(context.Background(), tt.includePrerelease)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.TagName)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

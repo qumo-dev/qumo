@@ -42,21 +42,6 @@ func trustedKeys(t *testing.T, prefix string, n int) ([]token.SigningKey, *auth.
 	return keys, v
 }
 
-// subscribeOn subscribes to testTrack at path over sess, and returns nil once
-// a group arrives, or the error that refused it.
-func subscribeOn(t *testing.T, sess *moqt.Session, path moqt.BroadcastPath) error {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	tr, err := sess.Subscribe(ctx, path, testTrack, nil)
-	if err != nil {
-		return err
-	}
-	defer tr.Close()
-	_, err = tr.AcceptGroup(ctx)
-	return err
-}
-
 // announceOn announces path over mux, an empty broadcast, until the returned
 // func ends it.
 func announceOn(mux *moqt.TrackMux, path moqt.BroadcastPath) func() {
