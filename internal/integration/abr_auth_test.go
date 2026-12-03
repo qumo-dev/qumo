@@ -88,11 +88,11 @@ func runPaidOptIn(t *testing.T, optIns []token.OptIn, paid bool) {
 	t.Cleanup(cancel)
 
 	// The broadcast: a catalog listing one audio track.
-	b, err := msf.NewBroadcast(msf.Catalog{Version: 1})
+	b, err := msf.NewBroadcast(msf.Catalog{Version: msf.CurrentVersion})
 	require.NoError(t, err)
 	require.NoError(t, b.RegisterTrack(msf.Track{
 		Name: "audio", Packaging: msf.PackagingLOC, Role: msf.RoleAudio, IsLive: new(true),
-		Codec: "opus", SampleRate: new(int64(48000)), ChannelConfig: "2",
+		Codec: "opus", SampleRate: new(int64(48000)), ChannelConfig: "2", Bitrate: new(int64(64_000)),
 	}, moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) { <-tw.Context().Done() })))
 	pubMux := moqt.NewTrackMux(0)
 	pubMux.Publish(ctx, src, b)

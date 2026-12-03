@@ -254,6 +254,39 @@ func TestUsageReporter_PublishersStayPerSession(t *testing.T) {
 
 // publishing turns a viewer into a publisher once: a session it doesn't know,
 // or one that publishes already, gets no second open.
+// A session whose end never came is forgotten by the next look for stale
+// sessions; its usage goes in the next flush, and is not sent again if that
+// fails, even when it was forgotten while a send was failing.
+func TestUsageReporter_ForgetsStaleSessions(t *testing.T) {
+	sink := &fakeUsageSink{statuses: []int{http.StatusBadGateway, http.StatusBadGateway, http.StatusOK}}
+	r := newTestUsage(t, sink)
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now }
+	r.open("p1", usageSession{kid: "k1", publishes: true})
+	r.revalidated("p1", auth.Bytes{Received: 50}, nil, true)
+	assert.Error(t, r.meter.Flush(context.Background()))
+
+	now = now.Add(sessionGrace + time.Second)
+	r.forgetStale()
+	assert.Empty(t, r.sessions)
+	assert.Error(t, r.meter.Flush(context.Background()))
+	require.NoError(t, r.meter.Flush(context.Background()))
+
+	var got [][]usage.Type
+	for _, batch := range sink.received() {
+		var types []usage.Type
+		for _, rec := range batch {
+			types = append(types, rec.Type)
+		}
+		got = append(got, types)
+	}
+	assert.Equal(t, [][]usage.Type{
+		{usage.SessionOpen, usage.Usage},
+		{usage.SessionOpen, usage.Usage},
+		{usage.SessionOpen},
+	}, got)
+}
+
 func TestUsageReporter_Publishing(t *testing.T) {
 	sink := &fakeUsageSink{}
 	r := newTestUsage(t, sink)

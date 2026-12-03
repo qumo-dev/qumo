@@ -52,6 +52,7 @@ jobs:
           load: true
           tags: qumo:ci-test
           cache-from: type=gha
+          no-cache-filters: runtime
           cache-to: type=gha,mode=min
 
       # The release builds linux/arm64 too. The build stage cross-compiles, so
@@ -70,6 +71,7 @@ jobs:
           platforms: linux/arm64
           push: false
           cache-from: type=gha
+          no-cache-filters: runtime
 
       - name: Scan image for vulnerabilities
         # SHA: aquasecurity/trivy-action@0.35.0 (commit 57a97c7).

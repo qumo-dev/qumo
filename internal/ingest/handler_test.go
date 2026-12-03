@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/stretchr/testify/assert"
@@ -624,6 +625,29 @@ func TestSession_PushMultipleKeyframes(t *testing.T) {
 	assert.Equal(t, expected, f.Body())
 }
 
+// Every frame a session pushes carries its presentation timestamp as the
+// moq-lite timestamp, in microseconds (TestIngestHandler_TrackInfo).
+func TestSession_Push_SetsFrameTimestamps(t *testing.T) {
+	sess, err := NewSession(moqt.NewTrackMux(0), "/live/timestamps")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	sess.PushVideo(100_000, []byte{1}, true)
+	sess.PushVideo(33_000, []byte{2}, false) // a B-frame: earlier than the one before it
+	sess.PushAudio(21_333, []byte{3})
+	sess.PushAudioFrames([]int64{42_666, 64_000}, [][]byte{{4}, {5}})
+
+	timestamps := func(g *sourceGroup) (ts []uint64) {
+		for _, f := range g.frames {
+			ts = append(ts, f.Timestamp)
+		}
+		return ts
+	}
+	assert.Equal(t, []uint64{100_000, 33_000}, timestamps(sess.handler.video.buf.get(1)))
+	assert.Equal(t, []uint64{21_333}, timestamps(sess.handler.audio.buf.get(1)))
+	assert.Equal(t, []uint64{42_666, 64_000}, timestamps(sess.handler.audio.buf.get(2)))
+}
+
 func TestSession_AudioIndependentGroups(t *testing.T) {
 	mux := moqt.NewTrackMux(0)
 	sess, err := NewSession(mux, "/live/audio-test")
@@ -870,29 +894,26 @@ func TestIngestHandler_TrackInfo(t *testing.T) {
 	var tip moqt.TrackInfoProvider = h
 
 	// Test video track info
-	vInfo, ok := tip.TrackInfo("video")
+	vInfo, ok := tip.TrackInfo("/live", "video")
 	assert.True(t, ok)
 	assert.Equal(t, moqt.TrackPriority(128), vInfo.Priority)
-	assert.True(t, vInfo.Ordered)
-	assert.Equal(t, uint64(2000), vInfo.MaxLatency)
+	assert.Equal(t, 2*time.Second, vInfo.MaxAge)
 	assert.Equal(t, uint64(1_000_000), vInfo.Timescale)
 
 	// Test audio track info
-	aInfo, ok := tip.TrackInfo("audio")
+	aInfo, ok := tip.TrackInfo("/live", "audio")
 	assert.True(t, ok)
 	assert.Equal(t, moqt.TrackPriority(128), aInfo.Priority)
-	assert.False(t, aInfo.Ordered)
-	assert.Equal(t, uint64(2000), aInfo.MaxLatency)
+	assert.Equal(t, 2*time.Second, aInfo.MaxAge)
 	assert.Equal(t, uint64(1_000_000), aInfo.Timescale)
 
 	// Test catalog track info
-	cInfo, ok := tip.TrackInfo(h.broadcast.CatalogTrackName())
+	cInfo, ok := tip.TrackInfo("/live", h.broadcast.CatalogTrackName())
 	assert.True(t, ok)
 	assert.Equal(t, moqt.TrackPriority(255), cInfo.Priority)
-	assert.True(t, cInfo.Ordered)
 	assert.Equal(t, uint64(1000), cInfo.Timescale)
 
 	// Unknown track
-	_, ok = tip.TrackInfo("unknown")
+	_, ok = tip.TrackInfo("/live", "unknown")
 	assert.False(t, ok)
 }

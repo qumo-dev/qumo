@@ -29,6 +29,7 @@ import (
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
 	"github.com/qumo-dev/qumo/internal/gctune"
+	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/watermark"
@@ -61,6 +62,8 @@ func sanitizeLog(s string) string {
 //	                               requests (internal/reqsign).
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
 //	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
+//	MAX_GROUP_BYTES              - memory one group may take in the cache
+//	                               (default: 67108864, 64 MiB)
 //	FRAME_CAPACITY               - frame buffer size in bytes (default: 1500)
 //	QUIC_*                 - QUIC transport settings: initial packet
 //	                               size, path MTU discovery, keep-alive, idle
@@ -127,6 +130,10 @@ func Run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid GROUP_CACHE_SIZE: %w", err)
 	}
+	maxGroupBytes, err := envInt("MAX_GROUP_BYTES", DefaultMaxGroupBytes)
+	if err != nil {
+		return fmt.Errorf("invalid MAX_GROUP_BYTES: %w", err)
+	}
 	frameCapacity, err := envInt("FRAME_CAPACITY", 1500)
 	if err != nil {
 		return fmt.Errorf("invalid FRAME_CAPACITY: %w", err)
@@ -139,6 +146,16 @@ func Run(args []string) error {
 	maxEgressKbps, err := watermark.FromEnv(watermark.EnvMaxEgressKbps)
 	if err != nil {
 		return err
+	}
+	maxCPUPercent, err := watermark.FromEnv(watermark.EnvMaxCPUPercent)
+	if err != nil {
+		return err
+	}
+	// A watermark the relay can't keep stops it, as one it can't read does.
+	if maxCPUPercent > 0 {
+		if _, err := hostcpu.Read(); err != nil {
+			return fmt.Errorf("%s needs the host's CPU times: %w", watermark.EnvMaxCPUPercent, err)
+		}
 	}
 	quicConfig, err := quicConfigFromEnv()
 	if err != nil {
@@ -243,12 +260,14 @@ func Run(args []string) error {
 		NodeID:         nodeID,
 		Role:           flags.Role,
 		GroupCacheSize: groupCacheSize,
+		MaxGroupBytes:  maxGroupBytes,
 		FrameCapacity:  frameCapacity,
 		Peers:          peers,
 		NextSessionURI: os.Getenv("GOAWAY_REDIRECT_URI"),
 
 		MaxClientSessions: maxClientSessions,
 		MaxEgressKbps:     maxEgressKbps,
+		MaxCPUPercent:     maxCPUPercent,
 	}
 
 	// Setup signal handling for graceful shutdown

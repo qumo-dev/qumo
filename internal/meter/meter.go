@@ -63,7 +63,6 @@ type Config struct {
 type total struct {
 	metrics  map[string]int64
 	reported map[string]int64
-	sent     bool // reported at least once
 }
 
 // A Reporter sends usage records to a usage URL. Its methods are safe for
@@ -80,12 +79,15 @@ type Reporter struct {
 	// starts new totals rather than lowering old ones.
 	runID string
 
-	mu      sync.Mutex
-	live    map[string]string       // open session id -> kid, until closed or forgotten
-	events  []usage.Record          // opens and closes, in order
-	latest  map[string]usage.Record // latest cumulative report per session
-	totals  map[string]*total       // by kid
-	failing bool                    // the last send failed
+	mu   sync.Mutex
+	live map[string]string // open session id -> kid, until closed or forgotten
+	// forgotten holds the sessions Forget dropped since the last Flush began,
+	// whose usage a send already in flight still puts back if it fails.
+	forgotten map[string]bool
+	events    []usage.Record          // opens and closes, in order
+	latest    map[string]usage.Record // latest cumulative report per session
+	totals    map[string]*total       // by kid
+	failing   bool                    // the last send failed
 }
 
 // New returns a Reporter sending to cfg.URL. Run sends its records.
@@ -94,15 +96,16 @@ func New(cfg Config) (*Reporter, error) {
 		return nil, err
 	}
 	return &Reporter{
-		name:   cfg.Name,
-		url:    cfg.URL,
-		token:  cfg.Token,
-		signer: cfg.Signer,
-		client: reqsign.NoRedirectClient(sendTimeout),
-		runID:  rand.Text(),
-		live:   map[string]string{},
-		latest: map[string]usage.Record{},
-		totals: map[string]*total{},
+		name:      cfg.Name,
+		url:       cfg.URL,
+		token:     cfg.Token,
+		signer:    cfg.Signer,
+		client:    reqsign.NoRedirectClient(sendTimeout),
+		runID:     rand.Text(),
+		live:      map[string]string{},
+		forgotten: map[string]bool{},
+		latest:    map[string]usage.Record{},
+		totals:    map[string]*total{},
 	}, nil
 }
 
@@ -111,7 +114,7 @@ func (r *Reporter) Open(id, kid string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live[id] = kid
-	r.appendEvent(r.record(usage.SessionOpen, id, kid))
+	r.appendEvent(newRecord(usage.SessionOpen, id, kid))
 }
 
 // Report records the cumulative metrics of session id so far: a usage
@@ -123,7 +126,7 @@ func (r *Reporter) Report(id string, metrics map[string]int64) {
 	if !ok {
 		return
 	}
-	rec := r.record(usage.Usage, id, kid)
+	rec := newRecord(usage.Usage, id, kid)
 	rec.Metrics = maps.Clone(metrics)
 	r.latest[id] = rec
 }
@@ -140,18 +143,23 @@ func (r *Reporter) Close(id string, metrics map[string]int64, reason string) {
 	}
 	delete(r.live, id)
 	delete(r.latest, id) // the close carries totals at least as large
-	rec := r.record(usage.SessionClose, id, kid)
+	rec := newRecord(usage.SessionClose, id, kid)
 	rec.Metrics = maps.Clone(metrics)
 	rec.Reason = reason
 	r.appendEvent(rec)
 }
 
-// Forget drops session id without a close, for one whose end never came. Its
-// usage not yet sent still goes, but is not sent again after a failure.
+// Forget drops session id without a close, for one whose end never came:
+// later usage and a close for it are ignored. Its usage not yet sent goes in
+// the next flush, and is not sent again if that fails; a send already in
+// flight still puts it back if it fails, so a Forget never costs a retry.
 func (r *Reporter) Forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.live, id)
+	if _, ok := r.live[id]; ok {
+		delete(r.live, id)
+		r.forgotten[id] = true
+	}
 }
 
 // Total records the running total of key kid for this run: a total record
@@ -168,12 +176,12 @@ func (r *Reporter) Total(kid string, metrics map[string]int64) {
 	t.metrics = maps.Clone(metrics)
 }
 
-func (r *Reporter) record(typ usage.Type, id, kid string) usage.Record {
-	return usage.Record{Type: typ, SessionID: id, KID: kid, TS: r.timestamp()}
+func newRecord(typ usage.Type, id, kid string) usage.Record {
+	return usage.Record{Type: typ, SessionID: id, KID: kid, TS: timestamp()}
 }
 
 // timestamp is a record's ts: now, to the second.
-func (r *Reporter) timestamp() time.Time {
+func timestamp() time.Time {
 	return time.Now().UTC().Truncate(time.Second)
 }
 
@@ -243,6 +251,7 @@ var errMalformed = errors.New("usage batch malformed")
 // next time.
 func (r *Reporter) Flush(ctx context.Context) error {
 	r.mu.Lock()
+	clear(r.forgotten)
 	events, latest := r.events, r.latest
 	r.events, r.latest = nil, map[string]usage.Record{}
 	// A total is sent when it has changed since the receiver last
@@ -250,11 +259,11 @@ func (r *Reporter) Flush(ctx context.Context) error {
 	sending := map[string]map[string]int64{} // by kid
 	var totals []usage.Record
 	for kid, t := range r.totals {
-		if t.sent && maps.Equal(t.metrics, t.reported) {
+		if maps.Equal(t.metrics, t.reported) {
 			continue
 		}
 		totals = append(totals, usage.Record{
-			Type: usage.Viewers, Run: r.runID, KID: kid, Metrics: maps.Clone(t.metrics), TS: r.timestamp(),
+			Type: usage.Viewers, Run: r.runID, KID: kid, Metrics: t.metrics, TS: timestamp(),
 		})
 		sending[kid] = t.metrics
 	}
@@ -307,7 +316,7 @@ func (r *Reporter) acknowledge(batch []usage.Record, sending map[string]map[stri
 			continue
 		}
 		if t := r.totals[rec.KID]; t != nil {
-			t.reported, t.sent = sending[rec.KID], true
+			t.reported = sending[rec.KID]
 		}
 	}
 }
@@ -331,7 +340,7 @@ func (r *Reporter) requeue(unsent []usage.Record) {
 		if _, newer := r.latest[rec.SessionID]; newer {
 			continue
 		}
-		if _, live := r.live[rec.SessionID]; live {
+		if _, live := r.live[rec.SessionID]; live || r.forgotten[rec.SessionID] {
 			r.latest[rec.SessionID] = rec
 		}
 	}

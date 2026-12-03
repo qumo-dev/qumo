@@ -3,7 +3,7 @@
   "specifiers": {
     "jsr:@okdaichi/golikejs@0.10.0": "0.10.0",
     "jsr:@okdaichi/media-log@0.1": "0.1.0",
-    "jsr:@qumo/moq@~0.28.1": "0.28.1",
+    "jsr:@qumo/moq@0.30": "0.30.0",
     "jsr:@std/assert@*": "1.0.16",
     "jsr:@std/assert@^1.0.19": "1.0.19",
     "jsr:@std/async@^1.5.1": "1.5.1",
@@ -14,15 +14,15 @@
     "jsr:@std/path@^1.1.5": "1.1.6",
     "jsr:@std/path@^1.1.6": "1.1.6",
     "jsr:@std/testing@^1.0.21": "1.0.21",
-    "npm:@deno/vite-plugin@^2.0.4": "2.0.4_vite@8.3.4__@types+node@26.6.5_@types+node@26.6.5",
-    "npm:@moq/qmux@~0.3.3": "0.3.3",
+    "npm:@deno/vite-plugin@^2.0.4": "2.0.4_vite@8.3.4_@types+node@26.6.5",
+    "npm:@moq/qmux@~0.3.4": "0.3.6",
     "npm:@types/node@^26.6.5": "26.6.5",
     "npm:hls.js@^1.7.3": "1.7.3",
     "npm:lucide-solid@^1.59.0": "1.59.0_solid-js@1.9.17",
     "npm:solid-js@^1.9.17": "1.9.17",
-    "npm:vite-plugin-solid@^2.11.14": "2.11.14_solid-js@1.9.17_vite@8.3.4__@types+node@26.6.5_@types+node@26.6.5",
+    "npm:vite-plugin-solid@^2.11.14": "2.11.14_solid-js@1.9.17_vite@8.3.4_@types+node@26.6.5",
     "npm:vite@^8.3.4": "8.3.4_@types+node@26.6.5",
-    "npm:zod@^4.4.3": "4.6.5"
+    "npm:zod@^4.6.7": "4.6.7"
   },
   "jsr": {
     "@okdaichi/golikejs@0.10.0": {
@@ -31,8 +31,8 @@
     "@okdaichi/media-log@0.1.0": {
       "integrity": "c8ed4fdaac82cf8a2ecb7aa1a5a114d136f9886548ceae2c64b2322485a3c034"
     },
-    "@qumo/moq@0.28.1": {
-      "integrity": "b8a237ca09be2f342a208ec74f32ef59791d5ce3cb706e41ed2ce2cb8f8f4585",
+    "@qumo/moq@0.30.0": {
+      "integrity": "07f565cae3932d1800a1f95538ed2e1a943c5607516efeaf8e74d0ddb1d7d1f2",
       "dependencies": [
         "jsr:@okdaichi/golikejs",
         "npm:@moq/qmux",
@@ -224,7 +224,7 @@
         "@babel/helper-validator-identifier"
       ]
     },
-    "@deno/vite-plugin@2.0.4_vite@8.3.4__@types+node@26.6.5_@types+node@26.6.5": {
+    "@deno/vite-plugin@2.0.4_vite@8.3.4_@types+node@26.6.5": {
       "integrity": "sha512-v9bm0NJx0SVPAyUeUi+iMXCByFIkaTtpWbGXwuNdDwfIdwHOVqe6sZz2wvWwulZqpA4QeGnxlJAkC4sZfoHCfQ==",
       "dependencies": [
         "@deno/loader@npm:@jsr/deno__loader@0.5.0",
@@ -288,8 +288,8 @@
       ],
       "tarball": "https://npm.jsr.io/~/11/@jsr/std__streams/1.2.0.tgz"
     },
-    "@moq/qmux@0.3.3": {
-      "integrity": "sha512-Ez1GCVwpyNGB0eWvhKIXOjXrfRlMdmO0lpJ7gqInZFzsOsYTyML0WRgh24Itczp9Kev0CXsUA/K+XrGs1dRKUA==",
+    "@moq/qmux@0.3.6": {
+      "integrity": "sha512-Oy96M2RHN8F513YCOSkSU2K5DxgtAK++NQ48DzmMwXn7CpbEiznCQCfq7pqlRjHh3o5TsRd8WyaIYZlQcxFTZg==",
       "dependencies": [
         "@moq/web-socket-stream"
       ]
@@ -713,7 +713,7 @@
       ],
       "bin": true
     },
-    "vite-plugin-solid@2.11.14_solid-js@1.9.17_vite@8.3.4__@types+node@26.6.5_@types+node@26.6.5": {
+    "vite-plugin-solid@2.11.14_solid-js@1.9.17_vite@8.3.4_@types+node@26.6.5": {
       "integrity": "sha512-7ZVBt8rpoyqmlwin2kRIUveaHoF6/kulY7gsnD+qFh4nS29V4OPAnw+ojoAspXIjObiL9o1xh9a/nTuYHm02Rw==",
       "dependencies": [
         "@babel/core",
@@ -744,7 +744,7 @@
       ],
       "bin": true
     },
-    "vitefu@1.1.3_vite@8.3.4__@types+node@26.6.5_@types+node@26.6.5": {
+    "vitefu@1.1.3_vite@8.3.4_@types+node@26.6.5": {
       "integrity": "sha512-ub4okH7Z5KLjb6hDyjqrGXqWtWvoYdU3IGm/NorpgHncKoLTCfRIbvlhBm7r0YstIaQRYlp4yEbFqDcKSzXSSg==",
       "dependencies": [
         "vite"
@@ -756,15 +756,15 @@
     "yallist@3.1.1": {
       "integrity": "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g=="
     },
-    "zod@4.6.5": {
-      "integrity": "sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q=="
+    "zod@4.6.7": {
+      "integrity": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
     }
   },
   "workspace": {
     "dependencies": [
       "jsr:@okdaichi/golikejs@0.10.0",
       "jsr:@okdaichi/media-log@0.1",
-      "jsr:@qumo/moq@~0.28.1",
+      "jsr:@qumo/moq@0.30",
       "jsr:@std/assert@^1.0.19",
       "jsr:@std/testing@^1.0.21",
       "npm:hls.js@^1.7.3"

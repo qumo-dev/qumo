@@ -341,6 +341,28 @@ type rtspTrack struct {
 	// browser AudioWorklet) consumes the timestamps. RTMP is already zero-based.
 	ptsBase  int64
 	ptsBased bool
+
+	// clock extends the track's 32-bit RTP timestamps.
+	clock rtpClock
+}
+
+// rtpClock extends RTP timestamps, which wrap every 2^32 ticks (13.3 hours at
+// 90 kHz, and their start is random), to a count that does not wrap. The zero
+// value is ready to use.
+type rtpClock struct {
+	last    int64
+	started bool
+}
+
+// extend returns ts on the timeline of the timestamps given before it: the
+// count nearest the last one. Timestamps may go back, as B-frames' do.
+func (c *rtpClock) extend(ts uint32) int64 {
+	if !c.started {
+		c.last, c.started = int64(ts), true
+		return c.last
+	}
+	c.last += int64(int32(ts - uint32(c.last)))
+	return c.last
 }
 
 // normalizePTS subtracts the track's first-frame PTS baseline (lazily captured),
@@ -370,7 +392,7 @@ func (t *rtspTrack) handleAudioRTP(p *rtsp.RTPPacket) {
 	if t.session == nil || t.aacDepack == nil {
 		return
 	}
-	aus, err := t.aacDepack.depacketize(p.Payload, p.Header.Timestamp)
+	aus, err := t.aacDepack.depacketize(p.Payload, t.clock.extend(p.Header.Timestamp))
 	if err != nil {
 		return
 	}
@@ -481,7 +503,7 @@ func (t *rtspTrack) flushAccessUnit() {
 			isKey = true
 		}
 	}
-	pts := t.normalizePTS(int64(t.auTS) * 1000 / 90) // 90 kHz clock → microseconds
+	pts := t.normalizePTS(t.clock.extend(t.auTS) * 1000 / 90) // 90 kHz clock → microseconds
 	if t.session != nil {
 		t.session.PushVideo(pts, data, isKey)
 	}
