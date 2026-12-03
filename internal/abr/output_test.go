@@ -30,7 +30,7 @@ func TestOutputBroadcastAddTrack(t *testing.T) {
 
 	video := videoTrackOf("video")
 	video.Codec = "avc1.64001f"
-	require.NoError(t, o.addTrack(video, []byte{1, 2, 3}, defaultVideoInfo, newTrack()))
+	require.NoError(t, o.addTrack(video, []byte{1, 2, 3}, defaultTrackInfo, newTrack()))
 
 	got := catalogTrack(t, o, "video")
 	assert.Equal(t, "video", got.InitRef, "init data is listed under the track's name")
@@ -41,7 +41,7 @@ func TestOutputBroadcastAddTrack(t *testing.T) {
 	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte{1, 2, 3}), list[0].Data)
 
 	// Adding it again, with a new configuration, replaces both.
-	require.NoError(t, o.addTrack(video, []byte{4, 5}, defaultVideoInfo, newTrack()))
+	require.NoError(t, o.addTrack(video, []byte{4, 5}, defaultTrackInfo, newTrack()))
 	list = o.b.Catalog().InitDataList
 	require.Len(t, list, 1, "replaced, not listed twice")
 	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte{4, 5}), list[0].Data)
@@ -49,7 +49,7 @@ func TestOutputBroadcastAddTrack(t *testing.T) {
 
 	// A track without init data references none.
 	audio := msf.Track{Name: "audio", Packaging: msf.PackagingLOC, Role: msf.RoleAudio, IsLive: new(true), Codec: "opus", Bitrate: new(int64(64_000)), SampleRate: new(int64(48_000)), ChannelConfig: "2"}
-	require.NoError(t, o.addTrack(audio, nil, defaultAudioInfo, newTrack()))
+	require.NoError(t, o.addTrack(audio, nil, defaultTrackInfo, newTrack()))
 	assert.Empty(t, catalogTrack(t, o, "audio").InitRef)
 	assert.Len(t, o.b.Catalog().InitDataList, 1)
 }
@@ -86,8 +86,8 @@ func TestOutputBroadcastSetRates(t *testing.T) {
 			o, err := newOutputBroadcast()
 			require.NoError(t, err)
 			defer o.close()
-			require.NoError(t, o.addTrack(videoTrackOf("video"), nil, defaultVideoInfo, newTrack()))
-			require.NoError(t, o.addTrack(videoTrackOf("video-360p"), nil, defaultVideoInfo, newTrack()))
+			require.NoError(t, o.addTrack(videoTrackOf("video"), nil, defaultTrackInfo, newTrack()))
+			require.NoError(t, o.addTrack(videoTrackOf("video-360p"), nil, defaultTrackInfo, newTrack()))
 
 			require.NoError(t, o.setRates("video", mediarate.Rates{Bitrate: 5_000_000, Framerate: 24}, tt.framerate))
 
@@ -124,7 +124,7 @@ func TestOutputBroadcastSetSize(t *testing.T) {
 	o, err := newOutputBroadcast()
 	require.NoError(t, err)
 	defer o.close()
-	require.NoError(t, o.addTrack(videoTrackOf("video"), nil, defaultVideoInfo, newTrack()))
+	require.NoError(t, o.addTrack(videoTrackOf("video"), nil, defaultTrackInfo, newTrack()))
 
 	require.NoError(t, o.setSize("video", 640, 360, "360p (source)"))
 	got := catalogTrack(t, o, "video")

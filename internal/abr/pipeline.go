@@ -256,13 +256,9 @@ func sourceRendition(t msf.Track, sc *sourceConfig) msf.Track {
 
 // forward republishes a source track as it is, group for group.
 func (p *pipeline) forward(ctx context.Context, t msf.Track, init []byte) error {
-	def := defaultAudioInfo
-	if t.Role == msf.RoleVideo {
-		def = defaultVideoInfo
-	}
 	out := newTrack()
 	defer out.close()
-	if err := p.out.addTrack(outputTrack(t), init, p.publishInfo(ctx, t.Name, def), out); err != nil {
+	if err := p.out.addTrack(outputTrack(t), init, p.publishInfo(ctx, t.Name, defaultTrackInfo), out); err != nil {
 		return err
 	}
 	return p.readTrack(ctx, t.Name, func(seq moqt.GroupSequence) bool {
@@ -330,7 +326,7 @@ func (p *pipeline) transcode(ctx context.Context, t msf.Track, init []byte, form
 	if err != nil {
 		return err
 	}
-	info := p.publishInfo(ctx, t.Name, defaultVideoInfo)
+	info := p.publishInfo(ctx, t.Name, defaultTrackInfo)
 
 	// The source itself is the top rendition.
 	src := sourceRendition(t, in.config)

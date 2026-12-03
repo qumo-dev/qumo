@@ -327,7 +327,8 @@ func (h *relayHandler) RouteStats() RouteStats {
 // the announcement's path alone, and caches by track name; any other path has
 // no tracks.
 func (h *relayHandler) TrackInfo(path moqt.BroadcastPath, name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
-	if h.announcement == nil || path != h.announcement.BroadcastPath() {
+	announcement := h.announcement
+	if announcement == nil || path != announcement.BroadcastPath() {
 		return moqt.PublishInfo{}, false
 	}
 	// Fast path: cache hit
@@ -335,12 +336,10 @@ func (h *relayHandler) TrackInfo(path moqt.BroadcastPath, name moqt.TrackName) (
 		return val.(moqt.PublishInfo), true
 	}
 
-	// Capture local snapshots for thread-safety and stable references
 	session := h.session
-	announcement := h.announcement
 	ctx := h.ctx
 
-	if session == nil || announcement == nil || !announcement.IsActive() || ctx.Err() != nil {
+	if session == nil || !announcement.IsActive() || ctx.Err() != nil {
 		return moqt.PublishInfo{}, false
 	}
 

@@ -84,13 +84,7 @@ func (h *ingestHandler) ServeTrack(tw *moqt.TrackWriter) {
 // Every path the handler serves describes its tracks alike.
 func (h *ingestHandler) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (moqt.PublishInfo, bool) {
 	switch name {
-	case "video":
-		return moqt.PublishInfo{
-			Priority:  128,
-			MaxAge:    2 * time.Second,
-			Timescale: 1_000_000,
-		}, true
-	case "audio":
+	case "video", "audio":
 		return moqt.PublishInfo{
 			Priority:  128,
 			MaxAge:    2 * time.Second,

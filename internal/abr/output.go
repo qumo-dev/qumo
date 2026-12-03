@@ -19,8 +19,7 @@ const videoAltGroup = 1
 
 // Publisher properties of tracks whose publisher states none.
 var (
-	defaultVideoInfo = moqt.PublishInfo{Priority: 128, MaxAge: 2 * time.Second, Timescale: 1_000_000}
-	defaultAudioInfo = moqt.PublishInfo{Priority: 128, MaxAge: 2 * time.Second, Timescale: 1_000_000}
+	defaultTrackInfo = moqt.PublishInfo{Priority: 128, MaxAge: 2 * time.Second, Timescale: 1_000_000}
 	catalogInfo      = moqt.PublishInfo{Priority: 255, Timescale: 1000}
 )
 
