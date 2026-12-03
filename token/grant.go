@@ -39,10 +39,11 @@ const (
 // relay applies to the bearer's session as it is, and the actions only a
 // funnel reads. Its Root is the directory of broadcast paths it applies to,
 // in MoQ's form ("/acme/room/42/"), and each action's patterns are read as
-// moqt.Grant reads them, relative to the root: with Root "/acme/room/42/",
-// "/7" is the broadcast "/acme/room/42/7" alone, "/7/" every broadcast
-// beneath it, "/" every broadcast beneath the root, and a segment may be a
-// wildcard ("/{user}/audio"). Whatever no pattern matches is denied.
+// moqt.Grant reads them, relative to the root, as moq-lite routes: with Root
+// "/acme/room/42/", "/7" is the broadcast "/acme/room/42/7" and every
+// broadcast beneath it, "/7/" only those beneath it, "/" every broadcast
+// beneath the root, and a whole segment may be a wildcard ("/{user}/audio").
+// Whatever no pattern matches is denied.
 //
 // In a token, Root lies at or beneath the signing key's prefix, so every
 // pattern does too. A grant with no root and no patterns grants nothing, as

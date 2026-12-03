@@ -115,8 +115,8 @@ func TestVerify_Grant(t *testing.T) {
 		"a pattern with no slash":     {claims: map[string]any{"root": "/acme/", "publish": []string{"7"}}, wantErr: ErrInvalid, reason: "publish"},
 		"an empty pattern":            {claims: map[string]any{"root": "/acme/", "subscribe": []string{""}}, wantErr: ErrInvalid, reason: "subscribe"},
 		"a malformed wildcard":        {claims: map[string]any{"root": "/acme/", "subscribe": []string{"/{user"}}, wantErr: ErrInvalid, reason: "subscribe"},
-		"a wildcard named twice":      {claims: map[string]any{"root": "/acme/", "post": []string{"/{a}/{a}"}}, wantErr: ErrInvalid, reason: "post"},
-		"a rest wildcard not last":    {claims: map[string]any{"root": "/acme/", "create": []string{"/{a...}/x"}}, wantErr: ErrInvalid, reason: "create"},
+		"a rest wildcard":             {claims: map[string]any{"root": "/acme/", "create": []string{"/x/{a...}"}}, wantErr: ErrInvalid, reason: "create"},
+		"an end-of-path wildcard":     {claims: map[string]any{"root": "/acme/", "post": []string{"/x/{$}"}}, wantErr: ErrInvalid, reason: "post"},
 		"dot-dot in a pattern":        {claims: map[string]any{"root": "/acme/app/", "redact": []string{"/../other"}}, wantErr: ErrInvalid, reason: ".."},
 		"a dot in a pattern":          {claims: map[string]any{"root": "/acme/app/", "publish": []string{"/./x"}}, wantErr: ErrInvalid, reason: `"."`},
 		"patterns are not a list":     {claims: map[string]any{"root": "/acme/", "publish": "/7"}, wantErr: ErrInvalid, reason: "claims"},
@@ -278,7 +278,7 @@ func TestGrant_Allows(t *testing.T) {
 		Root: "/acme/room/42/", Publish: []string{"/7"}, Subscribe: []string{"/"},
 		Create: []string{"/{user}/comments"},
 		Post:   []string{"/comments", "/7/"},
-		Redact: []string{"/comments", "/notes/{id...}"},
+		Redact: []string{"/comments", "/notes/"},
 	}
 	everything := Grant{Root: "/", Subscribe: []string{"/"}}
 	pathAndBeneath := Grant{Root: "/acme/", Subscribe: []string{"/x", "/x/"}}
@@ -289,7 +289,7 @@ func TestGrant_Allows(t *testing.T) {
 		want   bool
 	}{
 		"publish, the exact path":            {grant: room, action: ActionPublish, path: "/acme/room/42/7", want: true},
-		"publish, beneath an exact path":     {grant: room, action: ActionPublish, path: "/acme/room/42/7/audio"},
+		"publish, beneath a route":           {grant: room, action: ActionPublish, path: "/acme/room/42/7/audio", want: true},
 		"publish, another path":              {grant: room, action: ActionPublish, path: "/acme/room/42/8"},
 		"subscribe, beneath the root":        {grant: room, action: ActionSubscribe, path: "/acme/room/42/8", want: true},
 		"subscribe, deep beneath the root":   {grant: room, action: ActionSubscribe, path: "/acme/room/42/8/audio", want: true},
@@ -298,7 +298,7 @@ func TestGrant_Allows(t *testing.T) {
 		"subscribe, above the root":          {grant: room, action: ActionSubscribe, path: "/acme/room"},
 		"create, a wildcard segment":         {grant: room, action: ActionCreate, path: "/acme/room/42/alice/comments", want: true},
 		"create, a wildcard of two segments": {grant: room, action: ActionCreate, path: "/acme/room/42/a/b/comments"},
-		"post, the exact path":               {grant: room, action: ActionPost, path: "/acme/room/42/comments", want: true},
+		"post, the route itself":             {grant: room, action: ActionPost, path: "/acme/room/42/comments", want: true},
 		"post, beneath a directory":          {grant: room, action: ActionPost, path: "/acme/room/42/7/audio", want: true},
 		"post, the directory itself":         {grant: room, action: ActionPost, path: "/acme/room/42/7"},
 		"redact, a second pattern":           {grant: room, action: ActionRedact, path: "/acme/room/42/notes/1/2", want: true},

@@ -128,6 +128,7 @@ func (s *Session) PushVideo(timestampUS int64, data []byte, isKeyframe bool) {
 	f := moqt.NewFrame(mediaFrameSize(timestampUS, len(data)))
 	writeMediaFrame(f, timestampUS, data)
 	s.handler.video.push(f, isKeyframe, timestampUS)
+	s.handler.observe("video", timestampUS, len(data), isKeyframe)
 }
 
 // PushAudio appends converted audio data (raw AAC frame) as an
@@ -138,6 +139,7 @@ func (s *Session) PushAudio(timestampUS int64, data []byte) {
 	f := moqt.NewFrame(mediaFrameSize(timestampUS, len(data)))
 	writeMediaFrame(f, timestampUS, data)
 	s.handler.audio.push(f)
+	s.handler.observe("audio", timestampUS, len(data), true)
 }
 
 // PushAudioFrames appends one or more raw AAC frames as a single MoQT group,
@@ -162,6 +164,9 @@ func (s *Session) PushAudioFrames(timestampsUS []int64, frames [][]byte) {
 		built[i] = f
 	}
 	s.handler.audio.pushFrames(built)
+	for i, data := range frames {
+		s.handler.observe("audio", timestampsUS[i], len(data), i == 0)
+	}
 }
 
 // Close ends the MoQT announcement and signals all subscribers that

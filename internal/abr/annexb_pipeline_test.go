@@ -36,7 +36,7 @@ func TestRun_AnnexBSourceSizedAtFirstKeyframe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	catalog, err := msf.Catalog{Version: 1, Tracks: []msf.Track{{
+	catalog, err := msf.Catalog{Version: msf.CurrentVersion, Tracks: []msf.Track{{
 		Name: "video", Role: msf.RoleVideo, Packaging: msf.PackagingLOC, IsLive: new(true), Codec: "avc1.42c01e",
 	}}}.MarshalJSON()
 	require.NoError(t, err)

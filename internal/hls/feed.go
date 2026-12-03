@@ -648,9 +648,15 @@ var errNotRetryable = errors.New("hls: not retryable")
 // the egress read, and serve under its own name, a broadcast of someone else.
 // So a redirect leads only to the broadcast the opt-in names, as an HTTP
 // client that fetches for others checks every redirect's target.
+// subscribeMaxAge is the Max Age the egress subscribes with. moq-lite-06 reads
+// a Max Age of 0 as the latest group only, which would reset a group the
+// egress is still reading once the next one starts, leaving a gap in a
+// segment; 2s is the Max Age qumo's publishers declare.
+const subscribeMaxAge = 2 * time.Second
+
 func subscribeFollowing(ctx context.Context, session *moqt.Session, path moqt.BroadcastPath, name moqt.TrackName, within moqt.BroadcastPath) (tr *moqt.TrackReader, hops int, err error) {
 	for {
-		tr, err := session.Subscribe(ctx, path, name, &moqt.SubscribeConfig{Ordered: true})
+		tr, err := session.Subscribe(ctx, path, name, &moqt.SubscribeConfig{MaxAge: subscribeMaxAge})
 		redirectErr, ok := errors.AsType[*moqt.RedirectError](err)
 		if !ok {
 			return tr, hops, err

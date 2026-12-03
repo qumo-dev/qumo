@@ -89,7 +89,7 @@ type groupCache struct {
 	complete atomic.Bool // True when no more frames will be added
 	aborted  atomic.Bool // True when the group ended early; set before complete
 	// abortCode is what a subscriber's stream of an aborted group is reset
-	// with: upstream's code, or Internal for the relay's own limit. Set before
+	// with: upstream's code, or GroupTooLarge for the relay's own limit. Set before
 	// aborted.
 	abortCode atomic.Uint32
 	refCount atomic.Int32
@@ -393,8 +393,8 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 			slog.Warn("group exceeded the relay's cache limit; aborting it",
 				"seq", cache.seq, "frames", frameCount, "group_bytes", cache.bytes, "max_group_bytes", ring.maxGroupBytes)
 			metricGroupsAbortedTotal.WithLabelValues(abortLimit).Inc()
-			group.CancelRead(moqt.InternalGroupErrorCode)
-			cache.abort(moqt.InternalGroupErrorCode)
+			group.CancelRead(moqt.GroupTooLargeErrorCode)
+			cache.abort(moqt.GroupTooLargeErrorCode)
 			break
 		}
 		frameCount++

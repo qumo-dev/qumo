@@ -139,7 +139,7 @@ func newTestRenditions(t *testing.T) *renditions {
 		{Rung: Rung{Height: 360, Bitrate: 800_000}, Width: 640, Height: 360},
 		{Rung: Rung{Height: 240, Bitrate: 400_000}, Width: 426, Height: 240},
 	}
-	r := &renditions{out: out, outputs: outputs, info: defaultVideoInfo,
+	r := &renditions{out: out, outputs: outputs, info: defaultTrackInfo,
 		tracks: []*track{newTrack(), newTrack()}, configured: make([]bool, 2)}
 	return r
 }

@@ -52,14 +52,14 @@ export function videoRenditions(payload: Uint8Array): Rendition[] {
 }
 
 function renditionsOf(catalog: Catalog): Rendition[] {
-	const tracks = catalog.tracks ?? [];
+	const tracks = catalog.tracks;
 	const first = tracks.find(decodableVideo);
 	if (first === undefined) return [];
 	const alternates = first.altGroup === undefined
 		? [first]
 		: tracks.filter(decodableVideo).filter((t) => t.altGroup === first.altGroup);
 	return alternates
-		.map(rendition)
+		.map((t) => rendition(catalog, t))
 		.sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0));
 }
 
@@ -69,19 +69,19 @@ function decodableVideo(t: CatalogTrack): t is DecodableTrack {
 	return t.role === "video" && !!t.name && !!t.codec;
 }
 
-function rendition(t: DecodableTrack): Rendition {
+function rendition(catalog: Catalog, t: DecodableTrack): Rendition {
 	return {
 		track: t.name,
 		label: t.height ? `${t.height}p` : (t.label ?? t.name),
 		bitrate: t.bitrate,
 		height: t.height,
-		config: videoConfig(t),
+		config: videoConfig(catalog, t),
 	};
 }
 
-function videoConfig(t: CatalogTrack & { codec: string }): VideoDecoderConfig {
-	// initData is the AVCC description for avc1.* streams.
-	const description = decodeInitData(t.initData);
+function videoConfig(catalog: Catalog, t: CatalogTrack & { codec: string }): VideoDecoderConfig {
+	// The init data is the AVCC description for avc1.* streams.
+	const description = initDataOf(catalog, t);
 	return {
 		codec: t.codec,
 		codedWidth: t.width,
@@ -98,12 +98,13 @@ function videoConfig(t: CatalogTrack & { codec: string }): VideoDecoderConfig {
  * rendition (videoRenditions).
  */
 export function audioConfig(payload: Uint8Array): AudioDecoderConfig | undefined {
-	const audio = parseCatalog(payload).tracks?.find((t) => t.role === "audio");
+	const catalog = parseCatalog(payload);
+	const audio = catalog.tracks.find((t) => t.role === "audio");
 	if (!audio?.codec) return undefined;
-	// initData is the AudioSpecificConfig. Raw AAC frames (no ADTS, as
+	// The init data is the AudioSpecificConfig. Raw AAC frames (no ADTS, as
 	// RTSP/RTMP ingest emits) need it as `description` for WebCodecs
 	// AudioDecoder to parse them.
-	const description = decodeInitData(audio.initData);
+	const description = initDataOf(catalog, audio);
 	return {
 		codec: audio.codec,
 		sampleRate: audio.samplerate ?? 48000,
@@ -112,9 +113,18 @@ export function audioConfig(payload: Uint8Array): AudioDecoderConfig | undefined
 	};
 }
 
-function decodeInitData(initData: string | undefined): ArrayBuffer | undefined {
-	if (!initData) return undefined;
-	const binary = atob(initData);
+/**
+ * The track's initialization data: the inline entry of the catalog's
+ * initDataList its initRef names (draft-ietf-moq-msf-02 §5.1.7), decoded from
+ * Base64. Undefined when the track has none, or its entry is carried some
+ * other way (a track or object property) than inline.
+ */
+function initDataOf(catalog: Catalog, t: CatalogTrack): ArrayBuffer | undefined {
+	if (!t.initRef) return undefined;
+	const ref = catalog.initDataList?.find((r) => r.id === t.initRef);
+	if (ref === undefined || (ref.type !== undefined && ref.type !== "inline")) return undefined;
+	if (!ref.data) return undefined;
+	const binary = atob(ref.data);
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) {
 		bytes[i] = binary.charCodeAt(i);

@@ -25,8 +25,8 @@ func TestRelay_Groups(t *testing.T) {
 		wantCode  moqt.GroupErrorCode // what the subscriber's stream is reset with
 	}{
 		"more frames than one cache block":  {frames: 600, wantWhole: true},
-		"reset by the publisher":            {frames: 5, reset: true, wantCode: moqt.PublishAbortedErrorCode},
-		"past the relay's limit on a group": {frames: 50_000, wantCode: moqt.InternalGroupErrorCode},
+		"reset by the publisher":            {frames: 5, reset: true, wantCode: moqt.EvictedGroupErrorCode},
+		"past the relay's limit on a group": {frames: 50_000, wantCode: moqt.GroupTooLargeErrorCode},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -54,7 +54,7 @@ func TestRelay_Groups(t *testing.T) {
 					}
 				}
 				if tt.reset {
-					gw.CancelWrite(moqt.PublishAbortedErrorCode)
+					gw.CancelWrite(moqt.EvictedGroupErrorCode)
 				} else if err := gw.Close(); err != nil && tt.wantWhole {
 					return
 				}
