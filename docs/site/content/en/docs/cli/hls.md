@@ -134,7 +134,9 @@ a `session_open`, a `usage` record every 30 s and a `session_close`. The
 records name the `broadcast` and the egress's `run`, and go under the key the
 key set names as holding the broadcast's HLS opt-in (the longest prefix
 that covers it, then the lowest kid), since the egress verifies no token of
-the broadcast's own. It counts from when the broadcast's tracks are packaged until its opt-in ends. Two egresses serving one broadcast each report
+the broadcast's own. A key set that loads, or learns the key, after the
+broadcast arrived loses nothing: the key is looked up every 30 s until found,
+and the session then carries every second since the broadcast began. It counts from when the broadcast's tracks are packaged until its opt-in ends. Two egresses serving one broadcast each report
 it; the `broadcast` and `run` tell their records apart.
 
 ## Storage: S3 object storage or filesystem

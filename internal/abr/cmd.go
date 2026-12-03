@@ -222,9 +222,9 @@ type Transcoder struct {
 	Suffix string
 	// Config is what each pipeline makes of its source.
 	Config Config
-	// Meter, when set with Keys, reports the seconds each broadcast is
-	// transcoded (usage.ABRTranscodeSeconds), under the key Keys names as
-	// holding its opt-in.
+	// Meter, when set, reports the seconds each broadcast is transcoded
+	// (usage.ABRTranscodeSeconds), under the key Keys, which must be set with
+	// it, names as holding its opt-in.
 	Meter *meter.Reporter
 	// Keys names the key that holds a broadcast's ABR opt-in.
 	Keys optInKeys
@@ -234,8 +234,6 @@ type Transcoder struct {
 type optInKeys interface {
 	OptInKey(broadcast moqt.BroadcastPath, o token.OptIn) (string, bool)
 }
-
-var _ optInKeys = (*auth.Verifier)(nil)
 
 // Serve transcodes the broadcasts opted in beneath token.ABRDirectory on
 // sess, publishing the ABR broadcasts on mux, the TrackMux sess was dialed
@@ -298,8 +296,10 @@ func (t *Transcoder) transcode(ctx context.Context, sess *moqt.Session, mux *moq
 	var span *meter.Span // opened as the first pipeline publishes
 	defer func() { span.End() }()
 	published := func() {
-		if span == nil {
-			span = t.span(src)
+		if span == nil && t.Meter != nil {
+			span = t.Meter.StartSpan(string(src), usage.ABRTranscodeSeconds, func() (string, bool) {
+				return t.Keys.OptInKey(src, token.OptInABR)
+			})
 		}
 		span.Resume()
 	}
@@ -329,19 +329,4 @@ func (t *Transcoder) transcode(ctx context.Context, sess *moqt.Session, mux *moq
 		case <-time.After(retryInterval):
 		}
 	}
-}
-
-// span reports how long src is transcoded, under the key that holds its
-// opt-in: nil, which reports nothing, without a meter or when no key holds
-// it.
-func (t *Transcoder) span(src moqt.BroadcastPath) *meter.Span {
-	if t.Meter == nil || t.Keys == nil {
-		return nil
-	}
-	kid, ok := t.Keys.OptInKey(src, token.OptInABR)
-	if !ok {
-		slog.Warn("abr: no key in the key set holds the opt-in; its transcoding is not reported", "source", src)
-		return nil
-	}
-	return t.Meter.StartSpan(kid, string(src), usage.ABRTranscodeSeconds)
 }

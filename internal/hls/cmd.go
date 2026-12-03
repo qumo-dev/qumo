@@ -154,7 +154,8 @@ func Run(_ []string) error {
 		return err
 	}
 	// The meter sends what is left once more after every feed has finished
-	// and recorded its close (deferred first, so it runs last).
+	// and recorded its close: the feeds are waited for (<-fed) before the
+	// deferred calls run.
 	defer cfg.meter.Start()()
 	mux := newStreamMux(liveTimeout, access)
 

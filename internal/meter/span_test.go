@@ -1,6 +1,7 @@
 package meter
 
 import (
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,6 +11,14 @@ import (
 
 	"github.com/qumo-dev/qumo/usage"
 )
+
+// keyOf is a key lookup that names kid.
+func keyOf(kid string) func() (string, bool) {
+	return func() (string, bool) { return kid, true }
+}
+
+// noKey is a key lookup that names none.
+func noKey() (string, bool) { return "", false }
 
 // A span reports the whole seconds its broadcast was served, between Resume
 // and Pause, as a session of its own naming the broadcast and the run: an
@@ -21,7 +30,7 @@ func TestSpan(t *testing.T) {
 	// The span runs in a bubble, so its time is exact; the reporter sends
 	// over the network outside it.
 	synctest.Test(t, func(t *testing.T) {
-		s := r.StartSpan("k1", "/acme/cam", usage.ABRTranscodeSeconds)
+		s := r.StartSpan("/acme/cam", usage.ABRTranscodeSeconds, keyOf("k1"))
 		s.Resume()
 		time.Sleep(SpanInterval + time.Second) // 31 s served at the first report
 		s.Pause()
@@ -54,17 +63,52 @@ func TestSpan(t *testing.T) {
 	}
 }
 
-// A span with no reporter or no key reports nothing, and its methods do
-// nothing.
+// A span whose key is not known yet, as before an egress's key set loads,
+// counts all the same, and opens its session at the first report that finds
+// the key, carrying every second served since it began.
+func TestSpan_KeyFoundLater(t *testing.T) {
+	sink := &fakeSink{}
+	r := newTestReporter(t, sink)
+	var known atomic.Bool
+	key := func() (string, bool) {
+		if known.Load() {
+			return "k1", true
+		}
+		return "", false
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := r.StartSpan("/acme/cam", usage.HLSPackageSeconds, key)
+		s.Resume()
+		time.Sleep(SpanInterval + time.Second) // the first report finds no key
+		known.Store(true)
+		time.Sleep(SpanInterval) // the second does
+		s.End()
+	})
+	require.NoError(t, r.Flush(t.Context()))
+
+	batches := sink.received()
+	require.Len(t, batches, 1)
+	require.Len(t, batches[0], 2)
+	assert.Equal(t, usage.SessionOpen, batches[0][0].Type)
+	assert.Equal(t, map[string]int64{usage.HLSPackageSeconds: 61}, batches[0][1].Metrics, "every second since the span began")
+}
+
+// A span with no reporter reports nothing and its methods do nothing; one
+// whose key is never found reports nothing either.
 func TestSpan_Nothing(t *testing.T) {
 	sink := &fakeSink{}
 	r := newTestReporter(t, sink)
 	var nilReporter *Reporter
 
-	for _, s := range []*Span{nilReporter.StartSpan("k1", "/acme/cam", "m"), r.StartSpan("", "/acme/cam", "m")} {
-		assert.Nil(t, s)
-		assert.NotPanics(t, func() { s.Resume(); s.Pause(); s.End() })
-	}
+	s := nilReporter.StartSpan("/acme/cam", "m", keyOf("k1"))
+	assert.Nil(t, s)
+	assert.NotPanics(t, func() { s.Resume(); s.Pause(); s.End() })
+	synctest.Test(t, func(t *testing.T) {
+		s := r.StartSpan("/acme/cam", "m", noKey)
+		s.Resume()
+		time.Sleep(2 * SpanInterval)
+		s.End()
+	})
 	require.NoError(t, r.Flush(t.Context()))
 	assert.Empty(t, sink.received())
 }

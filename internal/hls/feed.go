@@ -23,7 +23,6 @@ import (
 	"github.com/okdaichi/qumo-ledger/ledger"
 	"github.com/okdaichi/qumo-ledger/ledger/store"
 
-	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cmaf"
 	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/optin"
@@ -69,9 +68,9 @@ type feedConfig struct {
 	// server stops claiming the stream is live — one silence, described once.
 	liveTimeout time.Duration
 
-	// meter, when set with keys, reports the seconds each broadcast is
-	// packaged (usage.HLSPackageSeconds), under the key keys names as
-	// holding its opt-in.
+	// meter, when set, reports the seconds each broadcast is packaged
+	// (usage.HLSPackageSeconds), under the key keys, which must be set with
+	// it, names as holding its opt-in.
 	meter *meter.Reporter
 	keys  optInKeys
 }
@@ -79,23 +78,6 @@ type feedConfig struct {
 // optInKeys names the key that holds a broadcast's opt-in (auth.Verifier).
 type optInKeys interface {
 	OptInKey(broadcast moqt.BroadcastPath, o token.OptIn) (string, bool)
-}
-
-var _ optInKeys = (*auth.Verifier)(nil)
-
-// span reports how long broadcast is packaged, under the key that holds its
-// opt-in: nil, which reports nothing, without a meter or when no key holds
-// it.
-func (c feedConfig) span(broadcast string) *meter.Span {
-	if c.meter == nil || c.keys == nil {
-		return nil
-	}
-	kid, ok := c.keys.OptInKey(moqt.BroadcastPath(broadcast), token.OptInHLS)
-	if !ok {
-		slog.Warn("hls: no key in the key set holds the opt-in; its packaging is not reported", "broadcast", broadcast)
-		return nil
-	}
-	return c.meter.StartSpan(kid, broadcast, usage.HLSPackageSeconds)
 }
 
 // mediaInfo is the selected media track's identity and ledger projection,
@@ -494,7 +476,9 @@ func handleAnnouncement(ctx context.Context, session *moqt.Session, ann *moqt.An
 	}
 
 	// The broadcast is packaged from here until its announcement ends.
-	span := cfg.span(realBroadcast)
+	span := cfg.meter.StartSpan(realBroadcast, usage.HLSPackageSeconds, func() (string, bool) {
+		return cfg.keys.OptInKey(moqt.BroadcastPath(realBroadcast), token.OptInHLS)
+	})
 	span.Resume()
 	defer span.End()
 
@@ -508,6 +492,9 @@ func handleAnnouncement(ctx context.Context, session *moqt.Session, ann *moqt.An
 	}
 
 	<-annCtx.Done()
+	// Packaging ended with the announcement; closing the epochs is not
+	// billed.
+	span.Pause()
 	wg.Wait()
 	slog.Info("hls: announcement finished", "broadcast", realBroadcast)
 }

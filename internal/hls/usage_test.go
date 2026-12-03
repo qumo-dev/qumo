@@ -43,52 +43,6 @@ func (s *usageSink) all() []usage.Record {
 	return append([]usage.Record(nil), s.records...)
 }
 
-// A packaged broadcast is reported under the key that holds its opt-in,
-// naming the broadcast; one no key holds, or an egress without a meter,
-// reports nothing.
-func TestFeedConfig_Span(t *testing.T) {
-	tests := map[string]struct {
-		keys      optInKeys
-		noMeter   bool
-		wantTypes []usage.Type
-	}{
-		"the key that holds the opt-in": {keys: fakeOptInKeys{kid: "k1"}, wantTypes: []usage.Type{usage.SessionOpen, usage.SessionClose}},
-		"no key holds it":               {keys: fakeOptInKeys{}},
-		"no key set":                    {},
-		"no meter":                      {keys: fakeOptInKeys{kid: "k1"}, noMeter: true},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			sink := &usageSink{}
-			srv := httptest.NewServer(sink)
-			defer srv.Close()
-			m, err := meter.New(meter.Config{Name: "hls", URL: srv.URL})
-			require.NoError(t, err)
-			cfg := feedConfig{meter: m, keys: tt.keys}
-			if tt.noMeter {
-				cfg.meter = nil
-			}
-
-			span := cfg.span("/acme/live/cam")
-			span.Resume()
-			span.End()
-			require.NoError(t, m.Flush(t.Context()))
-
-			var types []usage.Type
-			for _, rec := range sink.all() {
-				types = append(types, rec.Type)
-				assert.Equal(t, "k1", rec.KID)
-				assert.Equal(t, "/acme/live/cam", rec.Broadcast)
-				assert.NoError(t, rec.Validate())
-			}
-			assert.Equal(t, tt.wantTypes, types)
-			if len(types) == 2 {
-				assert.Contains(t, sink.all()[1].Metrics, usage.HLSPackageSeconds)
-			}
-		})
-	}
-}
-
 // A broadcast opted into HLS is reported from when its tracks are packaged
 // until its opt-in ends: an open, then a close with the seconds, naming the
 // broadcast, under the key that holds the opt-in.
