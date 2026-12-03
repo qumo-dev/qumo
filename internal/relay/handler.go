@@ -323,8 +323,13 @@ func (h *relayHandler) RouteStats() RouteStats {
 
 // TrackInfo implements moqt.TrackInfoProvider by querying the upstream session
 // for the track's immutable publisher properties (TRACK_INFO), caching the result
-// and deduplicating concurrent upstream queries with singleflight.
-func (h *relayHandler) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
+// and deduplicating concurrent upstream queries with singleflight. It serves
+// the announcement's path alone, and caches by track name; any other path has
+// no tracks.
+func (h *relayHandler) TrackInfo(path moqt.BroadcastPath, name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
+	if h.announcement == nil || path != h.announcement.BroadcastPath() {
+		return moqt.PublishInfo{}, false
+	}
 	// Fast path: cache hit
 	if val, found := h.trackInfoCache.Load(name); found {
 		return val.(moqt.PublishInfo), true
@@ -338,8 +343,6 @@ func (h *relayHandler) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (pub
 	if session == nil || announcement == nil || !announcement.IsActive() || ctx.Err() != nil {
 		return moqt.PublishInfo{}, false
 	}
-
-	path := announcement.BroadcastPath()
 
 	defer func() {
 		if r := recover(); r != nil {
