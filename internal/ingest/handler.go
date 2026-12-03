@@ -12,6 +12,7 @@ import (
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/msf"
+	"github.com/qumo-dev/qumo/internal/mediarate"
 )
 
 const (
@@ -39,10 +40,24 @@ type ingestHandler struct {
 	video     *videoTrack
 	audio     *singleTrack
 	once      sync.Once
+
+	// rates measures each track's bitrate and frame rate from its first
+	// groups, so the catalog states them measured rather than estimated
+	// (see registerVideo). Guarded by ratesMu.
+	ratesMu sync.Mutex
+	rates   map[string]*trackRates
+}
+
+// trackRates is what an ingest knows of a track's rates while it measures them.
+type trackRates struct {
+	meter mediarate.Meter
+	// declaredFramerate is set when the source declares the frame rate, which
+	// is then stated as declared rather than measured.
+	declaredFramerate bool
 }
 
 func newIngestHandler(ctx context.Context) (*ingestHandler, error) {
-	b, err := msf.NewBroadcast(msf.Catalog{Version: 1})
+	b, err := msf.NewBroadcast(msf.Catalog{Version: msf.CurrentVersion})
 	if err != nil {
 		return nil, fmt.Errorf("initializing broadcast: %w", err)
 	}
@@ -61,27 +76,25 @@ func (h *ingestHandler) ServeTrack(tw *moqt.TrackWriter) {
 }
 
 // TrackInfo implements moqt.TrackInfoProvider by returning the immutable publisher
-// properties for video, audio, and the MSF catalog track according to moq-lite draft-05.
-func (h *ingestHandler) TrackInfo(name moqt.TrackName) (moqt.PublishInfo, bool) {
+// properties for video, audio, and the MSF catalog track according to moq-lite draft-06.
+// Every path the handler serves describes its tracks alike.
+func (h *ingestHandler) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (moqt.PublishInfo, bool) {
 	switch name {
 	case "video":
 		return moqt.PublishInfo{
-			Priority:   128,
-			Ordered:    true,
-			MaxLatency: 2000,
-			Timescale:  1_000_000,
+			Priority:  128,
+			MaxAge:    2 * time.Second,
+			Timescale: 1_000_000,
 		}, true
 	case "audio":
 		return moqt.PublishInfo{
-			Priority:   128,
-			Ordered:    false,
-			MaxLatency: 2000,
-			Timescale:  1_000_000,
+			Priority:  128,
+			MaxAge:    2 * time.Second,
+			Timescale: 1_000_000,
 		}, true
 	case h.broadcast.CatalogTrackName():
 		return moqt.PublishInfo{
 			Priority:  255,
-			Ordered:   true,
 			Timescale: 1000,
 		}, true
 	default:
@@ -95,6 +108,15 @@ func (h *ingestHandler) registerVideo(cfg *AVCConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("video config must not be nil")
 	}
+	// MSF requires a bitrate and frame rate (draft-ietf-moq-msf-02 §5.2.4.1).
+	// The frame rate is the SPS's when it declares one; otherwise both start
+	// as estimates and the measured values replace them (observe).
+	framerate, declared := int64(mediarate.DefaultFramerate), false
+	if len(cfg.SPS) > 0 {
+		if fps, ok := parseSPSFramerate(cfg.SPS[0]); ok {
+			framerate, declared = fps, true
+		}
+	}
 	track := msf.Track{
 		Name:      "video",
 		Packaging: msf.PackagingLOC,
@@ -103,10 +125,13 @@ func (h *ingestHandler) registerVideo(cfg *AVCConfig) error {
 		Codec:     cfg.CodecString(),
 		Width:     new(int64(cfg.Width)),
 		Height:    new(int64(cfg.Height)),
+		Bitrate:   new(mediarate.NominalVideoBitrate(cfg.Width, cfg.Height)),
+		Framerate: new(framerate),
 	}
 	if err := h.setInitData(&track, "video", videoInitData(cfg)); err != nil {
 		return err
 	}
+	h.measure("video", declared)
 	return h.broadcast.RegisterTrack(track, moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) {
 		h.video.serve(tw)
 	}))
@@ -169,10 +194,13 @@ func (h *ingestHandler) registerAudio(cfg *AACConfig) error {
 		Codec:         cfg.CodecString(),
 		SampleRate:    new(int64(cfg.SampleRate)),
 		ChannelConfig: strconv.Itoa(cfg.ChannelConfig),
+		// An estimate until measured (observe); MSF requires one.
+		Bitrate: new(mediarate.NominalAudioBitrate(cfg.ChannelConfig)),
 	}
 	if err := h.setInitData(&track, "audio", audioInitData(cfg)); err != nil {
 		return err
 	}
+	h.measure("audio", true)
 	return h.broadcast.RegisterTrack(track, moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) {
 		h.audio.serve(tw)
 	}))
@@ -188,6 +216,55 @@ func audioInitData(cfg *AACConfig) string {
 		return ""
 	}
 	return base64.StdEncoding.EncodeToString(asc)
+}
+
+// measure starts measuring the rates of the track named name, afresh when it
+// is registered again. declaredFramerate keeps the catalog's frame rate.
+func (h *ingestHandler) measure(name string, declaredFramerate bool) {
+	h.ratesMu.Lock()
+	defer h.ratesMu.Unlock()
+	if h.rates == nil {
+		h.rates = make(map[string]*trackRates)
+	}
+	h.rates[name] = &trackRates{declaredFramerate: declaredFramerate}
+}
+
+// observe counts a frame of n bytes of the track named name, stamped tsUS
+// microseconds; groupStart reports that it opens a group. Once the track's
+// rates are measured, the catalog states them.
+func (h *ingestHandler) observe(name string, tsUS int64, n int, groupStart bool) {
+	h.ratesMu.Lock()
+	tr := h.rates[name]
+	if tr == nil {
+		h.ratesMu.Unlock()
+		return
+	}
+	rates, ok := tr.meter.Add(uint64(max(tsUS, 0)), n, groupStart)
+	declared := tr.declaredFramerate
+	h.ratesMu.Unlock()
+	if !ok {
+		return
+	}
+	if err := h.updateTrack(name, func(t *msf.Track) {
+		t.Bitrate = new(rates.Bitrate)
+		if !declared {
+			t.Framerate = new(rates.Framerate)
+		}
+	}); err != nil {
+		slog.Warn("ingest: state measured rates", "track", name, "error", err)
+	}
+}
+
+// updateTrack changes the catalog entry of the track named name.
+func (h *ingestHandler) updateTrack(name string, change func(*msf.Track)) error {
+	catalog := h.broadcast.Catalog()
+	for i := range catalog.Tracks {
+		if catalog.Tracks[i].Name == name {
+			change(&catalog.Tracks[i])
+			return h.broadcast.SetCatalog(catalog)
+		}
+	}
+	return fmt.Errorf("no track %s", name)
 }
 
 // close signals all subscribers that the publisher has disconnected.

@@ -109,7 +109,7 @@ func TestRunToken_Patterns(t *testing.T) {
 		want   bool
 	}{
 		"publish the exact path":       {action: token.ActionPublish, path: "/acme/app/room/1/7", want: true},
-		"publish beneath it":           {action: token.ActionPublish, path: "/acme/app/room/1/7/x"},
+		"publish beneath it":           {action: token.ActionPublish, path: "/acme/app/room/1/7/x", want: true},
 		"subscribe beneath the root":   {action: token.ActionSubscribe, path: "/acme/app/room/1/9", want: true},
 		"create":                       {action: token.ActionCreate, path: "/acme/app/room/1/comments", want: true},
 		"post":                         {action: token.ActionPost, path: "/acme/app/room/1/comments", want: true},

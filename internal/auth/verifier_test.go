@@ -665,7 +665,8 @@ func TestVerifier_PatternGrant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "42", g.Subject())
 	assert.True(t, g.Allows(token.ActionPublish, "/acme/app/room/123/comments"))
-	assert.False(t, g.Allows(token.ActionPublish, "/acme/app/room/123/comments/x"))
+	assert.True(t, g.Allows(token.ActionPublish, "/acme/app/room/123/comments/x"), "a pattern is a route")
+	assert.False(t, g.Allows(token.ActionPublish, "/acme/app/room/123/commentsx"))
 	assert.True(t, g.Allows(token.ActionSubscribe, "/acme/app/room/123/comments"))
 	assert.False(t, g.Allows(token.ActionSubscribe, "/acme/app/room/1234/comments"))
 }

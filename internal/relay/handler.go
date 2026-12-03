@@ -324,7 +324,7 @@ func (h *relayHandler) RouteStats() RouteStats {
 // TrackInfo implements moqt.TrackInfoProvider by querying the upstream session
 // for the track's immutable publisher properties (TRACK_INFO), caching the result
 // and deduplicating concurrent upstream queries with singleflight.
-func (h *relayHandler) TrackInfo(name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
+func (h *relayHandler) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
 	// Fast path: cache hit
 	if val, found := h.trackInfoCache.Load(name); found {
 		return val.(moqt.PublishInfo), true
@@ -488,7 +488,11 @@ func (h *relayHandler) subscribe(name moqt.TrackName) (upstreamTrack, error) {
 	track := string(name)
 	metricTrackUpstreamRequestsTotal.WithLabelValues(path, track).Inc()
 	start := time.Now()
-	src, err := session.Subscribe(h.ctx, announcement.BroadcastPath(), name, nil)
+	// moq-lite-06 reads a Max Age of 0 as the latest group only, which would
+	// let upstream reset a group the relay is still receiving once the next
+	// one starts. The relay keeps a group for its own subscribers no longer
+	// than relayMaxLatency past the next one, so it asks upstream for that.
+	src, err := session.Subscribe(h.ctx, announcement.BroadcastPath(), name, &moqt.SubscribeConfig{MaxAge: relayMaxLatency})
 	metricTrackUpstreamRequestDuration.WithLabelValues(path, track).Observe(time.Since(start).Seconds())
 	if redirectErr, ok := errors.AsType[*moqt.RedirectError](err); ok {
 		h.redirects.store(name, redirectErr.Redirect)
@@ -722,7 +726,7 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 	// SUBSCRIBE_UPDATE, so the Max Latency is the one the subscription opened
 	// with.
 	expiry := groupExpiry{keep: d.ring.size}
-	maxLatency := subscriberMaxLatency(tw.TrackConfig().MaxLatency)
+	maxLatency := subscriberMaxLatency(tw.TrackConfig().MaxAge)
 
 	// Track the last seen notify sequence so we can detect new data without
 	// per-subscriber channels or RWMutex contention. Each call to broadcast()

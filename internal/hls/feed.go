@@ -650,7 +650,7 @@ var errNotRetryable = errors.New("hls: not retryable")
 // client that fetches for others checks every redirect's target.
 func subscribeFollowing(ctx context.Context, session *moqt.Session, path moqt.BroadcastPath, name moqt.TrackName, within moqt.BroadcastPath) (tr *moqt.TrackReader, hops int, err error) {
 	for {
-		tr, err := session.Subscribe(ctx, path, name, &moqt.SubscribeConfig{Ordered: true})
+		tr, err := session.Subscribe(ctx, path, name, nil)
 		redirectErr, ok := errors.AsType[*moqt.RedirectError](err)
 		if !ok {
 			return tr, hops, err

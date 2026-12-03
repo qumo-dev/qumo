@@ -266,14 +266,13 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 	t.Run("CacheHit", func(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		expected := moqt.PublishInfo{
-			Priority:   128,
-			Ordered:    true,
-			MaxLatency: 2000,
-			Timescale:  1_000_000,
+			Priority:  128,
+			MaxAge:    2 * time.Second,
+			Timescale: 1_000_000,
 		}
 		h.trackInfoCache.Store(moqt.TrackName("video"), expected)
 
-		info, ok := h.TrackInfo("video")
+		info, ok := h.TrackInfo("/any", "video")
 		assert.True(t, ok)
 		assert.Equal(t, expected, info)
 	})
@@ -282,7 +281,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		h.session = nil
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/any", "video")
 		assert.False(t, ok)
 	})
 
@@ -290,7 +289,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		h.announcement = nil
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/any", "video")
 		assert.False(t, ok)
 	})
 
@@ -306,7 +305,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 			ctx:          context.Background(),
 		}
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/any", "video")
 		assert.False(t, ok)
 	})
 
@@ -315,7 +314,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		cancel() // cancel immediately
 		h := newTestRelayHandler(ctx)
 
-		_, ok := h.TrackInfo("video")
+		_, ok := h.TrackInfo("/any", "video")
 		assert.False(t, ok)
 	})
 
@@ -323,7 +322,6 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
 		expected := moqt.PublishInfo{
 			Priority:  255,
-			Ordered:   true,
 			Timescale: 1000,
 		}
 		// Pre-populate so concurrent calls read safely
@@ -336,7 +334,7 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 		for range concurrency {
 			go func() {
 				defer wg.Done()
-				info, ok := h.TrackInfo("catalog")
+				info, ok := h.TrackInfo("/any", "catalog")
 				assert.True(t, ok)
 				assert.Equal(t, expected, info)
 			}()

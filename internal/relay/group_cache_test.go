@@ -256,7 +256,9 @@ func TestGroupRing_Fill_Limit(t *testing.T) {
 			assert.True(t, cache.isComplete(), "readers must not wait for more")
 			assert.Equal(t, tt.wantAbort, cache.isAborted())
 			assert.Equal(t, tt.wantAbort, src.cancelled, "upstream told to stop")
-			assert.Equal(t, moqt.InternalGroupErrorCode, cache.abortedWith(), "the relay's own limit")
+			if tt.wantAbort {
+				assert.Equal(t, moqt.GroupTooLargeErrorCode, cache.abortedWith(), "the relay's own limit")
+			}
 		})
 	}
 }
@@ -291,9 +293,9 @@ func TestGroupRing_Fill_UpstreamReset(t *testing.T) {
 		"clean end": {err: io.EOF},
 		"cut off":   {err: io.ErrUnexpectedEOF, wantAbort: true, wantCode: moqt.InternalGroupErrorCode},
 		"reset by the publisher": {
-			err:       &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.PublishAbortedErrorCode), Remote: true}},
+			err:       &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.EvictedGroupErrorCode), Remote: true}},
 			wantAbort: true,
-			wantCode:  moqt.PublishAbortedErrorCode,
+			wantCode:  moqt.EvictedGroupErrorCode,
 		},
 		"reset by the publisher, wrapped": {
 			err:       fmt.Errorf("read: %w", &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.ExpiredGroupErrorCode), Remote: true}}),

@@ -104,7 +104,7 @@ function abrCatalog(extra: Record<string, unknown>[] = []): Uint8Array {
 		...(bitrate ? { bitrate } : {}),
 	});
 	return new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [
 			video("video-360p", 360, 800_000),
 			video("video", 1080),
@@ -155,7 +155,7 @@ Deno.test("videoRenditions leaves out video tracks of another alternate group", 
 
 Deno.test("videoRenditions of a catalog without alternates is its first video track", () => {
 	const payload = new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [
 			{
 				name: "video",
@@ -174,7 +174,7 @@ Deno.test("videoRenditions of a catalog without alternates is its first video tr
 
 Deno.test("videoRenditions of a catalog with no video is empty", () => {
 	const payload = new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [{ name: "audio", packaging: "loc", role: "audio", codec: "opus" }],
 	}));
 

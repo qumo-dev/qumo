@@ -1,8 +1,8 @@
 import { type BroadcastPath, NotFound, type TrackMux, type TrackWriter } from "@qumo/moq";
-import { Broadcast, type Track } from "@qumo/moq/msf";
+import { Broadcast, type Catalog, CurrentVersion, type Track } from "@qumo/moq/msf";
 import { background, withCancel } from "@okdaichi/golikejs/context";
 import { createMediaLogger, MediaTags } from "@okdaichi/media-log";
-import { pickAudioConfig } from "./audio/encoder_config.ts";
+import { OPUS_BITRATE, pickAudioConfig } from "./audio/encoder_config.ts";
 import { AudioInput } from "./audio/input.ts";
 import { Fanout, type SendObserver } from "./fanout.ts";
 import { MediaFrame } from "./media_frame.ts";
@@ -198,6 +198,11 @@ export class Publisher {
 				packaging: "loc",
 				isLive: true,
 				codec: video.config.codec,
+				// msf draft-02 requires both on a loc video track. The
+				// encoder's normalised config states them; what was asked
+				// for stands in where it does not.
+				bitrate: Math.round(video.config.bitrate ?? settings.bitrate),
+				framerate: Math.round(video.config.framerate ?? settings.framerate),
 				width: video.config.width,
 				height: video.config.height,
 			};
@@ -209,7 +214,10 @@ export class Publisher {
 			// configure a decoder, or package the frames into a container,
 			// without waiting for media. The broadcast serves it as the
 			// "catalog" track.
-			const broadcast = new Broadcast({ version: 1, tracks: tracks(videoTrack) });
+			const broadcast = new Broadcast({
+				version: CurrentVersion,
+				tracks: tracks(videoTrack),
+			});
 
 			const onerror = (name: string, err: Error) => {
 				log.error("publish frame failed", { track: name, err });
@@ -233,8 +241,17 @@ export class Publisher {
 			video.onchunk = (chunk, config) => {
 				if (config?.description !== undefined && !described) {
 					described = true;
-					const initData = encodeBase64(config.description);
-					const settled = this.#describe(broadcast, tracks({ ...videoTrack, initData }));
+					// The parameter sets go in the catalog's initDataList,
+					// referenced from the track by initRef (msf draft-02).
+					const settled = this.#describe(broadcast, {
+						version: CurrentVersion,
+						tracks: tracks({ ...videoTrack, initRef: "video" }),
+						initDataList: [{
+							id: "video",
+							type: "inline",
+							data: encodeBase64(config.description),
+						}],
+					});
 					if (!seenKeyframe) {
 						seenKeyframe = true;
 						void settled.then(run.release);
@@ -346,6 +363,8 @@ export class Publisher {
 				packaging: "loc",
 				isLive: true,
 				codec: config.codec,
+				// Required on a loc audio track by msf draft-02.
+				bitrate: Math.round(config.bitrate ?? OPUS_BITRATE),
 				samplerate: config.sampleRate,
 				channelConfig: String(config.numberOfChannels),
 			};
@@ -386,9 +405,9 @@ export class Publisher {
 
 	// Replaces the catalog. Resolves either way: a catalog that could not be
 	// updated is logged, and the broadcast goes on with the one it has.
-	async #describe(broadcast: Broadcast, tracks: Track[]): Promise<void> {
+	async #describe(broadcast: Broadcast, catalog: Catalog): Promise<void> {
 		try {
-			await broadcast.setCatalog({ version: 1, tracks });
+			await broadcast.setCatalog(catalog);
 			log.info("publish: codec config in catalog");
 		} catch (err) {
 			log.error("publish: the catalog could not be updated", { err });

@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/msf"
+	"github.com/qumo-dev/qumo/internal/mediarate"
 )
 
 // videoAltGroup is the MSF alternate group every video track of an output
@@ -17,9 +19,9 @@ const videoAltGroup = 1
 
 // Publisher properties of tracks whose publisher states none.
 var (
-	defaultVideoInfo = moqt.PublishInfo{Priority: 128, Ordered: true, MaxLatency: 2000, Timescale: 1_000_000}
-	defaultAudioInfo = moqt.PublishInfo{Priority: 128, Ordered: false, MaxLatency: 2000, Timescale: 1_000_000}
-	catalogInfo      = moqt.PublishInfo{Priority: 255, Ordered: true, Timescale: 1000}
+	defaultVideoInfo = moqt.PublishInfo{Priority: 128, MaxAge: 2 * time.Second, Timescale: 1_000_000}
+	defaultAudioInfo = moqt.PublishInfo{Priority: 128, MaxAge: 2 * time.Second, Timescale: 1_000_000}
+	catalogInfo      = moqt.PublishInfo{Priority: 255, Timescale: 1000}
 )
 
 var (
@@ -37,7 +39,7 @@ type outputBroadcast struct {
 }
 
 func newOutputBroadcast() (*outputBroadcast, error) {
-	b, err := msf.NewBroadcast(msf.Catalog{Version: 1})
+	b, err := msf.NewBroadcast(msf.Catalog{Version: msf.CurrentVersion})
 	if err != nil {
 		return nil, fmt.Errorf("abr: output broadcast: %w", err)
 	}
@@ -51,7 +53,7 @@ func (o *outputBroadcast) ServeTrack(tw *moqt.TrackWriter) {
 
 // TrackInfo answers TRACK_INFO with the publisher properties each track was
 // added with.
-func (o *outputBroadcast) TrackInfo(name moqt.TrackName) (moqt.PublishInfo, bool) {
+func (o *outputBroadcast) TrackInfo(_ moqt.BroadcastPath, name moqt.TrackName) (moqt.PublishInfo, bool) {
 	if name == o.b.CatalogTrackName() {
 		return catalogInfo, true
 	}
@@ -94,9 +96,42 @@ func (o *outputBroadcast) addTrack(t msf.Track, init []byte, info moqt.PublishIn
 	return nil
 }
 
-// setBitrate states the bitrate of the track named name in the catalog.
-func (o *outputBroadcast) setBitrate(name string, bitrate int64) error {
-	return o.update(name, func(t *msf.Track) { t.Bitrate = new(bitrate) })
+// setRates states the measured bitrate of the source video track named name in
+// the catalog and, when framerate is set, its measured frame rate, on it and
+// on every rendition, as the encoders keep the source's frames.
+func (o *outputBroadcast) setRates(name string, rates mediarate.Rates, framerate bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	catalog := o.b.Catalog()
+	found := false
+	for i := range catalog.Tracks {
+		t := &catalog.Tracks[i]
+		if t.Name == name {
+			t.Bitrate = new(rates.Bitrate)
+			found = true
+		}
+		if framerate && t.Role == msf.RoleVideo {
+			t.Framerate = new(rates.Framerate)
+		}
+	}
+	if !found {
+		return fmt.Errorf("abr: no track %s", name)
+	}
+	return o.b.SetCatalog(catalog)
+}
+
+// videoFramerate returns the frame rate the catalog states for its video,
+// which the source and every rendition share, or DefaultFramerate when it
+// states none yet.
+func (o *outputBroadcast) videoFramerate() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, t := range o.b.Catalog().Tracks {
+		if t.Role == msf.RoleVideo && t.Framerate != nil {
+			return *t.Framerate
+		}
+	}
+	return mediarate.DefaultFramerate
 }
 
 // setSize states the size and label of the track named name in the catalog,

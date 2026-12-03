@@ -8,10 +8,12 @@ import (
 	"io"
 	"log/slog"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/msf"
+	"github.com/qumo-dev/qumo/internal/mediarate"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/qumo-dev/qumo/internal/cmaf"
@@ -91,7 +93,7 @@ func run(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src
 // subscribeCatalog subscribes to the source's catalog through the opt-in,
 // which must redirect to the source.
 func (p *pipeline) subscribeCatalog(ctx context.Context) (*moqt.TrackReader, error) {
-	tr, err := p.sess.Subscribe(ctx, p.optIn, msf.DefaultCatalogTrackName, &moqt.SubscribeConfig{Ordered: true})
+	tr, err := p.sess.Subscribe(ctx, p.optIn, msf.DefaultCatalogTrackName, nil)
 	if err != nil {
 		return nil, fmt.Errorf("abr: subscribe catalog through the opt-in %s: %w", p.optIn, err)
 	}
@@ -186,6 +188,26 @@ func (p *pipeline) publishInfo(ctx context.Context, name string, def moqt.Publis
 func outputTrack(t msf.Track) msf.Track {
 	t.Namespace = ""
 	t.InitRef = ""
+	// MSF requires these (draft-ietf-moq-msf-02 §5.2.4.1); a source catalog
+	// written before draft-02 may lack them, so they are estimated.
+	switch t.Role {
+	case msf.RoleVideo:
+		if t.Bitrate == nil {
+			var width, height int
+			if t.Width != nil && t.Height != nil {
+				width, height = int(*t.Width), int(*t.Height)
+			}
+			t.Bitrate = new(mediarate.NominalVideoBitrate(width, height))
+		}
+		if t.Framerate == nil {
+			t.Framerate = new(int64(mediarate.DefaultFramerate))
+		}
+	case msf.RoleAudio:
+		if t.Bitrate == nil {
+			channels, _ := strconv.Atoi(t.ChannelConfig)
+			t.Bitrate = new(mediarate.NominalAudioBitrate(channels))
+		}
+	}
 	return t
 }
 
@@ -211,11 +233,16 @@ func sourceRendition(t msf.Track, sc *sourceConfig) msf.Track {
 	src := outputTrack(t)
 	src.AltGroup = new(int64(videoAltGroup))
 	src.Width, src.Height = nil, nil
-	if width, height, ok := sourceSize(t, sc); ok {
+	width, height, ok := sourceSize(t, sc)
+	if ok {
 		src.Width, src.Height = new(int64(width)), new(int64(height))
 		if src.Label == "" {
 			src.Label = fmt.Sprintf("%dp (source)", height)
 		}
+	}
+	if t.Bitrate == nil {
+		// outputTrack estimated it before the size was known.
+		src.Bitrate = new(mediarate.NominalVideoBitrate(width, height))
 	}
 	return src
 }
@@ -244,7 +271,7 @@ func (p *pipeline) forward(ctx context.Context, t msf.Track, init []byte) error 
 // end. open may refuse the group, which is then skipped.
 func (p *pipeline) readTrack(ctx context.Context, name string,
 	open func(moqt.GroupSequence) bool, frame func(moqt.GroupSequence, int, *moqt.Frame), end func()) error {
-	tr, err := p.sess.Subscribe(ctx, p.src, moqt.TrackName(name), &moqt.SubscribeConfig{Ordered: true})
+	tr, err := p.sess.Subscribe(ctx, p.src, moqt.TrackName(name), nil)
 	if err != nil {
 		return fmt.Errorf("abr: subscribe %s: %w", name, err)
 	}
@@ -338,7 +365,7 @@ func (p *pipeline) transcode(ctx context.Context, t msf.Track, init []byte, form
 		return context.Cause(ctx)
 	}
 
-	rate := newBitrateMeter()
+	var rate mediarate.Meter
 	dropping := false
 	err = p.readTrack(ctx, t.Name, srcOut.openGroup, func(seq moqt.GroupSequence, i int, f *moqt.Frame) {
 		srcOut.writeFrame(f)
@@ -347,9 +374,9 @@ func (p *pipeline) transcode(ctx context.Context, t msf.Track, init []byte, form
 			slog.Warn("abr: source frame is not LOC", "broadcast", p.src, "error", err)
 			return
 		}
-		if bps, ok := rate.add(ts, len(data), i == 0); ok {
-			if err := p.out.setBitrate(src.Name, bps); err != nil {
-				slog.Warn("abr: state source bitrate", "error", err)
+		if rates, ok := rate.Add(ts, len(data), i == 0); ok {
+			if err := p.out.setRates(src.Name, rates, t.Framerate == nil); err != nil {
+				slog.Warn("abr: state source rates", "error", err)
 			}
 		}
 		data, ok := in.frame(data, i == 0)
@@ -545,6 +572,8 @@ func (r *renditions) Configure(i int, record []byte) {
 		Width:     new(int64(o.Width)),
 		Height:    new(int64(o.Height)),
 		Bitrate:   new(o.Rung.Bitrate),
+		// The encoders keep the source's frames (-fps_mode passthrough).
+		Framerate: new(r.out.videoFramerate()),
 	}
 	if err := r.out.addTrack(t, record, r.info, r.tracks[i]); err != nil {
 		slog.Warn("abr: add rendition", "rendition", t.Name, "error", err)
