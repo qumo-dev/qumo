@@ -80,8 +80,8 @@ func TestUsageReporter(t *testing.T) {
 		sink := &fakeUsageSink{}
 		r := newTestUsage(t, sink)
 		r.open("s1", testUsageSession)
-		r.revalidated("s1", auth.Bytes{Sent: 1, Received: 10}, nil, true)
-		r.revalidated("s1", auth.Bytes{Sent: 2, Received: 20}, nil, true)
+		r.revalidated("s1", auth.Bytes{Sent: 1, Received: 10}, true)
+		r.revalidated("s1", auth.Bytes{Sent: 2, Received: 20}, true)
 		require.NoError(t, r.meter.Flush(context.Background()))
 		batches := sink.received()
 		require.Len(t, batches, 1)
@@ -94,9 +94,9 @@ func TestUsageReporter(t *testing.T) {
 		sink := &fakeUsageSink{statuses: []int{http.StatusBadGateway, http.StatusOK}}
 		r := newTestUsage(t, sink)
 		r.open("s1", testUsageSession)
-		r.revalidated("s1", auth.Bytes{Received: 10}, nil, true)
+		r.revalidated("s1", auth.Bytes{Received: 10}, true)
 		assert.Error(t, r.meter.Flush(context.Background()))
-		r.revalidated("s1", auth.Bytes{Received: 20}, nil, true)
+		r.revalidated("s1", auth.Bytes{Received: 20}, true)
 		require.NoError(t, r.meter.Flush(context.Background()))
 		retry := sink.received()[1]
 		require.Len(t, retry, 2)
@@ -110,8 +110,8 @@ func TestUsageReporter(t *testing.T) {
 	t.Run("an unknown session's end and usage are ignored", func(t *testing.T) {
 		sink := &fakeUsageSink{}
 		r := newTestUsage(t, sink)
-		assert.False(t, r.close("nope", auth.Bytes{Sent: 1}, nil, ""))
-		r.revalidated("nope", auth.Bytes{Sent: 1}, nil, true)
+		assert.False(t, r.close("nope", auth.Bytes{Sent: 1}, ""))
+		r.revalidated("nope", auth.Bytes{Sent: 1}, true)
 		require.NoError(t, r.meter.Flush(context.Background()))
 		assert.Empty(t, sink.received(), "nothing pending, nothing sent")
 	})
@@ -125,13 +125,13 @@ func TestUsageReporter(t *testing.T) {
 		r.open("live", testUsageSession)
 
 		now = now.Add(sessionGrace + time.Second)
-		r.revalidated("refused", auth.Bytes{Sent: 1}, nil, false)
-		r.revalidated("live", auth.Bytes{}, nil, true)
+		r.revalidated("refused", auth.Bytes{Sent: 1}, false)
+		r.revalidated("live", auth.Bytes{}, true)
 		r.forgetStale()
 
-		assert.False(t, r.close("gone", auth.Bytes{}, nil, ""), "not revalidated within the grace")
-		assert.False(t, r.close("refused", auth.Bytes{}, nil, ""), "a refused revalidate doesn't keep it")
-		assert.True(t, r.close("live", auth.Bytes{}, nil, ""), "revalidated: still remembered")
+		assert.False(t, r.close("gone", auth.Bytes{}, ""), "not revalidated within the grace")
+		assert.False(t, r.close("refused", auth.Bytes{}, ""), "a refused revalidate doesn't keep it")
+		assert.True(t, r.close("live", auth.Bytes{}, ""), "revalidated: still remembered")
 	})
 }
 
@@ -158,7 +158,7 @@ func TestUsageReporter_OpenAfterClose(t *testing.T) {
 	now := time.Now()
 	r.now = func() time.Time { return now }
 
-	r.close("s1", auth.Bytes{}, nil, "closed")
+	r.close("s1", auth.Bytes{}, "closed")
 	r.open("s1", usageSession{kid: "k1", publishes: true})
 	r.publishing("s1")
 
@@ -182,9 +182,9 @@ func TestUsageReporter_ViewersAreTotalled(t *testing.T) {
 		r.open(id, viewerSession("k1"))
 	}
 	r.open("other", viewerSession("k2"))
-	r.revalidated("v1", auth.Bytes{Sent: 100, Received: 10}, nil, true)
-	r.revalidated("v2", auth.Bytes{Sent: 200, Received: 20}, nil, true)
-	r.revalidated("other", auth.Bytes{Sent: 7}, nil, true)
+	r.revalidated("v1", auth.Bytes{Sent: 100, Received: 10}, true)
+	r.revalidated("v2", auth.Bytes{Sent: 200, Received: 20}, true)
+	r.revalidated("other", auth.Bytes{Sent: 7}, true)
 	require.NoError(t, r.meter.Flush(context.Background()))
 
 	first := sink.received()[0]
@@ -206,11 +206,11 @@ func TestUsageReporter_ViewersAreTotalled(t *testing.T) {
 	})
 
 	t.Run("the total grows by what each session moved since it was last counted", func(t *testing.T) {
-		r.revalidated("v1", auth.Bytes{Sent: 150, Received: 10}, nil, true)               // +50
-		r.revalidated("v1", auth.Bytes{Sent: 120, Received: 10}, nil, true)               // a late, lower report adds nothing
-		assert.True(t, r.close("v2", auth.Bytes{Sent: 260, Received: 25}, nil, "closed")) // +60, +5
-		r.revalidated("v2", auth.Bytes{Sent: 999}, nil, true)                             // after its close: ignored
-		assert.True(t, r.close("v3", auth.Bytes{}, nil, "closed"))                        // moved nothing
+		r.revalidated("v1", auth.Bytes{Sent: 150, Received: 10}, true)               // +50
+		r.revalidated("v1", auth.Bytes{Sent: 120, Received: 10}, true)               // a late, lower report adds nothing
+		assert.True(t, r.close("v2", auth.Bytes{Sent: 260, Received: 25}, "closed")) // +60, +5
+		r.revalidated("v2", auth.Bytes{Sent: 999}, true)                             // after its close: ignored
+		assert.True(t, r.close("v3", auth.Bytes{}, "closed"))                        // moved nothing
 		require.NoError(t, r.meter.Flush(context.Background()))
 
 		batches := sink.received()
@@ -224,10 +224,10 @@ func TestUsageReporter_ViewerTotalSurvivesAFailedSend(t *testing.T) {
 	sink := &fakeUsageSink{statuses: []int{http.StatusServiceUnavailable, http.StatusOK}}
 	r := newTestUsage(t, sink)
 	r.open("v1", viewerSession("k1"))
-	r.revalidated("v1", auth.Bytes{Sent: 100}, nil, true)
+	r.revalidated("v1", auth.Bytes{Sent: 100}, true)
 
 	assert.Error(t, r.meter.Flush(context.Background()))
-	r.revalidated("v1", auth.Bytes{Sent: 160}, nil, true)
+	r.revalidated("v1", auth.Bytes{Sent: 160}, true)
 	require.NoError(t, r.meter.Flush(context.Background()))
 
 	batches := sink.received()
@@ -241,7 +241,7 @@ func TestUsageReporter_PublishersStayPerSession(t *testing.T) {
 	r := newTestUsage(t, sink)
 	r.open("p1", usageSession{kid: "k1", publishes: true})
 	r.open("p2", usageSession{kid: "k1", publishes: true})
-	r.revalidated("p1", auth.Bytes{Received: 50}, nil, true)
+	r.revalidated("p1", auth.Bytes{Received: 50}, true)
 	require.NoError(t, r.meter.Flush(context.Background()))
 
 	var got []string
@@ -263,7 +263,7 @@ func TestUsageReporter_ForgetsStaleSessions(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	r.now = func() time.Time { return now }
 	r.open("p1", usageSession{kid: "k1", publishes: true})
-	r.revalidated("p1", auth.Bytes{Received: 50}, nil, true)
+	r.revalidated("p1", auth.Bytes{Received: 50}, true)
 	assert.Error(t, r.meter.Flush(context.Background()))
 
 	now = now.Add(sessionGrace + time.Second)
@@ -297,7 +297,7 @@ func TestUsageReporter_Publishing(t *testing.T) {
 	r.publishing("v1")
 	r.publishing("p1")
 	r.publishing("unknown")
-	r.revalidated("v1", auth.Bytes{Received: 40}, nil, true)
+	r.revalidated("v1", auth.Bytes{Received: 40}, true)
 	require.NoError(t, r.meter.Flush(context.Background()))
 
 	var got []string
@@ -321,52 +321,6 @@ func TestBytesSince(t *testing.T) {
 			assert.Equal(t, tt.want, bytesSince(tt.b, tt.base))
 		})
 	}
-}
-
-// A publishing session's usage carries how long it kept broadcasts opted
-// into each egress, in whole seconds, and is reported for it even when the
-// session moved no bytes; its close carries the final time. A viewer's
-// total carries none.
-func TestUsageReporter_OptInSeconds(t *testing.T) {
-	sink := &fakeUsageSink{}
-	r := newTestUsage(t, sink)
-	r.open("p1", usageSession{kid: "k1", publishes: true})
-	r.open("v1", viewerSession("k1"))
-	abr := func(d time.Duration) map[token.OptIn]time.Duration {
-		return map[token.OptIn]time.Duration{token.OptInABR: d}
-	}
-
-	r.revalidated("p1", auth.Bytes{Received: 100}, abr(1500*time.Millisecond), true)
-	r.revalidated("v1", auth.Bytes{Sent: 10}, abr(time.Hour), true)
-	require.NoError(t, r.meter.Flush(context.Background()))
-	first := byType(sink.received()[0])
-	assert.Equal(t, map[string]int64{
-		usage.IngressBytes: 100, usage.EgressBytes: 0, usage.OptInSeconds("abr"): 1,
-	}, first[usage.Usage].Metrics, "whole seconds")
-	assert.NotContains(t, first[usage.Viewers].Metrics, usage.OptInSeconds("abr"), "a viewer opts nothing in")
-
-	r.open("p2", usageSession{kid: "k1", publishes: true})
-	r.revalidated("p2", auth.Bytes{}, abr(400*time.Millisecond), true)
-	require.NoError(t, r.meter.Flush(context.Background()))
-	require.Len(t, sink.received(), 2)
-	assert.NotContains(t, byType(sink.received()[1]), usage.Usage,
-		"no bytes and under a second opted in is nothing to report")
-
-	r.revalidated("p2", auth.Bytes{}, abr(2*time.Second), true)
-	require.NoError(t, r.meter.Flush(context.Background()))
-	require.Len(t, sink.received(), 3)
-	assert.Equal(t, int64(2), byType(sink.received()[2])[usage.Usage].Metrics[usage.OptInSeconds("abr")],
-		"opt-in time without bytes is reported")
-
-	assert.True(t, r.close("p1", auth.Bytes{Received: 120}, map[token.OptIn]time.Duration{
-		token.OptInABR: 3 * time.Second, token.OptInHLS: 500 * time.Millisecond,
-	}, usage.ReasonClosed))
-	require.NoError(t, r.meter.Flush(context.Background()))
-	closed := byType(sink.received()[3])[usage.SessionClose]
-	assert.Equal(t, map[string]int64{
-		usage.IngressBytes: 120, usage.EgressBytes: 0, usage.OptInSeconds("abr"): 3,
-	}, closed.Metrics, "under a second of HLS is left out")
-	assert.NoError(t, closed.Validate())
 }
 
 // TestRelay_UsageLifecycle drives Server.admit, revalidated/lease, and
@@ -396,8 +350,8 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 
 		_, err := srv.admit(context.Background(), req)
 		require.NoError(t, err)
-		srv.usage.revalidated("s1", auth.Bytes{Sent: 10, Received: 20}, nil, true)
-		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 30, BytesReceived: 40}, nil, usage.ReasonClosed)
+		srv.usage.revalidated("s1", auth.Bytes{Sent: 10, Received: 20}, true)
+		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 30, BytesReceived: 40}, usage.ReasonClosed)
 		require.NoError(t, srv.Meter.Flush(context.Background()))
 
 		batches := sink.received()
@@ -422,8 +376,8 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 
 		_, err := srv.admit(context.Background(), req)
 		require.NoError(t, err)
-		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 5}, nil, usage.ReasonClosed)
-		srv.usage.revalidated("s1", auth.Bytes{Sent: 9}, nil, true)
+		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 5}, usage.ReasonClosed)
+		srv.usage.revalidated("s1", auth.Bytes{Sent: 9}, true)
 		require.NoError(t, srv.Meter.Flush(context.Background()))
 
 		var types []usage.Type
@@ -431,15 +385,7 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 			types = append(types, rec.Type)
 		}
 		assert.Equal(t, []usage.Type{usage.SessionOpen, usage.SessionClose}, types)
-		assert.False(t, srv.usage.close("s1", auth.Bytes{}, nil, ""), "the session isn't known again")
+		assert.False(t, srv.usage.close("s1", auth.Bytes{}, ""), "the session isn't known again")
 	})
 }
 
-// byType returns batch's records by type, the last of each.
-func byType(batch []usage.Record) map[usage.Type]usage.Record {
-	out := map[usage.Type]usage.Record{}
-	for _, rec := range batch {
-		out[rec.Type] = rec
-	}
-	return out
-}

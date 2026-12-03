@@ -35,8 +35,8 @@ type RTMPConfig struct {
 
 	// Meter, when set, reports each stream's usage under the key of the
 	// credential Authorize granted it with (Permission.KeyID): an open,
-	// the media it took in and its opt-in time every 30 s, and a close
-	// (usage.IngestMediaBytes, usage.OptInSeconds). A stream no key granted,
+	// the media it took in every 30 s, and a close
+	// (usage.IngestMediaBytes). A stream no key granted,
 	// with auth off, is not reported.
 	Meter *meter.Reporter
 }

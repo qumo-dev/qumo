@@ -8,8 +8,6 @@ import (
 
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/meter"
-	"github.com/qumo-dev/qumo/internal/optin"
-	"github.com/qumo-dev/qumo/token"
 	"github.com/qumo-dev/qumo/usage"
 )
 
@@ -110,10 +108,10 @@ func (r *usageReporter) publishing(id string) {
 	r.meter.Open(id, s.kid)
 }
 
-// revalidated records a session's cumulative bytes and opt-in time at a
-// revalidate and, when live is set, that the session is still live. A
-// session it doesn't know is left unknown.
-func (r *usageReporter) revalidated(id string, b auth.Bytes, optIns map[token.OptIn]time.Duration, live bool) {
+// revalidated records a session's cumulative bytes at a revalidate and, when
+// live is set, that the session is still live. A session it doesn't know is
+// left unknown.
+func (r *usageReporter) revalidated(id string, b auth.Bytes, live bool) {
 	if r == nil {
 		return
 	}
@@ -126,17 +124,18 @@ func (r *usageReporter) revalidated(id string, b auth.Bytes, optIns map[token.Op
 	if live {
 		s.seen = r.now()
 	}
-	if !s.publishes {
+	switch {
+	case !s.publishes:
 		s = r.countViewer(s, b)
-	} else if m := publisherMetrics(bytesSince(b, s.counted), optIns); carriesUsage(m) {
-		r.meter.Report(id, m)
+	case b.Sent > s.counted.Sent || b.Received > s.counted.Received:
+		r.meter.Report(id, usageMetrics(bytesSince(b, s.counted)))
 	}
 	r.sessions[id] = s
 }
 
 // close records a session's end with its final totals and forgets it. It
 // reports false for a session it doesn't know.
-func (r *usageReporter) close(id string, b auth.Bytes, optIns map[token.OptIn]time.Duration, reason string) bool {
+func (r *usageReporter) close(id string, b auth.Bytes, reason string) bool {
 	if r == nil {
 		return false
 	}
@@ -152,7 +151,7 @@ func (r *usageReporter) close(id string, b auth.Bytes, optIns map[token.OptIn]ti
 		r.countViewer(s, b)
 		return true
 	}
-	r.meter.Close(id, publisherMetrics(bytesSince(b, s.counted), optIns), reason)
+	r.meter.Close(id, usageMetrics(bytesSince(b, s.counted)), reason)
 	return true
 }
 
@@ -176,25 +175,6 @@ func (r *usageReporter) countViewer(s usageSession, b auth.Bytes) usageSession {
 
 func usageMetrics(b auth.Bytes) map[string]int64 {
 	return map[string]int64{usage.IngressBytes: clampInt64(b.Received), usage.EgressBytes: clampInt64(b.Sent)}
-}
-
-// publisherMetrics is a publishing session's metrics: its bytes, and how
-// long it kept broadcasts opted into each egress, in whole seconds.
-func publisherMetrics(b auth.Bytes, optIns map[token.OptIn]time.Duration) map[string]int64 {
-	m := usageMetrics(b)
-	optin.AddSeconds(m, optIns)
-	return m
-}
-
-// carriesUsage reports whether m holds any usage: a session that moved
-// nothing and kept nothing opted in for a whole second has none to report.
-func carriesUsage(m map[string]int64) bool {
-	for _, v := range m {
-		if v > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func clampInt64(v uint64) int64 {

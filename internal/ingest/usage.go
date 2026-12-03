@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/qumo-dev/qumo/internal/meter"
-	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/usage"
 )
 
@@ -47,11 +46,7 @@ func meterStream(m *meter.Reporter, kid string, sess *Session) (end func()) {
 	}
 }
 
-// streamMetrics is a pushed stream's usage: the media it took in, and how
-// long it kept its broadcast opted into each egress, in whole seconds.
+// streamMetrics is a pushed stream's usage: the media it took in.
 func streamMetrics(sess *Session) map[string]int64 {
-	mediaBytes, optIns := sess.Usage()
-	m := map[string]int64{usage.IngestMediaBytes: int64(min(mediaBytes, math.MaxInt64))}
-	optin.AddSeconds(m, optIns)
-	return m
+	return map[string]int64{usage.IngestMediaBytes: int64(min(sess.MediaBytes(), math.MaxInt64))}
 }

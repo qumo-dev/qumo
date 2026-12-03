@@ -92,9 +92,9 @@ type groupCache struct {
 	// with: upstream's code, or GroupTooLarge for the relay's own limit. Set before
 	// aborted.
 	abortCode atomic.Uint32
-	refCount atomic.Int32
-	evicted  atomic.Bool
-	released atomic.Bool
+	refCount  atomic.Int32
+	evicted   atomic.Bool
+	released  atomic.Bool
 
 	// bytes is what the group is charged against maxGroupBytes. Only the
 	// filler uses it.

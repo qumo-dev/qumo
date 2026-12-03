@@ -51,8 +51,6 @@ type Session struct {
 	cancel context.CancelFunc
 	// mediaBytes counts the media pushed: the payload of every frame.
 	mediaBytes atomic.Uint64
-	// optIns counts how long the session's opt-ins last.
-	optIns optin.Clock
 }
 
 // NewSession creates a new ingest session that announces path on trackMux.
@@ -105,15 +103,13 @@ func (s *Session) OptIn(o token.OptIn, lapses time.Time) {
 		slog.Info("ingest opt-in withdrawn", "broadcast_path", s.path, "opt_in", o)
 	})
 	s.trackMux.Announce(ann, optin.Handler(s.path))
-	s.optIns.Track(ann)
 	slog.Info("ingest opted in", "broadcast_path", s.path, "opt_in", o, "opt_in_path", path)
 }
 
-// Usage returns what the session has taken in so far: the bytes of media
-// pushed into it, and how long it has kept its broadcast opted into each
-// egress (nil for none).
-func (s *Session) Usage() (mediaBytes uint64, optIns map[token.OptIn]time.Duration) {
-	return s.mediaBytes.Load(), s.optIns.Totals()
+// MediaBytes returns the bytes of media pushed into the session so far: the
+// payload of every frame.
+func (s *Session) MediaBytes() uint64 {
+	return s.mediaBytes.Load()
 }
 
 // RegisterVideo registers (or replaces) the video track in the MSF catalog

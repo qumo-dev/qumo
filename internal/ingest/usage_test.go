@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/qumo-dev/qumo/internal/meter"
-	"github.com/qumo-dev/qumo/token"
 	"github.com/qumo-dev/qumo/usage"
 )
 
@@ -53,22 +51,16 @@ func newTestMeter(t *testing.T) (*meter.Reporter, *usageSink) {
 }
 
 // TestMeterStream verifies a pushed stream is reported under its key: an
-// open, and a close carrying the media it took in and its opt-in time.
+// open, and a close carrying the media it took in.
 func TestMeterStream(t *testing.T) {
 	m, sink := newTestMeter(t)
-	// The stream runs in a bubble, so its opt-in lasts exactly as long as
-	// the sleep; the meter sends over the network outside it.
-	synctest.Test(t, func(t *testing.T) {
-		sess, err := NewSession(moqt.NewTrackMux(0), "/live/cam")
-		require.NoError(t, err)
-		defer sess.Close()
+	sess, err := NewSession(moqt.NewTrackMux(0), "/live/cam")
+	require.NoError(t, err)
+	defer sess.Close()
 
-		end := meterStream(m, "k1", sess)
-		sess.PushVideo(0, make([]byte, 500), true)
-		sess.OptIn(token.OptInABR, time.Time{})
-		time.Sleep(1500 * time.Millisecond)
-		end()
-	})
+	end := meterStream(m, "k1", sess)
+	sess.PushVideo(0, make([]byte, 500), true)
+	end()
 	require.NoError(t, m.Flush(t.Context()))
 
 	records := sink.all()
@@ -79,9 +71,7 @@ func TestMeterStream(t *testing.T) {
 	assert.Equal(t, records[0].SessionID, closed.SessionID)
 	assert.Equal(t, "k1", closed.KID)
 	assert.Equal(t, usage.ReasonClosed, closed.Reason)
-	assert.Equal(t, int64(500), closed.Metrics[usage.IngestMediaBytes])
-	assert.Equal(t, int64(1), closed.Metrics[usage.OptInSeconds("abr")])
-	assert.NotContains(t, closed.Metrics, usage.OptInSeconds("hls"))
+	assert.Equal(t, map[string]int64{usage.IngestMediaBytes: 500}, closed.Metrics)
 	for _, rec := range records {
 		assert.NoError(t, rec.Validate())
 	}

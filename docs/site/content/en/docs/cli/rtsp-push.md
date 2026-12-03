@@ -96,10 +96,9 @@ With `QUMO_USAGE_URL` (and `QUMO_AUTH_KEYS`), the server reports each pushed
 stream as a relay reports a publishing session ([usage reports]({{< relref "../configuration#usage-reports" >}})),
 under the key of the token that granted the push: a `session_open`, a `usage`
 record every 30 s and a `session_close`, carrying the media it took in
-(`ingest.media_bytes`, the payload of every frame) and how long it kept its
-broadcast opted into each egress (`gateway.opt_in_seconds.abr`,
-`gateway.opt_in_seconds.hls`). The relay sees the server's own session, under
-the server's key, so the stream is billed here, to its publisher.
+(`ingest.media_bytes`, the payload of every frame). The relay sees the
+server's own session, under the server's key, so the stream is billed here,
+to its publisher.
 
 ## Configuration
 
