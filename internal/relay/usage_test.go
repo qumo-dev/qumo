@@ -388,4 +388,3 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 		assert.False(t, srv.usage.close("s1", auth.Bytes{}, ""), "the session isn't known again")
 	})
 }
-
