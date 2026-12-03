@@ -1,7 +1,7 @@
 // The playground compiles against browser libs; tests run under Deno.
 /// <reference lib="deno.ns" />
 import { assertEquals } from "@std/assert";
-import { readCatalogs, videoRenditions } from "./catalog.ts";
+import { audioConfig, readCatalogs, videoRenditions } from "./catalog.ts";
 import type { Frame, Group, Result, Track } from "./source.ts";
 
 class FakeGroup implements Group {
@@ -104,7 +104,7 @@ function abrCatalog(extra: Record<string, unknown>[] = []): Uint8Array {
 		...(bitrate ? { bitrate } : {}),
 	});
 	return new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [
 			video("video-360p", 360, 800_000),
 			video("video", 1080),
@@ -155,7 +155,7 @@ Deno.test("videoRenditions leaves out video tracks of another alternate group", 
 
 Deno.test("videoRenditions of a catalog without alternates is its first video track", () => {
 	const payload = new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [
 			{
 				name: "video",
@@ -174,9 +174,48 @@ Deno.test("videoRenditions of a catalog without alternates is its first video tr
 
 Deno.test("videoRenditions of a catalog with no video is empty", () => {
 	const payload = new TextEncoder().encode(JSON.stringify({
-		version: 1,
+		version: "draft-02",
 		tracks: [{ name: "audio", packaging: "loc", role: "audio", codec: "opus" }],
 	}));
 
 	assertEquals(videoRenditions(payload), []);
+});
+
+// An audio catalog whose track references the init data entry ref, if any.
+function audioCatalog(initRef: string | undefined, entry: Record<string, unknown>): Uint8Array {
+	return new TextEncoder().encode(JSON.stringify({
+		version: "draft-02",
+		tracks: [{
+			name: "audio",
+			packaging: "loc",
+			role: "audio",
+			isLive: true,
+			codec: "mp4a.40.2",
+			bitrate: 128_000,
+			samplerate: 48_000,
+			channelConfig: "2",
+			...(initRef ? { initRef } : {}),
+		}],
+		initDataList: [{ id: "audio", ...entry }],
+	}));
+}
+
+Deno.test("audioConfig takes its description from the inline entry its initRef names", () => {
+	const got = audioConfig(audioCatalog("audio", { type: "inline", data: btoa("asc") }));
+
+	assertEquals(new TextDecoder().decode(got?.description as ArrayBuffer), "asc");
+});
+
+Deno.test("audioConfig has no description without an initRef", () => {
+	const got = audioConfig(audioCatalog(undefined, { type: "inline", data: btoa("asc") }));
+
+	assertEquals(got?.codec, "mp4a.40.2");
+	assertEquals(got?.description, undefined);
+});
+
+Deno.test("audioConfig has no description when the entry is not carried inline", () => {
+	const got = audioConfig(audioCatalog("audio", { type: "trackproperty", propertyType: 1 }));
+
+	assertEquals(got?.codec, "mp4a.40.2");
+	assertEquals(got?.description, undefined);
 });

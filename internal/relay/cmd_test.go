@@ -153,6 +153,15 @@ func TestRun_InvalidGroupCacheSize(t *testing.T) {
 	assert.Contains(t, err.Error(), "GROUP_CACHE_SIZE")
 }
 
+func TestRun_InvalidMaxGroupBytes(t *testing.T) {
+	t.Setenv("RELAY_ADDR", "localhost:4433")
+	t.Setenv("MAX_GROUP_BYTES", "not-a-number")
+
+	err := Run(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MAX_GROUP_BYTES")
+}
+
 // A QUIC setting the relay refuses stops Run, and before the certificate is
 // loaded: the missing one here would otherwise be what fails.
 func TestRun_InvalidQUICSetting(t *testing.T) {

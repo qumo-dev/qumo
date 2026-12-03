@@ -14,13 +14,13 @@ import (
 func BenchmarkProcessGroup(b *testing.B) {
 	dist := newTrackDistributor(newTrackManager(0, nil), "bench/processgroup", nil)
 
-	src := &fakeFrameSource{frames: [][]byte{make([]byte, 1024)}}
+	frames := [][]byte{make([]byte, 1024)}
 	ctx := context.Background()
 
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		dist.processGroup(ctx, moqt.GroupSequence(i+1), src)
+		dist.processGroup(ctx, moqt.GroupSequence(i+1), &fakeFrameSource{frames: frames})
 	}
 	b.StopTimer()
 	// Drain the worker pool so in-flight fills complete before the run ends.

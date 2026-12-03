@@ -288,7 +288,7 @@ type obsGroup struct {
 
 // readGroups reads track name's groups until ctx ends.
 func readGroups(ctx context.Context, t *testing.T, sess *moqt.Session, path moqt.BroadcastPath, name moqt.TrackName) map[moqt.GroupSequence]obsGroup {
-	tr, err := sess.Subscribe(ctx, path, name, &moqt.SubscribeConfig{Ordered: true})
+	tr, err := sess.Subscribe(ctx, path, name, nil)
 	if err != nil {
 		t.Errorf("subscribe %s: %v", name, err)
 		return nil

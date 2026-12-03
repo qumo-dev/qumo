@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -97,6 +98,37 @@ func TestUsageReporter_PublishersStayPerSession(t *testing.T) {
 	assert.ElementsMatch(t, []string{"session_open p1", "session_open p2", "usage p1"}, got)
 }
 
+// A session whose end never came is forgotten as a flush begins: its usage
+// goes in that flush, and is not sent again if it fails.
+func TestUsageReporter_ForgetsAsItFlushes(t *testing.T) {
+	sink := &fakeUsageSink{statuses: []int{http.StatusBadGateway, http.StatusBadGateway, http.StatusOK}}
+	r := newTestUsage(t, sink)
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now }
+	r.open("p1", usageSession{kid: "k1", publishes: true})
+	r.revalidated("p1", Bytes{Received: 50}, nil, true)
+	assert.Error(t, r.meter.Flush(context.Background()))
+
+	now = now.Add(sessionGrace + time.Second)
+	assert.Error(t, r.meter.Flush(context.Background()))
+	assert.Empty(t, r.sessions)
+	require.NoError(t, r.meter.Flush(context.Background()))
+
+	var got [][]usage.Type
+	for _, batch := range sink.received() {
+		var types []usage.Type
+		for _, rec := range batch {
+			types = append(types, rec.Type)
+		}
+		got = append(got, types)
+	}
+	assert.Equal(t, [][]usage.Type{
+		{usage.SessionOpen, usage.Usage},
+		{usage.SessionOpen, usage.Usage},
+		{usage.SessionOpen},
+	}, got)
+}
+
 // publishing turns a viewer into a publisher once: a session it doesn't know,
 // or one that publishes already, gets no second open.
 func TestUsageReporter_Publishing(t *testing.T) {
@@ -133,6 +165,25 @@ func TestBytes_Since(t *testing.T) {
 			assert.Equal(t, tt.want, tt.b.since(tt.base))
 		})
 	}
+}
+
+// The Verifier's Run sends the usage left when its context ends.
+func TestVerifier_Run_SendsUsage(t *testing.T) {
+	k := genKey(t, "acme/app")
+	sink := &fakeUsageSink{}
+	srv := httptest.NewServer(sink)
+	defer srv.Close()
+	v, err := NewVerifier(VerifierConfig{Keys: writeKeySet(t, k), UsageURL: srv.URL, Token: "t"})
+	require.NoError(t, err)
+	_, err = v.Authorize(t.Context(), sessionReq(EventConnect, sign(t, k, pathGrant("acme/app/live", "acme/app"))))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	v.Run(ctx)
+
+	require.Len(t, sink.received(), 1)
+	assert.Equal(t, usage.SessionOpen, sink.received()[0][0].Type)
 }
 
 // A publishing session's usage carries how long it kept broadcasts opted

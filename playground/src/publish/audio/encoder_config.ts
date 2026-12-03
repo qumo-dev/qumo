@@ -10,7 +10,7 @@ export class NoAudioCodecError extends Error {
 }
 
 // Bits per second: enough for stereo music, which a shared tab may be.
-const BITRATE = 64_000;
+export const OPUS_BITRATE = 64_000;
 
 // What Opus is told about its input. Chrome takes both; the DOM typings do
 // not list them yet.
@@ -29,7 +29,7 @@ export function opusConfig(sampleRate: number, channels: number): AudioEncoderCo
 		codec: "opus",
 		sampleRate,
 		numberOfChannels: channels,
-		bitrate: BITRATE,
+		bitrate: OPUS_BITRATE,
 		bitrateMode: "variable",
 		opus,
 	};

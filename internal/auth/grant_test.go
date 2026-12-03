@@ -35,7 +35,7 @@ func TestGrant_Allows(t *testing.T) {
 		want   bool
 	}{
 		"the exact path":                    {grant: room, action: token.ActionPublish, path: "/room/123/comments", want: true},
-		"beneath an exact path":             {grant: room, action: token.ActionPublish, path: "/room/123/comments/x"},
+		"beneath a route":                   {grant: room, action: token.ActionPublish, path: "/room/123/comments/x", want: true},
 		"beneath the root":                  {grant: room, action: token.ActionSubscribe, path: "/room/123/x", want: true},
 		"a sibling of the root":             {grant: room, action: token.ActionSubscribe, path: "/room/1234"},
 		"an action not granted":             {grant: room, action: token.ActionCreate, path: "/room/123/comments"},

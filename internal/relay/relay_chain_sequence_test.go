@@ -75,6 +75,46 @@ func TestRelayChain_KeepsPublisherSequences(t *testing.T) {
 	}
 }
 
+// Through two relays, every frame reaches the subscriber with the timestamp its
+// publisher gave it.
+func TestRelayChain_KeepsFrameTimestamps(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	origin, leaf, pool := startRelayChain(t, ctx)
+	want := []uint64{5_000, 5_033, 0, 5_100}
+	publishToChain(t, ctx, origin, leaf, pool, func(tw *moqt.TrackWriter) {
+		gw, err := tw.OpenGroupAt(ctx, 1)
+		if err != nil {
+			return
+		}
+		for _, ts := range want {
+			frame := moqt.NewFrame(8)
+			frame.Timestamp = ts
+			if _, err := frame.Write([]byte("payload")); err != nil {
+				return
+			}
+			if err := gw.WriteFrame(frame); err != nil {
+				return
+			}
+		}
+		if err := gw.Close(); err != nil {
+			return
+		}
+		// The track stays open: the subscriber leaves first.
+		<-tw.Context().Done()
+	})
+
+	tr := subscribeToChain(t, ctx, leaf, pool, &quic.Config{EnableDatagrams: true})
+	gr, err := tr.AcceptGroup(ctx)
+	require.NoError(t, err)
+	var got []uint64
+	for frame := range gr.Frames(nil) {
+		got = append(got, frame.Timestamp)
+	}
+
+	assert.Equal(t, want, got)
+}
+
 // startRelayChain starts an origin relay and a leaf relay peered to it, and
 // returns them with the pool that trusts their certificate.
 func startRelayChain(tb testing.TB, ctx context.Context) (*Server, *Server, *x509.CertPool) {

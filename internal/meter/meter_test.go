@@ -3,6 +3,7 @@ package meter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +108,9 @@ func TestReporter_Records(t *testing.T) {
 	assert.Equal(t, bytesMetrics(20, 2), batches[0][2].Metrics, "usage is coalesced to the latest report")
 	assert.Equal(t, r.runID, batches[0][3].Run)
 	assert.Equal(t, usage.ReasonClosed, batches[0][4].Reason)
+	for _, rec := range batches[0] {
+		assert.Equal(t, rec.TS.UTC().Truncate(time.Second), rec.TS)
+	}
 	assert.Equal(t, "Bearer t", sink.gotAuth)
 }
 
@@ -171,6 +175,70 @@ func TestReporter_ForgottenUsageIsNotResent(t *testing.T) {
 
 	assert.Len(t, sink.received(), 2, "the open, then the usage once; nothing to resend")
 	assert.Equal(t, []string{"usage s1"}, summary(sink.received()[1]))
+}
+
+// BeforeFlush runs before a flush takes its records, not during a send, so a
+// session it forgets still has its usage sent.
+func TestReporter_BeforeFlush(t *testing.T) {
+	sink := &fakeSink{}
+	r := newTestReporter(t, sink)
+	calls := 0
+	r.beforeFlush = func() {
+		calls++
+		r.Forget("s1")
+		assert.Empty(t, sink.received(), "nothing is sent yet")
+	}
+	r.Open("s1", "k1")
+	r.Report("s1", bytesMetrics(10, 0))
+
+	require.NoError(t, r.Flush(context.Background()))
+
+	assert.Equal(t, 1, calls)
+	require.Len(t, sink.received(), 1)
+	assert.Equal(t, []string{"session_open s1", "usage s1"}, summary(sink.received()[0]))
+	assert.Empty(t, r.live)
+}
+
+func TestReporter_MetricsAreCopied(t *testing.T) {
+	sink := &fakeSink{}
+	r := newTestReporter(t, sink)
+	reported, total, closed := bytesMetrics(1, 1), bytesMetrics(2, 2), bytesMetrics(3, 3)
+	r.Open("s1", "k1")
+	r.Open("s2", "k1")
+	r.Report("s1", reported)
+	r.Total("k1", total)
+	r.Close("s2", closed, usage.ReasonClosed)
+	for _, m := range []map[string]int64{reported, total, closed} {
+		m[usage.IngressBytes] = 99
+	}
+
+	require.NoError(t, r.Flush(context.Background()))
+
+	batch := sink.received()[0]
+	assert.Equal(t, bytesMetrics(1, 1), batch[2].Metrics)
+	assert.Equal(t, bytesMetrics(2, 2), batch[3].Metrics)
+	assert.Equal(t, bytesMetrics(3, 3), batch[4].Metrics)
+}
+
+// Past the cap the oldest events are dropped, as new ones come and when a
+// failed send puts its own back.
+func TestReporter_EventsAreCapped(t *testing.T) {
+	r := newTestReporter(t, &fakeSink{})
+	for i := range maxPendingEvents + 1 {
+		r.Open(fmt.Sprintf("s%d", i), "k1")
+	}
+	require.Len(t, r.events, maxPendingEvents)
+	assert.Equal(t, "s1", r.events[0].SessionID)
+
+	r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		r.Open("during", "k1")
+		return nil, errors.New("down")
+	})}
+	assert.Error(t, r.Flush(context.Background()))
+
+	require.Len(t, r.events, maxPendingEvents)
+	assert.Equal(t, "s2", r.events[0].SessionID)
+	assert.Equal(t, "during", r.events[maxPendingEvents-1].SessionID)
 }
 
 func TestReporter_MalformedBatchIsDropped(t *testing.T) {
@@ -266,12 +334,23 @@ func TestReporter_Run(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		var sent []time.Time
+		var types []usage.Type
 		r, err := New(Config{Name: "test", URL: "http://127.0.0.1/usage"})
 		require.NoError(t, err)
-		r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		r.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+			var batch []usage.Record
+			if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+				return nil, err
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			sent = append(sent, time.Now())
+			for _, rec := range batch {
+				types = append(types, rec.Type)
+			}
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -291,9 +370,30 @@ func TestReporter_Run(t *testing.T) {
 
 		assert.Equal(t, []time.Time{start.Add(flushInterval), start.Add(flushInterval + 2*time.Second)}, sent,
 			"at the tick, then the close at shutdown")
+		assert.Equal(t, []usage.Type{usage.SessionOpen, usage.SessionClose}, types)
 	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// Usage reported while a send is in flight is kept over what the failed send
+// puts back.
+func TestReporter_NewerUsageDuringAFailedSend(t *testing.T) {
+	sink := &fakeSink{}
+	r := newTestReporter(t, sink)
+	working := r.client
+	r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		r.Report("s1", bytesMetrics(20, 0))
+		return nil, errors.New("down")
+	})}
+	r.Open("s1", "k1")
+	r.Report("s1", bytesMetrics(10, 0))
+	assert.Error(t, r.Flush(context.Background()))
+	r.client = working
+
+	require.NoError(t, r.Flush(context.Background()))
+
+	assert.Equal(t, bytesMetrics(20, 0), sink.received()[0][1].Metrics)
+}

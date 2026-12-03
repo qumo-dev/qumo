@@ -69,7 +69,7 @@ func main() {
 
 	mux := moqt.NewTrackMux(0)
 
-	broadcast, err := msf.NewBroadcast(msf.Catalog{Version: 1})
+	broadcast, err := msf.NewBroadcast(msf.Catalog{Version: msf.CurrentVersion})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "seed-moq:", err)
 		os.Exit(1)

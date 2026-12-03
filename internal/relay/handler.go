@@ -323,23 +323,25 @@ func (h *relayHandler) RouteStats() RouteStats {
 
 // TrackInfo implements moqt.TrackInfoProvider by querying the upstream session
 // for the track's immutable publisher properties (TRACK_INFO), caching the result
-// and deduplicating concurrent upstream queries with singleflight.
-func (h *relayHandler) TrackInfo(name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
+// and deduplicating concurrent upstream queries with singleflight. It serves
+// the announcement's path alone, and caches by track name; any other path has
+// no tracks.
+func (h *relayHandler) TrackInfo(path moqt.BroadcastPath, name moqt.TrackName) (pubInfo moqt.PublishInfo, ok bool) {
+	announcement := h.announcement
+	if announcement == nil || path != announcement.BroadcastPath() {
+		return moqt.PublishInfo{}, false
+	}
 	// Fast path: cache hit
 	if val, found := h.trackInfoCache.Load(name); found {
 		return val.(moqt.PublishInfo), true
 	}
 
-	// Capture local snapshots for thread-safety and stable references
 	session := h.session
-	announcement := h.announcement
 	ctx := h.ctx
 
-	if session == nil || announcement == nil || !announcement.IsActive() || ctx.Err() != nil {
+	if session == nil || !announcement.IsActive() || ctx.Err() != nil {
 		return moqt.PublishInfo{}, false
 	}
-
-	path := announcement.BroadcastPath()
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -488,7 +490,11 @@ func (h *relayHandler) subscribe(name moqt.TrackName) (upstreamTrack, error) {
 	track := string(name)
 	metricTrackUpstreamRequestsTotal.WithLabelValues(path, track).Inc()
 	start := time.Now()
-	src, err := session.Subscribe(h.ctx, announcement.BroadcastPath(), name, nil)
+	// moq-lite-06 reads a Max Age of 0 as the latest group only, which would
+	// let upstream reset a group the relay is still receiving once the next
+	// one starts. The relay keeps a group for its own subscribers no longer
+	// than relayMaxLatency past the next one, so it asks upstream for that.
+	src, err := session.Subscribe(h.ctx, announcement.BroadcastPath(), name, &moqt.SubscribeConfig{MaxAge: relayMaxLatency})
 	metricTrackUpstreamRequestDuration.WithLabelValues(path, track).Observe(time.Since(start).Seconds())
 	if redirectErr, ok := errors.AsType[*moqt.RedirectError](err); ok {
 		h.redirects.store(name, redirectErr.Redirect)
@@ -564,6 +570,10 @@ type trackManager struct {
 	// package defaults so a minimally-constructed Server (e.g. tests) works.
 	cacheSize int
 	pool      *FramePool
+
+	// maxGroupBytes is each track's groupRing.maxGroupBytes; ≤0 leaves the
+	// default. Set before the first track.
+	maxGroupBytes int64
 }
 
 func newTrackManager(cacheSize int, pool *FramePool) *trackManager {
@@ -663,6 +673,9 @@ func newTrackDistributor(manager *trackManager, trackID string, sampler *statsSa
 		done:              make(chan struct{}),
 	}
 	d.ring.stages = d.stages
+	if manager.maxGroupBytes > 0 {
+		d.ring.maxGroupBytes = manager.maxGroupBytes
+	}
 	// Fixed worker pool: these goroutines live for the lifetime of the
 	// distributor, eliminating per-group goroutine creation/destruction and the
 	// per-fill closure allocation. Concurrency is still bounded to nWorkers
@@ -715,7 +728,7 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 	// SUBSCRIBE_UPDATE, so the Max Latency is the one the subscription opened
 	// with.
 	expiry := groupExpiry{keep: d.ring.size}
-	maxLatency := subscriberMaxLatency(tw.TrackConfig().MaxLatency)
+	maxLatency := subscriberMaxLatency(tw.TrackConfig().MaxAge)
 
 	// Track the last seen notify sequence so we can detect new data without
 	// per-subscriber channels or RWMutex contention. Each call to broadcast()
@@ -785,6 +798,18 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 					continue
 				}
 
+				// A group that ended early is not opened for a subscriber that
+				// has not started it: it could only get part of it.
+				if cache.isAborted() {
+					d.ring.decrRef(cache)
+					drops.report(moqt.SubscribeDrop{
+						StartGroup: seq,
+						EndGroup:   seq,
+						ErrorCode:  moqt.SubscribeErrorCodeInternal,
+					})
+					continue
+				}
+
 				switch d.deliverGroup(twCtx, tw, openTO, woken, cache, &expiry, maxLatency) {
 				case deliveryStopped:
 					return
@@ -794,9 +819,10 @@ func (d *trackDistributor) egress(tw *moqt.TrackWriter, fromStart bool) {
 						EndGroup:   seq,
 						ErrorCode:  moqt.SubscribeErrorCodeTimeout,
 					})
-				case groupSent, groupStopped:
-					// A stopped group was the subscriber's own choice: it is
-					// not reported back to it as dropped.
+				case groupSent, groupStopped, groupAborted:
+					// A stopped group was the subscriber's own choice, and an
+					// aborted one's reset already tells it: neither is
+					// reported back to it as dropped.
 					drops.sent(seq)
 					drops.flush()
 				}
@@ -883,6 +909,9 @@ const (
 	// one, or one of a rendition it is leaving. Only that group is abandoned;
 	// egress continues with the next.
 	groupStopped
+	// groupAborted means the group ended early at the relay, so its stream was
+	// reset; egress continues with the next group.
+	groupAborted
 )
 
 // deliverGroup writes one group (cache) to the subscriber's track writer and
@@ -999,6 +1028,10 @@ func (d *trackDistributor) deliverGroup(ctx context.Context, tw *moqt.TrackWrite
 	d.sampler.addEgress(egressTotal)
 	if cancelled {
 		return deliveryStopped
+	}
+	if cache.isAborted() {
+		gw.CancelWrite(cache.abortedWith())
+		return groupAborted
 	}
 
 	d.deliveryHistogram.Observe(time.Since(start).Seconds())
