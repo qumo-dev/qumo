@@ -10,7 +10,6 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,93 +55,58 @@ func startFunnelHTTP(t *testing.T, objects store.Store, mux *moqt.TrackMux, veri
 func startFunnel(t *testing.T, objects store.Store, verifier *auth.Verifier) (ingestURL, serveURL string) {
 	t.Helper()
 	mux := moqt.NewTrackMux(0)
-	ingestURL = startFunnelHTTP(t, objects, mux, verifier)
-
-	certFile, keyFile := createTempCert(t)
-	wtHandler := &moqt.WebTransportHandler{
-		TrackMux:    mux,
-		CheckOrigin: func(*http.Request) bool { return true }, // test-only permissive
-		Handler: moqt.HandleFunc(func(sess *moqt.Session) {
-			defer sess.CloseWithError(moqt.NoError, moqt.NoError.String())
-			<-sess.Context().Done()
-		}),
-	}
-	httpMux := http.NewServeMux()
-	httpMux.Handle("/", wtHandler)
-	quicAddr := fmt.Sprintf("127.0.0.1:%d", freeUDPPort(t))
-	moqSrv := &moqt.Server{
-		Addr:               quicAddr,
-		WebTransportServer: moqt.NewWebTransportServer(httpMux),
-		TrackMux:           mux,
-	}
-	go func() { _ = moqSrv.ListenAndServeTLS(certFile, keyFile) }()
-	t.Cleanup(func() {
-		shutCtx, c := context.WithTimeout(context.Background(), 3*time.Second)
-		defer c()
-		_ = moqSrv.Shutdown(shutCtx)
-	})
-
-	serveURL = "https://" + quicAddr + "/"
-	require.Eventually(t, func() bool {
-		probe := &moqt.Dialer{TLSConfig: subscriberTLS(t)}
-		pctx, c := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer c()
-		sess, derr := probe.Dial(pctx, serveURL, moqt.NewTrackMux(0))
-		if derr != nil {
-			return false
-		}
-		_ = sess.CloseWithError(moqt.NoError, "probe")
-		return true
-	}, 5*time.Second, 100*time.Millisecond, "subscriber endpoint never became reachable")
-
-	return ingestURL, serveURL
+	return startFunnelHTTP(t, objects, mux, verifier), serveMoQ(t, mux)
 }
 
-// sendChat sends body to the chat track of /room/123 at the funnel with
-// credential as a bearer token (none when empty), and returns the status.
-func sendChat(t *testing.T, ingestURL, method, credential, body string) int {
+// chatRequest sends a method request with body (a JSON record, or none when
+// empty) to the chat track of /room/123 at the funnel, plus query, with
+// credential as a bearer token (none when empty). It returns the status and
+// the response body.
+func chatRequest(t *testing.T, ingestURL, method, query, credential, body string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(method, ingestURL+chatPath, strings.NewReader(body))
+	req, err := http.NewRequest(method, ingestURL+chatPath+query, strings.NewReader(body))
 	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if credential != "" {
 		req.Header.Set("Authorization", "Bearer "+credential)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	_, err = io.Copy(io.Discard, resp.Body)
+	got, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	return resp.StatusCode
+	return resp.StatusCode, string(got)
 }
 
 // record posts payload to the chat track of /room/123 and returns the status.
 func record(t *testing.T, ingestURL, credential, payload string) int {
 	t.Helper()
-	return sendChat(t, ingestURL, http.MethodPost, credential, payload)
+	status, _ := chatRequest(t, ingestURL, http.MethodPost, "", credential, payload)
+	return status
 }
 
 // redactChat redacts the record of group in the chat track of /room/123 and
 // returns the status.
 func redactChat(t *testing.T, ingestURL, credential, group string) int {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodDelete, ingestURL+chatPath+"?group="+group, nil)
-	require.NoError(t, err)
-	if credential != "" {
-		req.Header.Set("Authorization", "Bearer "+credential)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	_, err = io.Copy(io.Discard, resp.Body)
-	require.NoError(t, err)
-	return resp.StatusCode
+	status, _ := chatRequest(t, ingestURL, http.MethodDelete, "?group="+group, credential, "")
+	return status
 }
 
 // createChat creates the chat track of /room/123 and returns the status.
 func createChat(t *testing.T, ingestURL, credential string) int {
 	t.Helper()
-	return sendChat(t, ingestURL, http.MethodPut, credential, "")
+	status, _ := chatRequest(t, ingestURL, http.MethodPut, "", credential, "")
+	return status
+}
+
+// chatHistory reads the history of the chat track of /room/123 with
+// credential, and returns the status and the page.
+func chatHistory(t *testing.T, ingestURL, credential string) (int, string) {
+	t.Helper()
+	return chatRequest(t, ingestURL, http.MethodGet, "", credential, "")
 }
 
 // nextRecord reads the next group of tr and returns its sequence and the
@@ -304,13 +268,7 @@ func signPathAuth(t *testing.T, key token.SigningKey, pub, sub string) string {
 	if sub != "" {
 		pathAuth["sub"] = sub
 	}
-	now := time.Now().Unix()
-	header, err := json.Marshal(map[string]string{"alg": "EdDSA", "kid": key.ID, "typ": "JWT"})
-	require.NoError(t, err)
-	claims, err := json.Marshal(map[string]any{"path_auth": pathAuth, "iat": now, "nbf": now, "exp": now + 60})
-	require.NoError(t, err)
-	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
-	return input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key.Private, []byte(input)))
+	return signClaims(t, key, map[string]any{"path_auth": pathAuth})
 }
 
 // TestFunnel_PathAuthCredentials verifies path_auth credentials, as other MoQ
@@ -343,22 +301,11 @@ func TestFunnel_PathAuthCredentials(t *testing.T) {
 	assert.Equal(t, moqt.GroupSequence(1), seq, "only the granted record was committed")
 	assert.Equal(t, `{"payload":{"type":"delete"}}`, got)
 
-	history := func(credential string) (int, string) {
-		req, err := http.NewRequest(http.MethodGet, ingestURL+chatPath, nil)
-		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+credential)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return resp.StatusCode, string(body)
-	}
-	status, body := history(viewer)
+	status, body := chatHistory(t, ingestURL, viewer)
 	require.Equal(t, http.StatusOK, status)
 	assert.Regexp(t, `"wallclock":\d+,"payload":\{"type":"delete"\}`, body, "a credential without sub records with no sender")
 	assert.NotContains(t, body, `"sender"`)
-	status, _ = history(publisher)
+	status, _ = chatHistory(t, ingestURL, publisher)
 	assert.Equal(t, http.StatusForbidden, status, "pub does not grant reading")
 }
 
@@ -397,22 +344,11 @@ func TestFunnel_PatternCredentialsNameSenders(t *testing.T) {
 	require.Equal(t, http.StatusCreated, record(t, ingestURL, alice, `{"name":"bob","text":"hi"}`))
 	require.Equal(t, http.StatusCreated, record(t, ingestURL, system, `{"type":"delete"}`))
 
-	history := func(credential string) (int, string) {
-		req, err := http.NewRequest(http.MethodGet, ingestURL+chatPath, nil)
-		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+credential)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return resp.StatusCode, string(body)
-	}
-	status, body := history(reader)
+	status, body := chatHistory(t, ingestURL, reader)
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, body, `"sender":"alice","payload":{"name":"bob","text":"hi"}`, "the sender is the credential's sub")
 	assert.Regexp(t, `"wallclock":\d+,"payload":\{"type":"delete"\}`, body, "a credential without sub records with no sender")
-	status, _ = history(alice)
+	status, _ = chatHistory(t, ingestURL, alice)
 	assert.Equal(t, http.StatusForbidden, status, "posting does not grant reading")
 }
 
@@ -623,16 +559,9 @@ func TestFunnel_RedactNeedsARedactPattern(t *testing.T) {
 	_, posted := nextRecord(t, tr)
 	require.Equal(t, `{"sender":"alice","payload":"hello"}`, posted)
 	history := func() string {
-		req, err := http.NewRequest(http.MethodGet, ingestURL+chatPath, nil)
-		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+reader)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-		return string(body)
+		status, body := chatHistory(t, ingestURL, reader)
+		require.Equal(t, http.StatusOK, status, body)
+		return body
 	}
 	var page struct {
 		Records []struct {

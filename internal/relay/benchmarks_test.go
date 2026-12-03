@@ -16,6 +16,7 @@ func BenchmarkFramePool_GetPut(b *testing.B) {
 	pool := NewFramePool(DefaultNewFrameCapacity)
 
 	b.ResetTimer()
+	b.ReportAllocs()
 	for range b.N {
 		frame := pool.Get()
 		frame.Write([]byte("test"))
@@ -38,31 +39,43 @@ func BenchmarkFramePool_GetPut_Parallel(b *testing.B) {
 
 func BenchmarkFramePool_LargeFrame(b *testing.B) {
 	pool := NewFramePool(10 * 1024 * 1024) // 10MB frames
+	payload := make([]byte, 1024*1024)
 
 	b.ResetTimer()
 	for range b.N {
 		frame := pool.Get()
-		frame.Write(make([]byte, 1024*1024))
+		frame.Write(payload)
 		pool.Put(frame)
 	}
 }
 
 // ============================================================================
 // Group Cache Benchmarks
-//
-// BenchmarkGroupCache_ReadFanOut is the PRIMARY benchmark for this component:
-// it models the real production access pattern (1 ingress writer, N subscriber
-// readers fanning out). BenchmarkGroupCache_ConcurrentAppendAndNext below is
-// SYNTHETIC — a relay never has 10 writers on one group — and is kept only to
-// stress the append CAS path under contention.
 // ============================================================================
+
+// emptyWhenFull returns gc's frames to pool and empties it once it holds
+// MaxFramesPerGroup frames, as releaseCache does for an evicted group. Append
+// benchmarks call it each iteration so they keep measuring append rather than
+// its at-limit early return (which logs a warning per call). Single writer
+// only: two concurrent callers could Put the same frame twice.
+func emptyWhenFull(gc *groupCache, pool *FramePool) {
+	n := int(gc.count.Load())
+	if n < MaxFramesPerGroup {
+		return
+	}
+	for i := range n {
+		if f := gc.slots[i].Load(); f != nil {
+			pool.Put(f)
+		}
+	}
+	gc.resetForReuse()
+}
 
 // BenchmarkGroupCache_ReadFanOut measures N concurrent readers draining a
 // pre-filled cache — the production read hot path (many subscribers per group).
 // No writer, so no at-limit artifact; isolates how read cost scales with fan-out,
 // which is the regime a relay is designed for. This is the benchmark that
-// reflects real groupCache behavior; treat the multi-writer benchmarks as
-// supplemental.
+// reflects real groupCache behavior.
 func BenchmarkGroupCache_ReadFanOut(b *testing.B) {
 	frame := moqt.NewFrame(DefaultNewFrameCapacity)
 	frame.Write([]byte("fanout"))
@@ -90,78 +103,6 @@ func BenchmarkGroupCache_ReadFanOut(b *testing.B) {
 	}
 }
 
-func BenchmarkGroupCache_Next_HitRate(b *testing.B) {
-	gc := newGroupCache(1)
-
-	pool := NewFramePool(DefaultNewFrameCapacity)
-	frame := moqt.NewFrame(DefaultNewFrameCapacity)
-	frame.Write([]byte("test"))
-
-	// Pre-populate with 100 frames
-	for range 100 {
-		gc.append(frame, pool)
-	}
-
-	b.ResetTimer()
-	for range b.N {
-		_ = gc.next(50) // Access middle frame
-	}
-}
-
-// BenchmarkGroupCache_ConcurrentAppendAndNext is SYNTHETIC: it runs 10
-// concurrent writers, which does not match the production model (a single
-// ingress filler per group, appending frames in order). It is kept only to
-// stress the append copy-on-write CAS path under contention. For the realistic
-// 1-writer/N-reader access pattern, see BenchmarkGroupCache_ReadFanOut.
-func BenchmarkGroupCache_ConcurrentAppendAndNext(b *testing.B) {
-	const (
-		writers   = 10
-		readers   = 10
-		framesCap = 1024 // bound the working set so the slice can't grow unboundedly
-	)
-
-	b.Run("10writers_10readers", func(b *testing.B) {
-		pool := NewFramePool(DefaultNewFrameCapacity)
-		gc := newGroupCache(1)
-		frame := moqt.NewFrame(DefaultNewFrameCapacity)
-		frame.Write([]byte("test data"))
-
-		b.ResetTimer()
-		b.ReportAllocs()
-
-		// Work is scaled to b.N and divided across goroutines, so the reported
-		// ns/op reflects one operation (previously each goroutine ran b.N
-		// iterations, inflating the result by writers+readers).
-		var wg sync.WaitGroup
-		wg.Add(writers + readers)
-
-		for range writers {
-			go func() {
-				defer wg.Done()
-				for i := 0; i < b.N/writers; i++ {
-					gc.append(frame, pool)
-					// Reset periodically so the working set stays bounded at
-					// high b.N (append otherwise self-limits at MaxFramesPerGroup).
-					if i%framesCap == 0 {
-						gc.resetForReuse()
-					}
-				}
-			}()
-		}
-
-		for range readers {
-			go func() {
-				defer wg.Done()
-				for i := 0; i < b.N/readers; i++ {
-					_ = gc.next(i % 100)
-				}
-			}()
-		}
-
-		wg.Wait()
-	})
-}
-
 // ============================================================================
 // Group Ring Benchmarks
 // ============================================================================
@@ -170,6 +111,7 @@ func BenchmarkGroupRing_Reserve(b *testing.B) {
 	ring := newGroupRing(DefaultGroupCacheSize, DefaultFramePool)
 
 	b.ResetTimer()
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		cache := ring.reserve(moqt.GroupSequence(i))
 		ring.decrRef(cache)
@@ -216,32 +158,6 @@ func BenchmarkGroupRing_Fill_VariableSize(b *testing.B) {
 // ============================================================================
 // Broadcast Operation Benchmarks
 // ============================================================================
-
-// func BenchmarkTrackDistributor_Broadcast removed: subscribe/unsubscribe API replaced by broadcastNotify
-
-// BenchmarkTrackDistributor_Broadcast measures dist.broadcast() — the new-data
-// fan-out call — swept across subscriber counts. It replaces the pre-#332 O(N)
-// benchmark that sent on a per-subscriber channel slice under an RWMutex.
-// broadcast() is now a single broadcastNotify.notify() (atomic seq bump +
-// close-and-recreate), so ns/op must stay FLAT across the sweep — that flatness
-// is the invariant being guarded: if a future change re-introduces per-
-// subscriber work, ns/op will scale with N and benchstat will flag it. There
-// are no live waiter goroutines by design: close() is non-blocking and the wake
-// is async, so waiters would only add scheduler noise without changing the
-// measured call (the old benchmark made the same choice).
-func BenchmarkTrackDistributor_Broadcast(b *testing.B) {
-	for _, n := range []int{1, 10, 100, 1000} {
-		b.Run(fmt.Sprintf("%d_subscribers", n), func(b *testing.B) {
-			dist := &trackDistributor{}
-			dist.notify.init()
-			b.ResetTimer()
-			b.ReportAllocs()
-			for range b.N {
-				dist.broadcast()
-			}
-		})
-	}
-}
 
 // BenchmarkBroadcastNotify_Listen measures the cost of a single listen() — the
 // read-side primitive every egress goroutine calls on each wakeup (and that the
@@ -314,32 +230,10 @@ func BenchmarkBroadcastNotify_Notify(b *testing.B) {
 }
 
 // ============================================================================
-// Subscribe/Unsubscribe Benchmarks
-// ============================================================================
-
-// func BenchmarkTrackDistributor_SubscribeUnsubscribe removed: subscribe/unsubscribe API replaced by broadcastNotify
-
-// func BenchmarkTrackDistributor_SubscribeUnsubscribe_Parallel removed: subscribe/unsubscribe API replaced by broadcastNotify
-
-// ============================================================================
 // Memory Allocation Tracking Benchmarks
 // ============================================================================
 
-func BenchmarkMemAllocs_FramePool(b *testing.B) {
-	pool := NewFramePool(DefaultNewFrameCapacity)
-
-	b.ResetTimer()
-	b.ReportAllocs()
-
-	for range b.N {
-		frame := pool.Get()
-		pool.Put(frame)
-	}
-}
-
 func BenchmarkMemAllocs_GroupCache_Append(b *testing.B) {
-	const framesCap = 4096
-
 	pool := NewFramePool(DefaultNewFrameCapacity)
 	gc := newGroupCache(1)
 
@@ -349,25 +243,9 @@ func BenchmarkMemAllocs_GroupCache_Append(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		gc.append(frame, pool)
-		// groupCache.append grows frames without bound; trim periodically to
-		// bound memory without distorting the amortized allocs/op measurement.
-		if i%framesCap == 0 {
-			gc.resetForReuse()
-		}
-	}
-}
-
-func BenchmarkMemAllocs_GroupRing_Reserve(b *testing.B) {
-	ring := newGroupRing(DefaultGroupCacheSize, DefaultFramePool)
-
-	b.ResetTimer()
-	b.ReportAllocs()
-
-	for i := 0; i < b.N; i++ {
-		cache := ring.reserve(moqt.GroupSequence(i))
-		ring.decrRef(cache)
+		emptyWhenFull(gc, pool)
 	}
 }
 
@@ -375,18 +253,17 @@ func BenchmarkMemAllocs_GroupRing_Reserve(b *testing.B) {
 // Contention / Lock Pressure Benchmarks
 // ============================================================================
 
+// BenchmarkLockPressure_GroupCache runs one appender against N concurrent
+// readers of the same group: the relay's model of one ingest filler per group
+// fanned out to its subscribers.
 func BenchmarkLockPressure_GroupCache(b *testing.B) {
-	const framesCap = 512 // bound the working set so the slice can't grow unboundedly
-
 	tests := []struct {
 		name    string
-		writers int
 		readers int
 	}{
-		{"1w_1r", 1, 1},
-		{"1w_10r", 1, 10},
-		{"10w_10r", 10, 10},
-		{"1w_100r", 1, 100},
+		{"1w_1r", 1},
+		{"1w_10r", 10},
+		{"1w_100r", 100},
 	}
 
 	for _, tt := range tests {
@@ -402,21 +279,12 @@ func BenchmarkLockPressure_GroupCache(b *testing.B) {
 
 			var wg sync.WaitGroup
 
-			// Writers: work scales with b.N (previously a fixed iteration
-			// count made ns/op meaningless and ignored b.N).
-			for w := 0; w < tt.writers; w++ {
-				wg.Go(func() {
-					for i := 0; i < b.N/tt.writers; i++ {
-						gc.append(frame, pool)
-						// groupCache.append grows frames without bound; trim
-						// periodically (under the same lock append uses) to
-						// keep memory bounded at high b.N.
-						if i%framesCap == 0 {
-							gc.resetForReuse()
-						}
-					}
-				})
-			}
+			wg.Go(func() {
+				for range b.N {
+					gc.append(frame, pool)
+					emptyWhenFull(gc, pool)
+				}
+			})
 
 			// Readers: work scales with b.N, divided across readers.
 			for r := 0; r < tt.readers; r++ {
@@ -431,8 +299,6 @@ func BenchmarkLockPressure_GroupCache(b *testing.B) {
 		})
 	}
 }
-
-// func BenchmarkLockPressure_TrackDistributor_Subscribe removed: subscribe/unsubscribe API replaced by broadcastNotify
 
 // ============================================================================
 // Ring Contention Benchmarks
@@ -471,17 +337,15 @@ func BenchmarkGroupRing_ConcurrentReserveAndGet(b *testing.B) {
 			}
 
 			// Readers
-			for r := 0; r < tt.readers; r++ {
-				wg.Add(1)
-				go func(id int) {
-					defer wg.Done()
-					for i := 0; i < b.N/tt.readers; i++ {
-						cache := ring.get(ringPosition(i % ring.size))
-						if cache != nil {
+			for range tt.readers {
+				wg.Go(func() {
+					for range b.N / tt.readers {
+						// Pick up the newest group, as a subscriber does.
+						if cache := ring.get(ring.head()); cache != nil {
 							ring.decrRef(cache)
 						}
 					}
-				}(r)
+				})
 			}
 
 			wg.Wait()

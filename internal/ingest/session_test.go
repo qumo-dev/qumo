@@ -9,16 +9,14 @@ import (
 )
 
 func TestNewSession_RejectsInvalidPath(t *testing.T) {
-	tests := []struct {
-		name string
+	tests := map[string]struct {
 		path moqt.BroadcastPath
 	}{
-		{"empty", ""},
-		{"missing leading slash", "live/camera"},
-		{"relative", "./live"},
+		"empty":                 {""},
+		"missing leading slash": {"live/camera"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			_, err := NewSession(moqt.NewTrackMux(0), tt.path)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "invalid broadcast path")

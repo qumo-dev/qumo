@@ -94,7 +94,13 @@ func testClientQUIC() *quic.Config {
 // returns nil once a group arrives, or the error that refused it.
 func subscribe(t *testing.T, url string, clientCert *tls.Certificate, path moqt.BroadcastPath) error {
 	t.Helper()
-	sess := dialOver(t, url, clientCert, moqt.NewTrackMux(0))
+	return subscribeOn(t, dialOver(t, url, clientCert, moqt.NewTrackMux(0)), path)
+}
+
+// subscribeOn subscribes to testTrack at path over sess, and returns nil once
+// a group arrives, or the error that refused it.
+func subscribeOn(t *testing.T, sess *moqt.Session, path moqt.BroadcastPath) error {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tr, err := sess.Subscribe(ctx, path, testTrack, nil)

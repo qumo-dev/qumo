@@ -20,15 +20,9 @@ import (
 	"github.com/qumo-dev/qumo/token"
 )
 
-// newVerifier returns a Verifier trusting a fresh key, and the key.
-func newVerifier(tb testing.TB) (*auth.Verifier, token.SigningKey) {
-	tb.Helper()
-	return newVerifierPausing(tb)
-}
-
-// newVerifierPausing returns a Verifier trusting a fresh key that pauses
-// pause, and the key.
-func newVerifierPausing(tb testing.TB, pause ...token.Action) (*auth.Verifier, token.SigningKey) {
+// newVerifier returns a Verifier trusting a fresh key that pauses pause
+// (none by default), and the key.
+func newVerifier(tb testing.TB, pause ...token.Action) (*auth.Verifier, token.SigningKey) {
 	tb.Helper()
 	key, err := token.GenerateKey("")
 	require.NoError(tb, err)
@@ -71,7 +65,8 @@ func signPathAuth(tb testing.TB, key token.SigningKey, pub, sub string) string {
 }
 
 // A path_auth credential is read as the grant it amounts to: sub reads at its path and beneath
-// it, and pub, being publish, which sends through a relay, permits nothing.
+// it, and pub, being publish, which sends through a relay, permits nothing. It names no
+// subject, so it reads as no sender.
 func TestAuthorizer_PathAuth(t *testing.T) {
 	v, key := newVerifier(t)
 	other, err := token.GenerateKey("")
@@ -84,7 +79,6 @@ func TestAuthorizer_PathAuth(t *testing.T) {
 	tests := map[string]struct {
 		header      string
 		access      ingest.Access
-		wantSender  string
 		wantErr     bool
 		wantUnauthn bool
 	}{
@@ -115,7 +109,7 @@ func TestAuthorizer_PathAuth(t *testing.T) {
 
 			if !tt.wantErr {
 				require.NoError(t, err)
-				assert.Equal(t, tt.wantSender, sender)
+				assert.Empty(t, sender)
 				return
 			}
 			require.Error(t, err)
@@ -274,7 +268,7 @@ func TestAuthorizer_Patterns(t *testing.T) {
 // A key paused for publishing refuses creating tracks, and only that: the
 // same credential still reads, posts and redacts in the tracks there are.
 func TestAuthorizer_PausedKeyCreatesNothing(t *testing.T) {
-	v, key := newVerifierPausing(t, token.ActionPublish)
+	v, key := newVerifier(t, token.ActionPublish)
 	chat := ingest.Track{BroadcastPath: "/room/123/comments", TrackName: "chat"}
 	app := "Bearer " + sign(t, key, grantOn("room/123", []string{"/comments"},
 		token.ActionCreate, token.ActionPost, token.ActionSubscribe, token.ActionRedact))
@@ -331,7 +325,6 @@ func TestPublishedBeneath_Spellings(t *testing.T) {
 	tests := map[string]struct {
 		publish   string
 		broadcast string
-		wantErr   bool
 	}{
 		"a directory":          {publish: "/room/", broadcast: "/room/1"},
 		"a bare path":          {publish: "room", broadcast: "/room/1"},
@@ -342,7 +335,7 @@ func TestPublishedBeneath_Spellings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := publishedBeneath(tt.publish, nil)(r, ingest.Track{BroadcastPath: tt.broadcast, TrackName: "chat"}, ingest.Create)
 
-			assert.Equal(t, tt.wantErr, err != nil, "%v", err)
+			assert.NoError(t, err)
 		})
 	}
 }

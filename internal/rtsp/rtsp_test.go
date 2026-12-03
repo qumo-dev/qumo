@@ -5,197 +5,137 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadRequest(t *testing.T) {
-	tests := []struct {
-		name    string
+	tests := map[string]struct {
 		input   string
 		wantErr bool
 		check   func(*testing.T, *Request)
 	}{
-		{
-			name:    "valid without body",
-			input:   "OPTIONS rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq: 1\r\n\r\n",
-			wantErr: false,
+		"valid without body": {
+			input: "OPTIONS rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq: 1\r\n\r\n",
 			check: func(t *testing.T, req *Request) {
-				if req.Method != MethodOptions {
-					t.Errorf("expected MethodOptions, got %q", req.Method)
-				}
-				if req.URL.String() != "rtsp://example.com/media.mp4" {
-					t.Errorf("expected rtsp://example.com/media.mp4, got %q", req.URL.String())
-				}
-				if req.Proto != "RTSP/1.0" {
-					t.Errorf("expected RTSP/1.0, got %q", req.Proto)
-				}
-				if req.Header.Get("CSeq") != "1" {
-					t.Errorf("expected CSeq 1, got %q", req.Header.Get("CSeq"))
-				}
-				if req.Body != nil {
-					t.Errorf("expected nil body")
-				}
+				assert.Equal(t, MethodOptions, req.Method)
+				assert.Equal(t, "rtsp://example.com/media.mp4", req.URL.String())
+				assert.Equal(t, "RTSP/1.0", req.Proto)
+				assert.Equal(t, "1", req.Header.Get("CSeq"))
+				assert.Nil(t, req.Body)
 			},
 		},
-		{
-			name:    "valid with body",
-			input:   "ANNOUNCE rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 4\r\n\r\ntest",
-			wantErr: false,
+		"valid with body": {
+			input: "ANNOUNCE rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 4\r\n\r\ntest",
 			check: func(t *testing.T, req *Request) {
-				if req.Method != MethodAnnounce {
-					t.Errorf("expected MethodAnnounce, got %q", req.Method)
-				}
-				if req.Body == nil {
-					t.Fatalf("expected non-nil body")
-				}
+				assert.Equal(t, MethodAnnounce, req.Method)
+				require.NotNil(t, req.Body)
 				b, err := io.ReadAll(req.Body)
-				if err != nil {
-					t.Fatalf("failed to read body: %v", err)
-				}
-				if string(b) != "test" {
-					t.Errorf("expected body 'test', got %q", string(b))
-				}
+				require.NoError(t, err)
+				assert.Equal(t, "test", string(b))
 			},
 		},
-		{
-			name:    "malformed request line",
+		"malformed request line": {
 			input:   "OPTIONS rtsp://example.com/media.mp4\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "invalid URL",
+		"invalid URL": {
 			input:   "OPTIONS ://example.com/media.mp4 RTSP/1.0\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "malformed headers",
+		"malformed headers": {
 			input:   "OPTIONS rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq 1\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "invalid Content-Length",
+		"invalid Content-Length": {
 			input:   "ANNOUNCE rtsp://example.com/media.mp4 RTSP/1.0\r\nContent-Length: invalid\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "EOF",
+		"EOF": {
 			input:   "OPTIONS rtsp://example.com/media.mp4 RTSP/1.0\r\nCSeq: 1",
 			wantErr: true,
 		},
-		{
-			name:    "EOF before headers",
+		"EOF before headers": {
 			input:   "",
 			wantErr: true,
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := bufio.NewReader(strings.NewReader(tt.input))
-			req, err := ReadRequest(r)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ReadRequest() error = %v, wantErr %v", err, tt.wantErr)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			req, err := ReadRequest(bufio.NewReader(strings.NewReader(tt.input)))
+			if tt.wantErr {
+				assert.Error(t, err)
 				return
 			}
-			if err == nil && tt.check != nil {
-				tt.check(t, req)
-			}
+			require.NoError(t, err)
+			tt.check(t, req)
 		})
 	}
 }
 
 func TestReadResponse(t *testing.T) {
-	tests := []struct {
-		name    string
+	tests := map[string]struct {
 		input   string
 		wantErr bool
 		check   func(*testing.T, *Response)
 	}{
-		{
-			name:    "valid without body",
-			input:   "RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n",
-			wantErr: false,
+		"valid without body": {
+			input: "RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n",
 			check: func(t *testing.T, resp *Response) {
-				if resp.Proto != "RTSP/1.0" {
-					t.Errorf("expected RTSP/1.0, got %q", resp.Proto)
-				}
-				if resp.StatusCode != 200 {
-					t.Errorf("expected 200, got %d", resp.StatusCode)
-				}
-				if resp.Status != "200 OK" {
-					t.Errorf("expected 200 OK, got %q", resp.Status)
-				}
-				if resp.Header.Get("CSeq") != "1" {
-					t.Errorf("expected CSeq 1, got %q", resp.Header.Get("CSeq"))
-				}
-				if resp.Body != nil {
-					t.Errorf("expected nil body")
-				}
+				assert.Equal(t, "RTSP/1.0", resp.Proto)
+				assert.Equal(t, 200, resp.StatusCode)
+				assert.Equal(t, "200 OK", resp.Status)
+				assert.Equal(t, "1", resp.Header.Get("CSeq"))
+				assert.Nil(t, resp.Body)
 			},
 		},
-		{
-			name:    "valid with body",
-			input:   "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 4\r\n\r\ntest",
-			wantErr: false,
+		"valid with body": {
+			input: "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 4\r\n\r\ntest",
 			check: func(t *testing.T, resp *Response) {
-				if resp.StatusCode != 200 {
-					t.Errorf("expected 200, got %d", resp.StatusCode)
-				}
-				if resp.Body == nil {
-					t.Fatalf("expected non-nil body")
-				}
+				assert.Equal(t, 200, resp.StatusCode)
+				require.NotNil(t, resp.Body)
 				b, err := io.ReadAll(resp.Body)
-				if err != nil {
-					t.Fatalf("failed to read body: %v", err)
-				}
-				if string(b) != "test" {
-					t.Errorf("expected body 'test', got %q", string(b))
-				}
+				require.NoError(t, err)
+				assert.Equal(t, "test", string(b))
 			},
 		},
-		{
-			name:    "malformed response line",
+		"malformed response line": {
 			input:   "RTSP/1.0\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "invalid status code",
+		"invalid status code": {
 			input:   "RTSP/1.0 OK OK\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "malformed headers",
+		"malformed headers": {
 			input:   "RTSP/1.0 200 OK\r\nCSeq 1\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "invalid Content-Length",
+		"invalid Content-Length": {
 			input:   "RTSP/1.0 200 OK\r\nContent-Length: invalid\r\n\r\n",
 			wantErr: true,
 		},
-		{
-			name:    "EOF",
+		"EOF": {
 			input:   "RTSP/1.0 200 OK\r\nCSeq: 1",
 			wantErr: true,
 		},
-		{
-			name:    "EOF before headers",
+		"EOF before headers": {
 			input:   "",
 			wantErr: true,
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := bufio.NewReader(strings.NewReader(tt.input))
-			// Passing nil as the original Request for simplicity in this test
-			resp, err := ReadResponse(r, nil)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ReadResponse() error = %v, wantErr %v", err, tt.wantErr)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp, err := ReadResponse(bufio.NewReader(strings.NewReader(tt.input)), nil)
+			if tt.wantErr {
+				assert.Error(t, err)
 				return
 			}
-			if err == nil && tt.check != nil {
-				tt.check(t, resp)
-			}
+			require.NoError(t, err)
+			tt.check(t, resp)
 		})
 	}
 }

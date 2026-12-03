@@ -130,22 +130,23 @@ func sessionReq(event, jwt string) Request {
 	return Request{ID: "s1", Event: event, Transport: TransportWebTransport, Path: "/", Query: q}
 }
 
+// statusOf is the HTTP status a client gets for an Authorize, Ticket or
+// FirstTicket error: 200 for none.
 func statusOf(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	if r, ok := errors.AsType[RefusedError](err); ok {
-		return r.Status
-	}
-	return http.StatusServiceUnavailable
+	return RefusalStatus(err)
 }
 
 func TestVerifier_Grant(t *testing.T) {
 	k := genKey(t, "acme/app")
 	v := verifierWith(t, keySetJSON(t, []token.SigningKey{k}), time.Now())
+	granted := pathGrant("acme/app/live", "acme/app")
 
-	g, err := v.Authorize(context.Background(), sessionReq(EventConnect, sign(t, k, pathGrant("acme/app/live", "acme/app"))))
+	g, err := v.Authorize(context.Background(), sessionReq(EventConnect, sign(t, k, granted)))
 	require.NoError(t, err)
+	assert.Equal(t, granted, g.Token(), "the token's grant, unchanged, MoQ grant included")
 	assert.True(t, g.Allows(token.ActionPublish, moqt.BroadcastPath("/acme/app/live/room1")))
 	assert.False(t, g.Allows(token.ActionPublish, moqt.BroadcastPath("/acme/app/other")))
 	assert.True(t, g.Allows(token.ActionSubscribe, moqt.BroadcastPath("/acme/app/other")))
@@ -795,7 +796,7 @@ func TestVerifier_Ticket(t *testing.T) {
 			require.NotNil(t, g)
 			assert.Equal(t, tt.keyID, g.KeyID())
 			assert.WithinDuration(t, time.Now().Add(10*time.Minute), g.Expires(), 2*time.Second)
-			assert.Equal(t, tt.ticket, g.grant)
+			assert.Equal(t, tt.ticket, g.Token())
 		})
 	}
 }
@@ -902,33 +903,6 @@ func TestVerifier_Ticket_PublishingPromotesAViewer(t *testing.T) {
 		"what it moved since it was last counted as a viewer")
 }
 
-// A verified grant's MoQ grant is its token's, unchanged.
-func TestVerifier_GrantMoQ(t *testing.T) {
-	k := genKey(t, "acme/app")
-	v := verifierWith(t, keySetJSON(t, []token.SigningKey{k}), time.Now())
-
-	g, err := v.Authorize(context.Background(), sessionReq(EventConnect, sign(t, k, pathGrant("", "acme/app"))))
-
-	require.NoError(t, err)
-	assert.Equal(t, moqt.Grant{Root: "/acme/app/", Subscribe: []string{"/"}}, g.Token().Grant)
-}
-
-// Any token admits a session and is a ticket on a live one alike: what it
-// is for is where it is presented.
-func TestVerifier_TokenAdmitsAndIsATicket(t *testing.T) {
-	k := genKey(t, "acme/app")
-	v := verifierWith(t, keySetJSON(t, []token.SigningKey{k}), time.Now())
-	jwt := sign(t, k, token.Grant{Root: "/acme/app/room/42/", Subscribe: []string{"/"}})
-
-	_, err := v.Authorize(context.Background(), sessionReq(EventConnect, jwt))
-	require.NoError(t, err, "at connect")
-	_, err = v.Authorize(context.Background(), sessionReq(EventRevalidate, jwt))
-	require.NoError(t, err, "at revalidate")
-	g, err := v.Ticket(jwt, k.ID, false)
-	require.NoError(t, err, "on a live session")
-	assert.Equal(t, "/acme/app/room/42/", g.grant.Root)
-}
-
 // A session that connects with no credential is admitted anonymous and
 // granted nothing, at connect and at each revalidate; one that connects with
 // an empty credential is refused, as any credential that does not verify.
@@ -1013,7 +987,7 @@ func TestVerifier_FirstTicket(t *testing.T) {
 			}
 			require.NotNil(t, g)
 			assert.Equal(t, tt.key.ID, g.KeyID())
-			assert.Equal(t, tt.ticket, g.grant)
+			assert.Equal(t, tt.ticket, g.Token())
 		})
 	}
 }
@@ -1029,11 +1003,13 @@ func TestUsageReporter_OpenAfterClose(t *testing.T) {
 	r.close("s1", Bytes{}, "closed")
 	r.open("s1", usageSession{kid: "k1", publishes: true})
 	r.publishing("s1")
+	require.NoError(t, r.flush(context.Background()))
 
-	assert.Empty(t, r.sessions, "an open after the close is ignored")
-	assert.Empty(t, r.events)
+	assert.Empty(t, sink.received(), "an open after the close is ignored: no session_open")
+	assert.False(t, r.close("s1", Bytes{}, "closed"), "the session isn't known")
 
 	now = now.Add(sessionGrace + time.Second)
 	r.forgetStale()
-	assert.Empty(t, r.closed, "a closed session is forgotten as a stale one is")
+	r.open("s1", usageSession{kid: "k1", publishes: true})
+	assert.True(t, r.close("s1", Bytes{}, "closed"), "a closed session is forgotten as a stale one is")
 }

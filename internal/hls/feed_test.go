@@ -17,35 +17,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// groupInfo places a group at the media time the caller has accumulated, so a
-// dropped MoQ group (a gappy sequence) leaves no hole in the timeline. The
-// sequence is the group's identity; the epoch is stamped by the writer.
+// groupInfo places a group at the media time the caller has accumulated, not
+// at one derived from the gappy producer sequence. The sequence is the group's
+// identity; the epoch is stamped by the writer.
 func Test_groupInfo(t *testing.T) {
 	now := time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)
 	const du int64 = 180000 // two seconds at 90 kHz
 
-	tests := map[string]struct {
-		seq       int64
-		mediaTime int64
-	}{
-		"first group":  {seq: 5, mediaTime: 0},
-		"second group": {seq: 6, mediaTime: 180000},
-		"gappy seq":    {seq: 99, mediaTime: 360000},
-	}
+	got := groupInfo(99, 360000, du, 30, now)
 
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			got := groupInfo(uint64(tt.seq), tt.mediaTime, du, 30, now)
-
-			assert.Equal(t, ledger.NewGroupID(0, uint64(tt.seq)), got.ID,
-				"the producer sequence is the identity; the epoch is stamped by the writer")
-			assert.Equal(t, tt.mediaTime, got.MediaTime,
-				"media time is the caller's running total, not the gappy producer sequence")
-			assert.Equal(t, du, got.Duration)
-			assert.Equal(t, now.UnixNano(), got.Wallclock)
-			assert.Equal(t, uint64(30), got.ObjectCount)
-		})
-	}
+	assert.Equal(t, ledger.NewGroupID(0, 99), got.ID,
+		"the producer sequence is the identity; the epoch is stamped by the writer")
+	assert.Equal(t, int64(360000), got.MediaTime,
+		"media time is the caller's running total, not the gappy producer sequence")
+	assert.Equal(t, du, got.Duration)
+	assert.Equal(t, now.UnixNano(), got.Wallclock)
+	assert.Equal(t, uint64(30), got.ObjectCount)
 }
 
 // packagerForTrack needs a picture size to describe the track; a catalog that
@@ -179,14 +166,16 @@ func validGroupBodies(base, step uint64, n int) [][]byte {
 // time accumulated so far, so the fragments land in order without gaps.
 func TestFeedMedia_AppendsEachGroupAdvancingMediaTime(t *testing.T) {
 	appender := &fakeAppender{}
-	sub := &fakeSubscriber{feeder: &fakeFeeder{groups: []acceptResult{
+	feeder := &fakeFeeder{groups: []acceptResult{
 		{group: &fakeGroup{seq: 0, bodies: validGroupBodies(0, 33_333, 30)}},
 		{group: &fakeGroup{seq: 1, bodies: validGroupBodies(1_000_000, 33_333, 30)}},
 		{group: &fakeGroup{seq: 2, bodies: validGroupBodies(2_000_000, 33_333, 30)}},
-	}, tail: errFeederDone}}
+	}, tail: errFeederDone}
+	sub := &fakeSubscriber{feeder: feeder}
 
 	err := feedMedia(context.Background(), sub, testMediaInfo(t), appender, &liveness{}, feedCfg())
 	assert.ErrorIs(t, err, errFeederDone, "the feeder's terminal error ends the feed")
+	assert.True(t, feeder.closed, "the subscription is released when the feed ends")
 
 	require.Len(t, appender.appended, 3, "every valid group is committed")
 	assert.Equal(t, int64(0), appender.appended[0].MediaTime, "the first group starts at the timeline origin")
@@ -197,20 +186,21 @@ func TestFeedMedia_AppendsEachGroupAdvancingMediaTime(t *testing.T) {
 	}
 }
 
-// A group whose frames are not LOC is skipped, not fatal — and it advances the
-// timeline by nothing, so the next group continues where the last good one left off.
-func TestFeedMedia_SkipsGroupThatFailsToDecode(t *testing.T) {
+// A group whose stream breaks mid-read is skipped, not fatal — and it advances
+// the timeline by nothing, so the next group continues where the last good one
+// left off.
+func TestFeedMedia_SkipsGroupThatFailsToRead(t *testing.T) {
 	appender := &fakeAppender{}
 	sub := &fakeSubscriber{feeder: &fakeFeeder{groups: []acceptResult{
 		{group: &fakeGroup{seq: 0, bodies: validGroupBodies(0, 33_333, 30)}},
-		{group: &fakeGroup{seq: 1, bodies: [][]byte{{}}}}, // truncated LOC → drainGroup fails
+		{group: &fakeGroup{seq: 1, bodies: validGroupBodies(1_000_000, 33_333, 3), readErr: errors.New("stream reset")}},
 		{group: &fakeGroup{seq: 2, bodies: validGroupBodies(2_000_000, 33_333, 30)}},
 	}, tail: errFeederDone}}
 
 	err := feedMedia(context.Background(), sub, testMediaInfo(t), appender, &liveness{}, feedCfg())
 	assert.ErrorIs(t, err, errFeederDone)
 
-	require.Len(t, appender.appended, 2, "the undecodable group is skipped; the rest are committed")
+	require.Len(t, appender.appended, 2, "the broken group is skipped; the rest are committed")
 	assert.Equal(t, uint64(0), appender.appended[0].ID.Sequence())
 	assert.Equal(t, uint64(2), appender.appended[1].ID.Sequence())
 	prev, cur := appender.appended[0], appender.appended[1]
@@ -412,11 +402,7 @@ func TestFeedMedia_StoresFramesAsReceived(t *testing.T) {
 	assert.ErrorIs(t, err, errFeederDone)
 
 	require.Len(t, appender.payloads, 1)
-	var got []frame
-	for f, err := range allFrames(appender.payloads[0]) {
-		require.NoError(t, err)
-		got = append(got, f)
-	}
+	got := collectFrames(t, appender.payloads[0])
 	require.Len(t, got, 4)
 	for i, f := range got {
 		assert.Equal(t, uint64(i*3), f.Timestamp, "frame %d keeps its moq-lite timestamp", i)

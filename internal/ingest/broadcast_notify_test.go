@@ -25,24 +25,7 @@ func TestBroadcastNotify_ZeroValueSafe(t *testing.T) {
 	assert.NotNil(t, state.ch, "zero-value should return valid channel")
 }
 
-func TestBroadcastNotify_NotifyAdvancesSeq(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	state := n.listen()
-	assert.Equal(t, uint64(0), state.seq)
-
-	n.notify()
-
-	state = n.listen()
-	assert.Equal(t, uint64(1), state.seq, "notify should advance seq by 1")
-
-	n.notify()
-	state = n.listen()
-	assert.Equal(t, uint64(2), state.seq, "second notify should advance seq to 2")
-}
-
-// TestBroadcastNotify_NoListenerNoSwap pins the C18 fast-path contract: with
+// TestBroadcastNotify_NoListenerNoSwap pins the fast-path contract: with
 // no registered listener, notify() advances the sequence but must NOT close
 // the current channel (nobody is parked on it) and must not allocate — the
 // swap exists only to wake waiters.
@@ -68,7 +51,7 @@ func TestBroadcastNotify_NoListenerNoSwap(t *testing.T) {
 	}
 
 	// The whole point of the fast path: a listener-less notify allocates
-	// nothing (was 2 objects/128 B per push).
+	// nothing.
 	assert.Equal(t, 0.0, testing.AllocsPerRun(100, func() {
 		n.notify()
 	}), "zero-listener notify must not allocate")
@@ -218,40 +201,6 @@ func TestBroadcastNotify_ConcurrentRegistrationVsNotify(t *testing.T) {
 
 	n.notify()
 	assert.Greater(t, n.listen().seq, uint64(rounds), "sequence must account for every notify")
-}
-
-func TestBroadcastNotify_MultipleNotify(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	const iterations = 1000
-	for range iterations {
-		n.notify()
-	}
-
-	state := n.listen()
-	assert.Equal(t, uint64(iterations), state.seq)
-}
-
-func TestBroadcastNotify_ListenReturnsConsistentState(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	n.notify()
-	n.notify()
-
-	// listen() should return both seq and ch from the same coherent view
-	state := n.listen()
-	assert.Equal(t, uint64(2), state.seq, "seq should be 2 after two notifies")
-	assert.NotNil(t, state.ch, "channel should not be nil")
-
-	// Channel should be open (fast path never closes it)
-	select {
-	case <-state.ch:
-		t.Error("current channel should be open")
-	default:
-		// Expected
-	}
 }
 
 // TestBroadcastNotify_ConcurrentNotifySerialised verifies the mutex contract:

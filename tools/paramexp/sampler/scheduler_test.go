@@ -24,7 +24,7 @@ func schedEnc3(t *testing.T) (*experiment.Encoder, experiment.ParamSpace) {
 	return enc, space
 }
 
-func TestStatic_LHSThenAdaptiveThenEOF(t *testing.T) {
+func TestStatic_LHSThenEOFWithoutObservations(t *testing.T) {
 	enc, space := schedEnc3(t)
 	s := &StaticScheduler{LHSn: 6, AdaptiveRounds: 2, AdaptiveN: 4}
 

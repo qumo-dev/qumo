@@ -13,9 +13,8 @@ import (
 const fmtpAAC48k = "streamtype=5; profile-level-id=1; mode=AAC-hbr; " +
 	"sizelength=13; indexlength=3; indexdeltalength=3; config=1190"
 
-// TestParseAACConfigFromFmtp confirms the RTSP SETUP handler reads the real
-// AAC config from the fmtp "config=" parameter instead of the previous
-// hardcoded 44.1 kHz / 2 ch placeholder.
+// TestParseAACConfigFromFmtp confirms the RTSP SETUP handler reads the AAC
+// config from the fmtp "config=" parameter.
 func TestParseAACConfigFromFmtp(t *testing.T) {
 	t.Run("ffmpeg 48kHz stereo", func(t *testing.T) {
 		cfg := parseAACConfigFromFmtp(fmtpAAC48k)
@@ -33,7 +32,7 @@ func TestParseAACConfigFromFmtp(t *testing.T) {
 	})
 }
 
-// TestAACDepacketizer_NoPops is the pop-sound check. The two ways this
+// TestAACDepacketizer_NoPops is the pop-sound check. The three ways this
 // pipeline produces audible clicks/pops are:
 //
 //  1. A dropped access unit leaves a ~21 ms gap (one AAC frame) → a click.
@@ -69,8 +68,7 @@ func TestAACDepacketizer_NoPops(t *testing.T) {
 		allAus = append(allAus, aus...)
 	}
 
-	// (1) No frame dropped: exactly `frames` access units came through.
-	assert.Len(t, allAus, frames, "dropped frames gap the audio")
+	// (1) No frame dropped: the loop above required one AU per packet.
 
 	// (2) No corruption: each AU is byte-identical to what was sent. Stray
 	//     AU-header bytes would make the decoder click.

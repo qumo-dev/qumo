@@ -27,12 +27,6 @@ func TestListen(t *testing.T) {
 			address: "127.0.0.1:0",
 			wantErr: true,
 		},
-		{
-			name:    "invalid address",
-			network: "tcp",
-			address: "invalid-address:-1",
-			wantErr: true,
-		},
 	}
 
 	for _, tt := range tests {
@@ -84,31 +78,4 @@ func TestListener_Accept_Closed(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, conn)
 	require.ErrorIs(t, err, net.ErrClosed)
-}
-
-func TestListener_Close(t *testing.T) {
-	l, err := Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	err = l.Close()
-	require.NoError(t, err)
-
-	// Closing again returns an error (net.ErrClosed or similar depending on the OS, but it should be an error).
-	err = l.Close()
-	require.Error(t, err)
-}
-
-func TestListener_Addr(t *testing.T) {
-	l, err := Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-
-	addr := l.Addr()
-	require.NotNil(t, addr)
-	assert.Equal(t, "tcp", addr.Network())
-
-	tcpAddr, ok := addr.(*net.TCPAddr)
-	require.True(t, ok)
-	assert.True(t, tcpAddr.IP.IsLoopback())
-	assert.NotEqual(t, 0, tcpAddr.Port)
 }

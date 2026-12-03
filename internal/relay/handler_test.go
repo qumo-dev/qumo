@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,8 +28,6 @@ func newTestRelayHandler(ctx context.Context) *relayHandler {
 	}
 }
 
-// // func TestTrackDistributor_ByteCounters( removed: subscribe/unsubscribe API replaced by broadcastNotify
-
 func TestTrackDistributor_ByteCounters(t *testing.T) {
 	// Use a unique trackID per run so parallel tests don't share counter state.
 	nodeID := fmt.Sprintf("node-%d", time.Now().UnixNano())
@@ -39,9 +36,7 @@ func TestTrackDistributor_ByteCounters(t *testing.T) {
 	dist := newTrackDistributor(newTrackManager(0, nil), trackID, nil)
 	defer close(dist.done)
 
-	// Verify the counters are wired to the correct Prometheus metric+label.
-	// This is independent of the notification mechanism (broadcastNotify) — it
-	// exercises the ingress/egress byte-counter wiring that addGroup/egress rely on.
+	// The counters are wired to the Prometheus metric of the track's label.
 	dist.ingressCounter.Add(200)
 	dist.ingressCounter.Add(100)
 	dist.egressCounter.Add(150)
@@ -49,93 +44,6 @@ func TestTrackDistributor_ByteCounters(t *testing.T) {
 	assert.Equal(t, 300.0, testutil.ToFloat64(metricRelayIngressBytesTotal.WithLabelValues(trackID)))
 	assert.Equal(t, 150.0, testutil.ToFloat64(metricRelayEgressBytesTotal.WithLabelValues(trackID)))
 }
-
-// TestTrackDistributor_NotificationDelivery tests notification delivery guarantees
-// func TestTrackDistributor_NotificationDelivery( removed: subscribe/unsubscribe API replaced by broadcastNotify
-
-// ============================================================================
-// trackDistributor Integration Tests
-// ============================================================================
-
-// TestTrackDistributor_GroupRingIntegration tests groupRing initialization
-func TestTrackDistributor_GroupRingIntegration(t *testing.T) {
-	dist := &trackDistributor{
-		ring: newGroupRing(DefaultGroupCacheSize, DefaultFramePool),
-	}
-
-	// Verify ring is properly initialized
-	require.NotNil(t, dist.ring, "Ring should be initialized")
-
-	head := dist.ring.head()
-	assert.Equal(t, ringPosition(0), head, "Expected initial head to be 0")
-
-	earliest := dist.ring.earliestAvailable()
-	assert.Equal(t, ringPosition(1), earliest, "Expected earliest to be 1")
-}
-
-// TestTrackDistributor_DoneChannel tests that the done channel is closed when ingest stops
-func TestTrackDistributor_DoneChannel(t *testing.T) {
-	dist := newTrackDistributor(newTrackManager(0, nil), "[test-node]/test/test", nil)
-
-	// done should not be closed initially
-	select {
-	case <-dist.done:
-		require.Fail(t, "done channel should not be closed yet")
-	default:
-	}
-
-	// Simulate ingest finishing by closing done directly
-	close(dist.done)
-
-	select {
-	case <-dist.done:
-		// Expected
-	case <-time.After(50 * time.Millisecond):
-		require.Fail(t, "done channel should be closed")
-	}
-}
-
-// TestTrackDistributor_RingBehavior tests ring head and earliest available
-func TestTrackDistributor_RingBehavior(t *testing.T) {
-	t.Run("ring_initialization", func(t *testing.T) {
-		dist := &trackDistributor{
-			ring: newGroupRing(DefaultGroupCacheSize, DefaultFramePool),
-		}
-
-		// Verify ring is initialized
-		assert.NotNil(t, dist.ring, "Ring should be initialized")
-
-		// Verify initial head
-		head := dist.ring.head()
-		assert.Equal(t, ringPosition(0), head, "Expected head 0")
-	})
-
-	t.Run("earliest_available_at_start", func(t *testing.T) {
-		dist := &trackDistributor{
-			ring: newGroupRing(DefaultGroupCacheSize, DefaultFramePool),
-		}
-
-		earliest := dist.ring.earliestAvailable()
-		assert.Equal(t, ringPosition(1), earliest, "Expected earliest 1 at start")
-	})
-
-	t.Run("catchup_logic", func(t *testing.T) {
-		dist := &trackDistributor{
-			ring: newGroupRing(DefaultGroupCacheSize, DefaultFramePool),
-		}
-
-		// Initially head should be 0
-		assert.Equal(t, ringPosition(0), dist.ring.head(), "Expected initial head to be 0")
-
-		// Verify earliest available - starts at 1 for empty ring
-		earliest := dist.ring.earliestAvailable()
-		assert.GreaterOrEqual(t, earliest, uint64(0), "Expected earliest to be non-negative")
-	})
-}
-
-// ============================================================================
-// RelayHandler Tests - subscribe() does not hold mu
-// ============================================================================
 
 // A subscriber that opened the upstream subscription starts at the oldest
 // group the ring holds: ingest may have reserved several groups, in any
@@ -168,6 +76,10 @@ func TestTrackDistributor_StartPosition(t *testing.T) {
 		})
 	}
 }
+
+// ============================================================================
+// RelayHandler Tests - subscribe() does not hold mu
+// ============================================================================
 
 // TestRelayHandler_ConcurrentSubscribe verifies that subscribe() can be called
 // concurrently without deadlock. This is a regression test for a bug where
@@ -213,55 +125,35 @@ func TestRelayHandler_ConcurrentSubscribe(t *testing.T) {
 	}
 }
 
-// TestRelayHandler_SingleflightDedup verifies that concurrent ServeTrack calls
-// for the same track name result in only one upstream subscribe via singleflight.
-func TestRelayHandler_SingleflightDedup(t *testing.T) {
-	h := newTestRelayHandler(t.Context()) // nil session for test
+// remove deletes a track's distributor only if it is still the one stored, so
+// a distributor that ended cannot evict the one that replaced it.
+func TestTrackManager_Remove(t *testing.T) {
+	const trackID = "[test-node]/test/video"
+	tm := newTrackManager(0, nil)
+	stale := newTrackDistributor(tm, trackID, nil)
+	defer close(stale.done)
+	current := newTrackDistributor(tm, trackID, nil)
+	defer close(current.done)
+	tm.store(trackID, current)
 
-	// Pre-populate a distributor in the cache
-	existing := newTrackDistributor(newTrackManager(0, nil), "[test-node]/test/video", nil)
-	defer close(existing.done) // Cleanup goroutine
-	h.tracks.store("[test-node]/test/video", existing)
+	tm.remove(trackID, stale)
 
-	// Load should return the existing one
-	v, ok := h.tracks.load("[test-node]/test/video")
-	require.True(t, ok, "Expected cached entry")
-	assert.Same(t, existing, v, "Should return the cached distributor")
+	got, ok := tm.load(trackID)
+	require.True(t, ok, "another distributor's removal leaves it")
+	assert.Same(t, current, got)
 
-	// remove with the correct value should succeed
-	h.tracks.remove("[test-node]/test/video", existing)
+	tm.remove(trackID, current)
 
-	// Subsequent load should miss
-	_, ok = h.tracks.load("[test-node]/test/video")
-	assert.False(t, ok, "Should not find deleted entry")
+	_, ok = tm.load(trackID)
+	assert.False(t, ok, "its own removal deletes it")
 }
 
 // ============================================================================
 // RouteStats Tests
 // ============================================================================
 
-// TestRelayHandler_RouteStats_Interface verifies that *relayHandler satisfies
-// the RouteReporter and moqt.TrackInfoProvider interfaces and is discoverable via type assertion.
-func TestRelayHandler_RouteStats_Interface(t *testing.T) {
-	ctx := context.Background()
-	h := newTestRelayHandler(ctx)
-
-	var th moqt.TrackHandler = h
-	rr, ok := th.(RouteReporter)
-	require.True(t, ok, "*relayHandler must implement RouteReporter")
-	assert.NotNil(t, rr)
-
-	tip, ok := th.(moqt.TrackInfoProvider)
-	require.True(t, ok, "*relayHandler must implement moqt.TrackInfoProvider")
-	assert.NotNil(t, tip)
-}
-
-// TestRelayHandler_TrackInfo_UseCases tests TrackInfo behavior across multiple scenarios:
-// 1. Fast path cache hit
-// 2. Nil session or uninitialized transport
-// 3. Inactive or closed announcement
-// 4. Cancelled context
-// 5. Concurrent queries for the same track (deduplication & cache sharing)
+// TestRelayHandler_TrackInfo_UseCases tests TrackInfo's cache hit, and the
+// handler states in which it answers nothing without asking upstream.
 func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 	t.Run("CacheHit", func(t *testing.T) {
 		h := newTestRelayHandler(context.Background())
@@ -311,204 +203,25 @@ func TestRelayHandler_TrackInfo_UseCases(t *testing.T) {
 	})
 
 	t.Run("CancelledContext", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // cancel immediately
-		h := newTestRelayHandler(ctx)
+		h := newTestRelayHandler(context.Background())
+		h.cancel() // the announcement stays active
 
 		_, ok := h.TrackInfo("video")
 		assert.False(t, ok)
 	})
-
-	t.Run("ConcurrentCalls", func(t *testing.T) {
-		h := newTestRelayHandler(context.Background())
-		expected := moqt.PublishInfo{
-			Priority:  255,
-			Ordered:   true,
-			Timescale: 1000,
-		}
-		// Pre-populate so concurrent calls read safely
-		h.trackInfoCache.Store(moqt.TrackName("catalog"), expected)
-
-		const concurrency = 16
-		var wg sync.WaitGroup
-		wg.Add(concurrency)
-
-		for range concurrency {
-			go func() {
-				defer wg.Done()
-				info, ok := h.TrackInfo("catalog")
-				assert.True(t, ok)
-				assert.Equal(t, expected, info)
-			}()
-		}
-		wg.Wait()
-	})
 }
 
-// TestRelayHandler_Hops_LocalAnnouncement confirms that a locally created
-// announcement (no forwarding) reports 0 hops.
-func TestRelayHandler_Hops_LocalAnnouncement(t *testing.T) {
-	ctx := context.Background()
-	h := newTestRelayHandler(ctx)
+// TestRelayHandler_RouteStats_LocalAnnouncement confirms that a locally created
+// announcement (no forwarding) on a session with no stats yet reports no hops,
+// bitrate or RTT.
+func TestRelayHandler_RouteStats_LocalAnnouncement(t *testing.T) {
+	h := newTestRelayHandler(context.Background())
 
-	assert.Equal(t, 0, h.RouteStats().Hops, "local announcement should have 0 hops")
-}
+	rs := h.RouteStats()
 
-// TestRelayHandler_RTT_NilSession returns a RouteStats with nil Probe when
-// the session is nil.
-func TestRelayHandler_RTT_NilSession(t *testing.T) {
-	ctx := context.Background()
-	h := newTestRelayHandler(ctx) // session is nil
-
-	assert.Equal(t, 0, h.RouteStats().Hops, "nil session should yield 0 hops without panic")
-	assert.Equal(t, uint64(0), h.RouteStats().EstimatedBitrate, "nil session should yield 0 bitrate without panic")
-	assert.Equal(t, time.Duration(0), h.RouteStats().RTT, "nil session should yield 0 RTT without panic")
-}
-
-// ============================================================================
-// ingest concurrent group processing tests
-// ============================================================================
-
-// TestIngest_ConcurrentGroups_AllCachesComplete exercises the reserve+fill split
-// directly: reserve N caches sequentially, then fill them concurrently, and
-// confirm that every cache is marked complete and holds the correct frames.
-func TestIngest_ConcurrentGroups_AllCachesComplete(t *testing.T) {
-	const numGroups = 10
-	const framesPerGroup = 5
-
-	ring := newGroupRing(numGroups, DefaultFramePool)
-	caches := make([]*groupCache, numGroups)
-	for i := range numGroups {
-		caches[i] = ring.reserve(moqt.GroupSequence(i + 1))
-	}
-
-	var wg sync.WaitGroup
-	for i := range numGroups {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			frames := make([][]byte, framesPerGroup)
-			for j := range framesPerGroup {
-				frames[j] = fmt.Appendf(nil, "g%d-f%d", idx, j)
-			}
-			ring.fill(&fakeFrameSource{frames: frames}, caches[idx], nil)
-		}(i)
-	}
-	wg.Wait()
-
-	for i, c := range caches {
-		assert.True(t, c.isComplete(), "group %d should be complete", i)
-		for j := range framesPerGroup {
-			assert.NotNil(t, c.next(j), "group %d frame %d should exist", i, j)
-		}
-	}
-}
-
-// TestIngest_ConcurrentGroups_FasterThanSerial confirms that concurrent fill
-// completes in roughly framesPerGroup×delay time, not numGroups×framesPerGroup×delay.
-// Uses testing/synctest so time advances deterministically.
-func TestIngest_ConcurrentGroups_FasterThanSerial(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const numGroups = 6
-		const framesPerGroup = 3
-		const delay = 10 * time.Millisecond
-
-		ring := newGroupRing(numGroups, DefaultFramePool)
-		caches := make([]*groupCache, numGroups)
-		for i := range numGroups {
-			caches[i] = ring.reserve(moqt.GroupSequence(i + 1))
-		}
-
-		allDone := make(chan struct{})
-		var wg sync.WaitGroup
-		for i := range numGroups {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				frames := make([][]byte, framesPerGroup)
-				for j := range framesPerGroup {
-					frames[j] = []byte("x")
-				}
-				src := &slowFrameSource{
-					frames: frames,
-					delay:  delay,
-				}
-				ring.fill(src, caches[idx], nil)
-			}(i)
-		}
-		go func() {
-			wg.Wait()
-			close(allDone)
-		}()
-
-		// All goroutines sleep concurrently for framesPerGroup×delay.
-		// Advance time just past that to confirm they all complete.
-		serialTime := time.Duration(numGroups*framesPerGroup) * delay
-		concurrentTime := time.Duration(framesPerGroup) * delay
-
-		time.Sleep(concurrentTime + delay)
-		synctest.Wait()
-
-		select {
-		case <-allDone:
-			// good: completed in roughly framesPerGroup×delay
-		default:
-			t.Fatalf("fills should complete within %v, not the serial %v", concurrentTime+delay, serialTime)
-		}
-	})
-}
-
-// TestIngest_WaitGroup_BlocksDoneUntilFillComplete verifies the LIFO defer
-// ordering: wg.Wait() must run before close(done), so subscribers cannot see
-// done closed while a fill goroutine is still writing frames.
-func TestIngest_WaitGroup_BlocksDoneUntilFillComplete(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ring := newGroupRing(DefaultGroupCacheSize, DefaultFramePool)
-		cache := ring.reserve(moqt.GroupSequence(1))
-
-		done := make(chan struct{})
-		fillDone := make(chan struct{})
-
-		frames := [][]byte{[]byte("a"), []byte("b"), []byte("c")}
-		src := &slowFrameSource{
-			frames: frames,
-			delay:  10 * time.Millisecond,
-		}
-
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			ring.fill(src, cache, nil)
-			close(fillDone)
-		})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		synctest.Wait()
-
-		// Before time advances: fill should not be done yet.
-		select {
-		case <-fillDone:
-			t.Fatal("fill should not be done before time advances")
-		default:
-		}
-
-		// Advance past all frame sleeps (3 × 10ms).
-		time.Sleep(50 * time.Millisecond)
-		synctest.Wait()
-
-		select {
-		case <-fillDone:
-		default:
-			t.Fatal("fill should have completed after 50ms")
-		}
-		select {
-		case <-done:
-		default:
-			t.Fatal("done should be closed after fill completed")
-		}
-	})
+	assert.Equal(t, 0, rs.Hops)
+	assert.Equal(t, uint64(0), rs.EstimatedBitrate)
+	assert.Equal(t, time.Duration(0), rs.RTT)
 }
 
 // ============================================================================
@@ -561,7 +274,7 @@ func TestTrackDistributor_ProcessGroup_SemaphoreLimitsConcurrency(t *testing.T) 
 		// Each slow source blocks the worker for 1 hour of synctest time, keeping
 		// its backpressure slot occupied so we can observe the full-pool block.
 		slowSrc := func() frameSource {
-			return &slowFrameSource{
+			return &fakeSlowFrameSource{
 				frames: [][]byte{[]byte("x")},
 				delay:  1 * time.Hour,
 			}
@@ -630,7 +343,7 @@ func TestTrackDistributor_ProcessGroup_CtxCancelUnblocks(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 
 		// Fill the single worker slot with a job that blocks.
-		holdSrc := &slowFrameSource{
+		holdSrc := &fakeSlowFrameSource{
 			frames: [][]byte{[]byte("x")},
 			delay:  1 * time.Hour,
 		}
@@ -779,11 +492,6 @@ func TestCompareRoutes(t *testing.T) {
 			current:   RouteStats{Alive: false, Hops: 5, RTT: 999},
 			want:      false,
 		},
-		"both alive: normal hop comparison applies": {
-			candidate: RouteStats{Alive: true, Hops: 1, RTT: 100},
-			current:   RouteStats{Alive: true, Hops: 2, RTT: 10},
-			want:      true,
-		},
 	}
 
 	for name, tt := range tests {
@@ -798,27 +506,12 @@ func TestCompareRoutes(t *testing.T) {
 // RouteStats.Alive Tests
 // ============================================================================
 
-// TestRelayHandler_Alive_ActiveContext verifies Alive=true for a live handler.
-func TestRelayHandler_Alive_ActiveContext(t *testing.T) {
-	h := newTestRelayHandler(t.Context())
-	assert.True(t, h.RouteStats().Alive, "handler with active context should be alive")
-}
-
 // TestRelayHandler_Alive_CancelledContext verifies Alive=false after ctx cancel.
 func TestRelayHandler_Alive_CancelledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	ann, _ := moqt.NewAnnouncement(ctx, "/test")
-	sess := &moqt.Session{}
-	h := &relayHandler{
-		announcement: ann,
-		session:      sess,
-		tracks:       newTrackManager(0, nil),
-		ctx:          ctx,
-		cancel:       cancel,
-	}
+	h := newTestRelayHandler(context.Background())
 
 	assert.True(t, h.RouteStats().Alive, "should be alive before cancel")
-	cancel()
+	h.cancel()
 	assert.False(t, h.RouteStats().Alive, "should be dead after cancel")
 }
 

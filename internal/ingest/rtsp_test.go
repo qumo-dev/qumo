@@ -24,10 +24,10 @@ const testH264SDP = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=No Name\r\nc=IN IP4 12
 
 // startRTSPServer stands up an RTSPServer checking pushes with authorize (nil:
 // none) on an ephemeral loopback port and returns the bound address once it is
-// listening. The server (and its
-// ListenAndServe goroutine) are torn down on test cleanup.
-func startRTSPServer(t *testing.T, authorize PublishAuthorizer) (*RTSPServer, net.Addr) {
-	t.Helper()
+// listening. The server (and its ListenAndServe goroutine) are torn down on
+// test cleanup.
+func startRTSPServer(tb testing.TB, authorize PublishAuthorizer) net.Addr {
+	tb.Helper()
 	server := NewRTSPServer(RTSPConfig{
 		Addr:      "127.0.0.1:0",
 		TrackMux:  moqt.NewTrackMux(0),
@@ -36,18 +36,18 @@ func startRTSPServer(t *testing.T, authorize PublishAuthorizer) (*RTSPServer, ne
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.ListenAndServe(ctx) }()
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		cancel()
 		_ = server.Shutdown(context.Background())
 		<-errCh
 	})
 
 	var addr net.Addr
-	require.Eventually(t, func() bool {
+	require.Eventually(tb, func() bool {
 		addr = server.Addr()
 		return addr != nil
 	}, 2*time.Second, 10*time.Millisecond, "RTSP server never started listening")
-	return server, addr
+	return addr
 }
 
 // dialRTSP opens a TCP connection to the RTSP server. The connection is closed
@@ -61,23 +61,28 @@ func dialRTSP(t *testing.T, addr net.Addr) *rtsp.Conn {
 	return rtsp.NewConn(c)
 }
 
-func mustParseURL(t testing.TB, s string) *url.URL {
-	t.Helper()
-	u, err := url.Parse(s)
-	require.NoError(t, err)
-	return u
-}
-
 // newRequest builds a minimal RTSP request to addr/path with CSeq set.
-func newRequest(t *testing.T, method rtsp.Method, addr net.Addr, path string, cseq int) *rtsp.Request {
-	t.Helper()
+func newRequest(tb testing.TB, method rtsp.Method, addr net.Addr, path string, cseq int) *rtsp.Request {
+	tb.Helper()
+	u, err := url.Parse("rtsp://" + addr.String() + path)
+	require.NoError(tb, err)
 	req := &rtsp.Request{
 		Method: method,
-		URL:    mustParseURL(t, "rtsp://"+addr.String()+path),
+		URL:    u,
 		Proto:  "RTSP/1.0",
 		Header: make(map[string][]string),
 	}
 	req.Header.Set("CSeq", strconv.Itoa(cseq))
+	return req
+}
+
+// announceRequest builds an ANNOUNCE of testH264SDP to addr/target.
+func announceRequest(tb testing.TB, addr net.Addr, target string, cseq int) *rtsp.Request {
+	tb.Helper()
+	req := newRequest(tb, rtsp.MethodAnnounce, addr, target, cseq)
+	req.Header.Set("Content-Type", "application/sdp")
+	req.Header.Set("Content-Length", strconv.Itoa(len(testH264SDP)))
+	req.Body = io.NopCloser(strings.NewReader(testH264SDP))
 	return req
 }
 
@@ -97,7 +102,7 @@ func doRequest(t *testing.T, rc *rtsp.Conn, req *rtsp.Request) *rtsp.Response {
 // is stateful), so they are not independent cases. Independent behavior is
 // covered by TestRTSPServer_RejectsBadRequests below.
 func TestRTSPServer_SessionLifecycle(t *testing.T) {
-	_, addr := startRTSPServer(t, nil)
+	addr := startRTSPServer(t, nil)
 	rc := dialRTSP(t, addr)
 
 	// OPTIONS
@@ -106,15 +111,11 @@ func TestRTSPServer_SessionLifecycle(t *testing.T) {
 	assert.Contains(t, resp.Header.Get("Public"), "ANNOUNCE")
 
 	// ANNOUNCE (with SDP body)
-	req := newRequest(t, rtsp.MethodAnnounce, addr, "/teststream", 2)
-	req.Header.Set("Content-Type", "application/sdp")
-	req.Header.Set("Content-Length", strconv.Itoa(len(testH264SDP)))
-	req.Body = io.NopCloser(strings.NewReader(testH264SDP))
-	resp = doRequest(t, rc, req)
+	resp = doRequest(t, rc, announceRequest(t, addr, "/teststream", 2))
 	assert.Equal(t, rtsp.StatusOK, resp.StatusCode)
 
 	// SETUP (interleaved transport on the announced track)
-	req = newRequest(t, rtsp.MethodSetup, addr, "/teststream/streamid=0", 3)
+	req := newRequest(t, rtsp.MethodSetup, addr, "/teststream/streamid=0", 3)
 	req.Header.Set("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1")
 	resp = doRequest(t, rc, req)
 	assert.Equal(t, rtsp.StatusOK, resp.StatusCode)
@@ -138,7 +139,7 @@ func TestRTSPServer_SessionLifecycle(t *testing.T) {
 // paths. Each case is independent: its own connection and a single malformed
 // request, so no case depends on another's state.
 func TestRTSPServer_RejectsBadRequests(t *testing.T) {
-	_, addr := startRTSPServer(t, nil)
+	addr := startRTSPServer(t, nil)
 
 	cases := map[string]struct {
 		method rtsp.Method
@@ -185,31 +186,16 @@ func TestRTSPServer_RejectsBadRequests(t *testing.T) {
 // earlier sdp/session precondition), so it is a two-request sequence rather than
 // a single-shot case.
 func TestRTSPServer_RejectsNonInterleavedTransport(t *testing.T) {
-	_, addr := startRTSPServer(t, nil)
+	addr := startRTSPServer(t, nil)
 	rc := dialRTSP(t, addr)
 
 	// ANNOUNCE first so SETUP reaches the transport validation.
-	req := newRequest(t, rtsp.MethodAnnounce, addr, "/teststream", 1)
-	req.Header.Set("Content-Type", "application/sdp")
-	req.Header.Set("Content-Length", strconv.Itoa(len(testH264SDP)))
-	req.Body = io.NopCloser(strings.NewReader(testH264SDP))
-	assert.Equal(t, rtsp.StatusOK, doRequest(t, rc, req).StatusCode)
+	assert.Equal(t, rtsp.StatusOK, doRequest(t, rc, announceRequest(t, addr, "/teststream", 1)).StatusCode)
 
 	// SETUP with a transport that has no "interleaved" token.
-	req = newRequest(t, rtsp.MethodSetup, addr, "/teststream/streamid=0", 2)
+	req := newRequest(t, rtsp.MethodSetup, addr, "/teststream/streamid=0", 2)
 	req.Header.Set("Transport", "RTP/AVP;unicast") // no interleaved=
 	assert.Equal(t, rtsp.StatusUnsupportedTransport, doRequest(t, rc, req).StatusCode)
-}
-
-// announce sends an ANNOUNCE of testH264SDP to addr/target on rc and returns
-// the response.
-func announce(t *testing.T, rc *rtsp.Conn, addr net.Addr, target string) *rtsp.Response {
-	t.Helper()
-	req := newRequest(t, rtsp.MethodAnnounce, addr, target, 1)
-	req.Header.Set("Content-Type", "application/sdp")
-	req.Header.Set("Content-Length", strconv.Itoa(len(testH264SDP)))
-	req.Body = io.NopCloser(strings.NewReader(testH264SDP))
-	return doRequest(t, rc, req)
 }
 
 func TestRTSPServer_Authorize(t *testing.T) {
@@ -223,10 +209,10 @@ func TestRTSPServer_Authorize(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			authorize := &fakePublishAuthorizer{err: tt.err}
-			_, addr := startRTSPServer(t, authorize.authorize)
+			addr := startRTSPServer(t, authorize.authorize)
 			rc := dialRTSP(t, addr)
 
-			resp := announce(t, rc, addr, "/live/cam?jwt=tok")
+			resp := doRequest(t, rc, announceRequest(t, addr, "/live/cam?jwt=tok", 1))
 
 			assert.Equal(t, tt.wantStatus, resp.StatusCode)
 			assert.Equal(t, []publishAsk{{credential: "tok", path: "/live/cam"}}, authorize.questions(),
@@ -239,9 +225,9 @@ func TestRTSPServer_Authorize(t *testing.T) {
 // permission lapses.
 func TestRTSPServer_Authorize_CutsAtLapse(t *testing.T) {
 	authorize := &fakePublishAuthorizer{lapses: time.Now().Add(200 * time.Millisecond)}
-	_, addr := startRTSPServer(t, authorize.authorize)
+	addr := startRTSPServer(t, authorize.authorize)
 	rc := dialRTSP(t, addr)
-	require.Equal(t, rtsp.StatusOK, announce(t, rc, addr, "/live/cam?jwt=tok").StatusCode)
+	require.Equal(t, rtsp.StatusOK, doRequest(t, rc, announceRequest(t, addr, "/live/cam?jwt=tok", 1)).StatusCode)
 
 	// The server closes the connection, so a request on it fails.
 	assert.Eventually(t, func() bool {

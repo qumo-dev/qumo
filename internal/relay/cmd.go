@@ -504,8 +504,6 @@ func (ss servers) Shutdown(ctx context.Context) error {
 //     errors (and may cancel the parent context).
 //   - We use explicit Shutdown() calls because ListenAndServe blocks until the
 //     server stops (it does not return on context cancellation by itself).
-//   - This function intentionally keeps explicit control flow rather than
-//     using errgroup so the shutdown ordering is clear and testable.
 func serveComponents(ctx context.Context, relaySrv server, httpSrv server, shutdownTimeout time.Duration) error {
 	// Create a derived cancellable context we can cancel when servers exit.
 	derivedCtx, derivedCancel := context.WithCancel(ctx)

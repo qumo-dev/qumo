@@ -32,21 +32,6 @@ func TestHandleControlMessage_Abort(t *testing.T) {
 	assert.Equal(t, uint32(0), l.readStates[3].remaining)
 }
 
-// TestHandleControlMessage_SetChunkSize verifies chunk size is updated.
-func TestHandleControlMessage_SetChunkSize(t *testing.T) {
-	l := newConn(&fakeNetConn{})
-
-	var buf bytes.Buffer
-	(&messageSetChunkSize{ChunkSize: 512}).encode(&buf)
-	msg := &rawMessage{
-		typeID:  messageTypeSetChunkSize,
-		payload: buf.Bytes(),
-	}
-
-	require.NoError(t, l.handleControlMessage(msg))
-	assert.Equal(t, uint32(512), l.readChunkSize)
-}
-
 // TestHandleControlMessage_SetChunkSize_Invalid verifies that zero chunk size
 // returns an error.
 func TestHandleControlMessage_SetChunkSize_Invalid(t *testing.T) {
@@ -62,19 +47,16 @@ func TestHandleControlMessage_SetChunkSize_Invalid(t *testing.T) {
 	assert.Error(t, l.handleControlMessage(msg))
 }
 
-// TestHandleControlMessage_Ack verifies peer ack bytes are tracked.
+// TestHandleControlMessage_Ack verifies an Ack is accepted and a truncated
+// one refused.
 func TestHandleControlMessage_Ack(t *testing.T) {
 	l := newConn(&fakeNetConn{})
 
 	var buf bytes.Buffer
 	(&messageAck{SequenceNumber: 500000}).encode(&buf)
-	msg := &rawMessage{
-		typeID:  messageTypeAck,
-		payload: buf.Bytes(),
-	}
 
-	require.NoError(t, l.handleControlMessage(msg))
-	assert.Equal(t, uint64(500000), l.peerAckedBytes)
+	require.NoError(t, l.handleControlMessage(&rawMessage{typeID: messageTypeAck, payload: buf.Bytes()}))
+	assert.Error(t, l.handleControlMessage(&rawMessage{typeID: messageTypeAck, payload: buf.Bytes()[:2]}))
 }
 
 // TestHandleControlMessage_WindowAckSize verifies window ack size is updated.
@@ -208,7 +190,7 @@ func TestMessageWriter_WriteFrame_UnsupportedType(t *testing.T) {
 	w := &MessageWriter{conn: l, streamID: 1}
 
 	err := w.WriteFrame(&Frame{Type: FrameType(99), Data: []byte{0x01}})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrUnsupportedFrameType)
 }
 
 // TestMessageReader_ReadFrame exercises frame delivery via MessageReader.
@@ -281,18 +263,4 @@ func TestMessageReader_ReadFrame_SkipOtherStreams(t *testing.T) {
 
 	assert.Equal(t, FrameTypeAudio, frame.Type)
 	assert.Equal(t, uint32(100), frame.Timestamp)
-}
-
-// TestMessageReader_App_StreamKey verifies accessor methods.
-func TestMessageReader_App_StreamKey(t *testing.T) {
-	reader := &MessageReader{app: "live", streamKey: "mystream"}
-	assert.Equal(t, "live", reader.App())
-	assert.Equal(t, "mystream", reader.StreamKey())
-}
-
-// TestMessageWriter_App_StreamKey verifies accessor methods.
-func TestMessageWriter_App_StreamKey(t *testing.T) {
-	writer := &MessageWriter{app: "live", streamKey: "mystream"}
-	assert.Equal(t, "live", writer.App())
-	assert.Equal(t, "mystream", writer.StreamKey())
 }

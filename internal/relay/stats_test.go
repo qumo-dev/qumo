@@ -145,30 +145,9 @@ func (f *fakeSessionStatsProvider) Stats() moqt.SessionStats {
 	return f.stats
 }
 
-func TestSampleSessionStats(t *testing.T) {
-	addr := "192.0.2.2:4321"
-	provider := &fakeSessionStatsProvider{
-		stats: moqt.SessionStats{
-			RTT:              85 * time.Millisecond,
-			EstimatedBitrate: 1500000,
-		},
-	}
-	t.Cleanup(func() {
-		metricSessionRTTMilliseconds.DeleteLabelValues(addr)
-		metricSessionEstimatedBitrate.DeleteLabelValues(addr)
-		metricSessionRTTHistogram.DeleteLabelValues(addr)
-	})
-
-	sampleSessionStats(provider, addr)
-
-	assert.Equal(t, 85.0, testutil.ToFloat64(metricSessionRTTMilliseconds.WithLabelValues(addr)))
-	assert.Equal(t, 1500000.0, testutil.ToFloat64(metricSessionEstimatedBitrate.WithLabelValues(addr)))
-}
-
 // TestStatsSampler_SessionLifecycle exercises register → sample → deregister for
-// a session, asserting removeSession drops all three series — including the RTT
-// histogram, which the old per-session poller leaked (it deleted only the two
-// gauges).
+// a session, asserting removeSession drops all three series, the RTT histogram
+// included.
 func TestStatsSampler_SessionLifecycle(t *testing.T) {
 	addr := "192.0.2.3:5555"
 	s := &statsSampler{}

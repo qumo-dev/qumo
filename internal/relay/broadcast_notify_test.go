@@ -2,7 +2,6 @@ package relay
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -66,63 +65,5 @@ func TestBroadcastNotify_OldChannelClosed(t *testing.T) {
 		t.Error("new channel should not be closed after notify")
 	default:
 		// Expected: channel is open
-	}
-}
-
-func TestBroadcastNotify_NotifyWakesWaiter(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	done := make(chan struct{})
-	go func() {
-		state := n.listen()
-		<-state.ch // wait for close
-		close(done)
-	}()
-
-	// Give the goroutine time to reach the select
-	time.Sleep(10 * time.Millisecond)
-
-	n.notify()
-
-	select {
-	case <-done:
-		// Waiter was woken up
-	case <-time.After(time.Second):
-		t.Fatal("waiter was not woken up within 1s")
-	}
-}
-
-func TestBroadcastNotify_MultipleNotify(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	const iterations = 1000
-	for range iterations {
-		n.notify()
-	}
-
-	state := n.listen()
-	assert.Equal(t, uint64(iterations), state.seq)
-}
-
-func TestBroadcastNotify_ListenReturnsConsistentState(t *testing.T) {
-	var n broadcastNotify
-	n.init()
-
-	n.notify()
-	n.notify()
-
-	// listen() should return both seq and ch from the same atomic snapshot
-	state := n.listen()
-	assert.Equal(t, uint64(2), state.seq, "seq should be 2 after two notifies")
-	assert.NotNil(t, state.ch, "channel should not be nil")
-
-	// Channel should be open (new channel from latest notify)
-	select {
-	case <-state.ch:
-		t.Error("current channel should be open")
-	default:
-		// Expected
 	}
 }

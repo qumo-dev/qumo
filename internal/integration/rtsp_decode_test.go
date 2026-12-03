@@ -44,8 +44,7 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 	if !ffpub.Available() {
 		t.Skip("ffmpeg not on PATH")
 	}
-	mux := moqt.NewTrackMux(0)
-	rtspAddr, serveURL := setupRTSPPipeline(t, mux)
+	rtspAddr, serveURL := setupRTSPPipeline(t)
 
 	const path = "/live/decode"
 	pubCtx, cancelPub := context.WithCancel(context.Background())
@@ -61,7 +60,7 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	sess, err := (&moqt.Dialer{TLSConfig: subscriberTLS(t)}).Dial(ctx, serveURL, moqt.NewTrackMux(0))
+	sess, err := (&moqt.Dialer{TLSConfig: testClientTLS()}).Dial(ctx, serveURL, moqt.NewTrackMux(0))
 	require.NoError(t, err)
 	defer sess.CloseWithError(moqt.NoError, "done")
 
@@ -105,8 +104,7 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 		}
 	}
 
-	type aacFrame struct{ data []byte }
-	var aac []aacFrame
+	var aac [][]byte
 	abuf := moqt.NewFrame(1 << 16)
 	for i := 0; i < 30; i++ {
 		gctx, gcancel := context.WithTimeout(ctx, 2*time.Second)
@@ -120,7 +118,7 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 			if derr != nil {
 				continue
 			}
-			aac = append(aac, aacFrame{data: append([]byte(nil), data...)})
+			aac = append(aac, append([]byte(nil), data...))
 		}
 	}
 	cancelPub()
@@ -137,14 +135,14 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 	// raw .h264 file is self-initializing for ffmpeg's decoder.
 	videoFile := avccConfigToAnnexB(videoInit)
 	videoFile = append(videoFile, videoAVCC...)
-	require.NoError(t, os.WriteFile(videoPath, videoFile, 0o644))
+	require.NoError(t, os.WriteFile(videoPath, videoFile, 0o600))
 
 	var audioOut bytes.Buffer
 	for _, fr := range aac {
-		audioOut.Write(adtsHeader(audioCfg.objectType, audioCfg.freqIdx, audioCfg.chanCfg, 7+len(fr.data)))
-		audioOut.Write(fr.data)
+		audioOut.Write(adtsHeader(audioCfg.objectType, audioCfg.freqIdx, audioCfg.chanCfg, 7+len(fr)))
+		audioOut.Write(fr)
 	}
-	require.NoError(t, os.WriteFile(audioPath, audioOut.Bytes(), 0o644))
+	require.NoError(t, os.WriteFile(audioPath, audioOut.Bytes(), 0o600))
 
 	// --- Decode both with the strictest error detection. ---
 	t.Run("video decodes cleanly", func(t *testing.T) {
@@ -168,14 +166,16 @@ func TestRTSPPlayback_Decodes(t *testing.T) {
 	})
 }
 
-// catalogAudioConfig pulls the AAC object type, frequency index, and channel
-// config needed to build ADTS headers from the parsed MSF catalog.
+// adtsConfig is the AAC object type, frequency index, and channel config
+// needed to build ADTS headers.
 type adtsConfig struct {
 	objectType int
 	freqIdx    int
 	chanCfg    int
 }
 
+// catalogAudioConfig pulls the adtsConfig of the audio track from the parsed
+// MSF catalog.
 func catalogAudioConfig(t *testing.T, cat msf.Catalog) adtsConfig {
 	t.Helper()
 	for i := range cat.Tracks {
@@ -275,16 +275,7 @@ func catalogVideoInitData(t *testing.T, cat msf.Catalog) []byte {
 		if string(tr.Role) != string(msf.RoleVideo) {
 			continue
 		}
-		if tr.InitRef == "" {
-			return nil
-		}
-		var data string
-		for i := range cat.InitDataList {
-			if cat.InitDataList[i].ID == tr.InitRef {
-				data = cat.InitDataList[i].Data
-				break
-			}
-		}
+		data := resolveInitData(cat, tr.InitRef)
 		if data == "" {
 			return nil
 		}
@@ -305,41 +296,26 @@ func avccConfigToAnnexB(cfg []byte) []byte {
 	}
 	var out []byte
 	off := 5 // version(1) + profile(1) + compat(1) + level(1) + lengthSize(1)
-	if off >= len(cfg) {
-		return nil
-	}
-	numSPS := int(cfg[off] & 0x1F)
-	off++
-	for range numSPS {
-		if off+2 > len(cfg) {
+	// The SPS count is the low 5 bits of its byte; the PPS count a whole byte.
+	for _, countMask := range []byte{0x1F, 0xFF} {
+		if off >= len(cfg) {
 			return out
 		}
-		n := int(binary.BigEndian.Uint16(cfg[off:]))
-		off += 2
-		if off+n > len(cfg) {
-			return out
+		count := int(cfg[off] & countMask)
+		off++
+		for range count {
+			if off+2 > len(cfg) {
+				return out
+			}
+			n := int(binary.BigEndian.Uint16(cfg[off:]))
+			off += 2
+			if off+n > len(cfg) {
+				return out
+			}
+			out = append(out, 0x00, 0x00, 0x00, 0x01)
+			out = append(out, cfg[off:off+n]...)
+			off += n
 		}
-		out = append(out, 0x00, 0x00, 0x00, 0x01)
-		out = append(out, cfg[off:off+n]...)
-		off += n
-	}
-	if off >= len(cfg) {
-		return out
-	}
-	numPPS := int(cfg[off])
-	off++
-	for range numPPS {
-		if off+2 > len(cfg) {
-			return out
-		}
-		n := int(binary.BigEndian.Uint16(cfg[off:]))
-		off += 2
-		if off+n > len(cfg) {
-			return out
-		}
-		out = append(out, 0x00, 0x00, 0x00, 0x01)
-		out = append(out, cfg[off:off+n]...)
-		off += n
 	}
 	return out
 }

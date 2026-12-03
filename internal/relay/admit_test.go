@@ -438,20 +438,6 @@ func TestHold(t *testing.T) {
 	}
 }
 
-// An Auth Stream carrying no token is answered as the connection's own
-// credential is, which adds nothing to the session's grants.
-func TestServer_ServeAuth_EmptyTicket(t *testing.T) {
-	keys := newTicketTestKeys(t)
-	srv := newWebSocketTestServer(t, &fakeAuth{})
-	srv.Authorize = keys.verifier.Authorize
-	sess := dialTest(t, srv, signTest(t, keys.session, listenRoom))
-
-	c, err := authTest(t, sess, "")
-
-	require.NoError(t, err)
-	assert.Equal(t, "/acme/room/42/", c.Grant().Root)
-}
-
 // A ticket is granted only to a session whose credential the relay verified,
 // and only when signed by the same key; a refused one answers AUTH_ERROR.
 func TestServer_ServeAuth_Ticket(t *testing.T) {
@@ -995,22 +981,22 @@ func TestServer_ServeAuth_TicketOfARootAlone(t *testing.T) {
 	assert.Empty(t, c.Grant().Subscribe)
 }
 
-// recordingTickets verifies with the Verifier and records whether each
+// fakeRecordingTickets verifies with the Verifier and records whether each
 // ticket came from a session that had been granted what may publish.
-type recordingTickets struct {
+type fakeRecordingTickets struct {
 	*auth.Verifier
 	mu        sync.Mutex
 	published []bool
 }
 
-func (r *recordingTickets) Ticket(credential, keyID string, published bool) (*auth.Grant, error) {
+func (r *fakeRecordingTickets) Ticket(credential, keyID string, published bool) (*auth.Grant, error) {
 	r.mu.Lock()
 	r.published = append(r.published, published)
 	r.mu.Unlock()
 	return r.Verifier.Ticket(credential, keyID, published)
 }
 
-func (r *recordingTickets) seen() []bool {
+func (r *fakeRecordingTickets) seen() []bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.published)
@@ -1038,7 +1024,7 @@ func TestServer_ServeAuth_TicketKnowsAPublisher(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			tickets := &recordingTickets{Verifier: keys.verifier}
+			tickets := &fakeRecordingTickets{Verifier: keys.verifier}
 			srv := newWebSocketTestServer(t, &fakeAuth{})
 			srv.Authorize = keys.verifier.Authorize
 			srv.Tickets = tickets
@@ -1058,19 +1044,19 @@ func TestServer_ServeAuth_TicketKnowsAPublisher(t *testing.T) {
 	}
 }
 
-// uncheckableTickets can check no ticket just now, as a relay whose key set
+// fakeUncheckableTickets can check no ticket just now, as a relay whose key set
 // is not usable.
-type uncheckableTickets struct{}
+type fakeUncheckableTickets struct{}
 
-func (uncheckableTickets) Ticket(string, string, bool) (*auth.Grant, error) {
+func (fakeUncheckableTickets) Ticket(string, string, bool) (*auth.Grant, error) {
 	return nil, errors.New("auth: no key set loaded yet")
 }
-func (uncheckableTickets) Trusts(*auth.Grant) (bool, error) { return false, errors.New("no set") }
-func (uncheckableTickets) FirstTicket(string) (*auth.Grant, error) {
+func (fakeUncheckableTickets) Trusts(*auth.Grant) (bool, error) { return false, errors.New("no set") }
+func (fakeUncheckableTickets) FirstTicket(string) (*auth.Grant, error) {
 	return nil, errors.New("auth: no key set loaded yet")
 }
-func (uncheckableTickets) Bind(string, string, bool) {}
-func (uncheckableTickets) Publishing(string)         {}
+func (fakeUncheckableTickets) Bind(string, string, bool) {}
+func (fakeUncheckableTickets) Publishing(string)         {}
 
 // A ticket that could not be checked is answered with INTERNAL, which a
 // client may retry, not UNAUTHORIZED, which says the ticket is no good.
@@ -1078,7 +1064,7 @@ func TestServer_ServeAuth_TicketUncheckable(t *testing.T) {
 	keys := newTicketTestKeys(t)
 	srv := newWebSocketTestServer(t, &fakeAuth{})
 	srv.Authorize = keys.verifier.Authorize
-	srv.Tickets = uncheckableTickets{}
+	srv.Tickets = fakeUncheckableTickets{}
 	sess := dialTest(t, srv, signTest(t, keys.session, token.Grant{}))
 
 	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
@@ -1088,30 +1074,30 @@ func TestServer_ServeAuth_TicketUncheckable(t *testing.T) {
 	assert.Equal(t, moqt.InternalSessionErrorCode, authErr.Code)
 }
 
-// bindingTickets verifies with the Verifier and records, in order, each
+// fakeBindingTickets verifies with the Verifier and records, in order, each
 // session bound to a key ("bind <kid> <publishes>") and each made a
 // publisher ("publishing").
-type bindingTickets struct {
+type fakeBindingTickets struct {
 	*auth.Verifier
 	mu     sync.Mutex
 	events []string
 }
 
-func (b *bindingTickets) Bind(id, keyID string, publishes bool) {
+func (b *fakeBindingTickets) Bind(id, keyID string, publishes bool) {
 	b.mu.Lock()
 	b.events = append(b.events, fmt.Sprintf("bind %s %t", keyID, publishes))
 	b.mu.Unlock()
 	b.Verifier.Bind(id, keyID, publishes)
 }
 
-func (b *bindingTickets) Publishing(id string) {
+func (b *fakeBindingTickets) Publishing(id string) {
 	b.mu.Lock()
 	b.events = append(b.events, "publishing")
 	b.mu.Unlock()
 	b.Verifier.Publishing(id)
 }
 
-func (b *bindingTickets) seen() []string {
+func (b *fakeBindingTickets) seen() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.events)
@@ -1122,7 +1108,7 @@ func (b *bindingTickets) seen() []string {
 // of any other trusted key is refused from then on.
 func TestServer_ServeAuth_Anonymous(t *testing.T) {
 	keys := newTicketTestKeys(t)
-	tickets := &bindingTickets{Verifier: keys.verifier}
+	tickets := &fakeBindingTickets{Verifier: keys.verifier}
 	srv := newWebSocketTestServer(t, &fakeAuth{})
 	srv.Authorize = keys.verifier.Authorize
 	srv.Tickets = tickets
@@ -1160,7 +1146,7 @@ func TestServer_ServeAuth_Anonymous(t *testing.T) {
 func TestServer_ServeAuth_AnonymousConcurrentTickets(t *testing.T) {
 	keys := newTicketTestKeys(t)
 	for range 10 {
-		tickets := &bindingTickets{Verifier: keys.verifier}
+		tickets := &fakeBindingTickets{Verifier: keys.verifier}
 		srv := newWebSocketTestServer(t, &fakeAuth{})
 		srv.Authorize = keys.verifier.Authorize
 		srv.Tickets = tickets

@@ -26,14 +26,14 @@ func (f *fakeFrameSource) Frames(buf *moqt.Frame) iter.Seq[*moqt.Frame] {
 	}
 }
 
-// slowFrameSource wraps fakeFrameSource and introduces a configurable per-frame
-// delay. It is used in tests that verify concurrent throughput improvements.
-type slowFrameSource struct {
+// fakeSlowFrameSource wraps fakeFrameSource and sleeps delay before each frame, to
+// keep a fill busy for a known time.
+type fakeSlowFrameSource struct {
 	fakeFrameSource
 	delay time.Duration
 }
 
-func (s *slowFrameSource) Frames(buf *moqt.Frame) iter.Seq[*moqt.Frame] {
+func (s *fakeSlowFrameSource) Frames(buf *moqt.Frame) iter.Seq[*moqt.Frame] {
 	return func(yield func(*moqt.Frame) bool) {
 		for _, data := range s.frames {
 			time.Sleep(s.delay)

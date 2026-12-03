@@ -75,11 +75,11 @@ func TestAdaptive_Neighbors(t *testing.T) {
 	a := &Adaptive{}
 	neighbors, err := a.SampleNear(enc, obs, 5, "throughput_fps", space)
 	require.NoError(t, err)
-	for _, n := range neighbors {
-		// Every neighbor differs from the base by exactly one ±1 step.
-		assert.True(t, n.Equal(obs[0].Vector) == false)
-	}
-	assert.NotEmpty(t, neighbors)
+	// One ±1 level step in one parameter at a time, never the base itself.
+	assert.ElementsMatch(t, []experiment.ParamVector{
+		{"w": "1", "b": "y"}, {"w": "4", "b": "y"},
+		{"w": "2", "b": "x"}, {"w": "2", "b": "z"},
+	}, neighbors)
 }
 
 // helpers
@@ -91,14 +91,5 @@ func parseFloat(s string) float64 {
 
 // floatToIntCell bins a coordinate in [0,1) into one of n strata (0-based).
 func floatToIntCell(f float64, n int) int {
-	return clampInt(int(math.Floor(f*float64(n))), 0, n-1)
-}
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
+	return min(max(int(math.Floor(f*float64(n))), 0), n-1)
 }

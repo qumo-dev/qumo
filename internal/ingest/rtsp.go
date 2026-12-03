@@ -525,15 +525,6 @@ func appendAVCC(data, nalu []byte) []byte {
 	return data
 }
 
-// wrapAVCC prefixes a single NAL unit with a 4-byte big-endian length. Retained
-// for tests that exercise the single-NAL framing directly.
-func wrapAVCC(nalu []byte) []byte {
-	data := make([]byte, 4+len(nalu))
-	binary.BigEndian.PutUint32(data, uint32(len(nalu)))
-	copy(data[4:], nalu)
-	return data
-}
-
 // newRTSPTrackFromMedia builds an rtspTrack from an SDP media description and
 // registers it with the session. Shared by the push SETUP handler (above) and
 // the pull DESCRIBE path (rtsp_pull.go). Codec detection is case-insensitive

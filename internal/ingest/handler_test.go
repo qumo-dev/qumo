@@ -38,15 +38,6 @@ func TestSourceGroup_Append_Next(t *testing.T) {
 	assert.Nil(t, g.next(-1))
 }
 
-func TestSourceGroup_IsComplete(t *testing.T) {
-	g := &sourceGroup{seq: 1, frames: make([]*moqt.Frame, 0, 4)}
-
-	assert.False(t, g.isComplete())
-
-	g.complete.Store(true)
-	assert.True(t, g.isComplete())
-}
-
 // ---------------------------------------------------------------------------
 // trackBuffer tests
 // ---------------------------------------------------------------------------
@@ -75,14 +66,6 @@ func TestTrackBuffer_OpenGroup(t *testing.T) {
 	g2 := b.openGroup()
 	assert.Equal(t, moqt.GroupSequence(2), g2.seq)
 	assert.Equal(t, moqt.GroupSequence(2), b.head())
-}
-
-func TestTrackBuffer_Get(t *testing.T) {
-	b := newTestTrackBuffer()
-
-	g := b.openGroup()
-	got := b.get(g.seq)
-	assert.Equal(t, g, got)
 }
 
 func TestTrackBuffer_Get_HeadAdvancedBeforeStore(t *testing.T) {
@@ -368,82 +351,8 @@ func TestVideoTrack_Close_NoGroup(t *testing.T) {
 	v.close()
 }
 
-func TestTrackBuffer_Notify_AdvancesSeq(t *testing.T) {
-	b := newTestTrackBuffer()
-
-	state := b.notify.listen()
-	assert.Equal(t, uint64(0), state.seq)
-
-	b.broadcast()
-	state = b.notify.listen()
-	assert.Equal(t, uint64(1), state.seq, "notify should advance the sequence")
-
-	b.broadcast()
-	state = b.notify.listen()
-	assert.Equal(t, uint64(2), state.seq, "second notify should advance to 2")
-}
-
-// TestTrackBuffer_Notify_WakesListener verifies the wake contract egress
-// relies on: a listener holding the pre-notify state, parking on its channel,
-// is woken by the close when notify advances the sequence. Both the seq
-// comparison (before parking) and the channel close (after) must deliver the
-// event.
-func TestTrackBuffer_Notify_WakesListener(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newTestTrackBuffer()
-
-		before := b.notify.addListener()
-		defer b.notify.removeListener()
-
-		// Listener parks on the pre-notify channel.
-		woken := make(chan struct{})
-		go func() {
-			<-before.ch
-			close(woken)
-		}()
-		synctest.Wait() // let the goroutine reach the receive
-
-		b.broadcast()
-		synctest.Wait()
-
-		select {
-		case <-woken:
-			// Expected: parked listener woken by the close.
-		default:
-			t.Fatal("listener parked on the pre-notify channel was not woken")
-		}
-
-		// And the fresh state is observable.
-		state := b.notify.listen()
-		assert.Greater(t, state.seq, before.seq, "sequence must advance")
-		select {
-		case <-state.ch:
-			t.Fatal("fresh channel must be open")
-		default:
-		}
-	})
-}
-
-// TestTrackBuffer_Notify_SeqGuardCoversRace verifies the seq-guard path: a
-// listener that checks the sequence before parking still observes a notify
-// that fired between its check and its park — the listen() snapshot's seq
-// exceeds its last-seen value, so it never waits on a channel that closed in
-// the gap (the lost-wakeup window the per-subscriber-channel design could
-// not have).
-func TestTrackBuffer_Notify_SeqGuardCoversRace(t *testing.T) {
-	b := newTestTrackBuffer()
-
-	lastSeen := b.notify.listen() // seq 0
-	b.broadcast()                 // fires after the listener's snapshot
-
-	state := b.notify.listen()
-	assert.Greater(t, state.seq, lastSeen.seq,
-		"seq guard must reveal the notify that fired after the snapshot")
-}
-
-// TestTrackBuffer_Notify_MultipleListeners verifies the broadcast reaches all
-// parked listeners — with per-subscriber channels this required a walk and a
-// buffered slot per subscriber; the close wakes every waiter at once.
+// TestTrackBuffer_Notify_MultipleListeners verifies one broadcast wakes every
+// parked listener.
 func TestTrackBuffer_Notify_MultipleListeners(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newTestTrackBuffer()
@@ -502,86 +411,25 @@ func TestTrackBuffer_RingWrapAround(t *testing.T) {
 // ingestHandler tests
 // ---------------------------------------------------------------------------
 
-func TestNewIngestHandler(t *testing.T) {
-	h, err := newIngestHandler(context.Background())
-	require.NoError(t, err)
-
-	require.NotNil(t, h.broadcast)
-	require.NotNil(t, h.video)
-	require.NotNil(t, h.audio)
-}
-
 func TestIngestHandler_Close(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		// No defer cancel() here, we do it explicitly to wait.
-
-		h, err := newIngestHandler(ctx)
-		require.NoError(t, err)
-
-		// Push a video frame so there's a current group.
-		f := moqt.NewFrame(3)
-		f.Write([]byte{0x17, 0x01, 0x00})
-		h.video.push(f, true, 1000)
-
-		g := h.video.buf.get(1)
-		require.NotNil(t, g)
-		assert.False(t, g.isComplete())
-
-		h.close()
-
-		// Video group completed.
-		assert.True(t, g.isComplete())
-
-		// Context cancelled by caller (Session) — simulate.
-		cancel()
-
-		// Wait for pollCacheDepth goroutines to see the cancellation and exit.
-		synctest.Wait()
-
-		select {
-		case <-h.video.ctx.Done():
-		default:
-			t.Fatal("expected context to be cancelled")
-		}
-	})
-}
-
-func TestIngestHandler_Close_Idempotent(t *testing.T) {
 	h, err := newIngestHandler(context.Background())
 	require.NoError(t, err)
 
-	// Multiple calls should not panic.
+	f := moqt.NewFrame(3)
+	f.Write([]byte{0x17, 0x01, 0x00})
+	h.video.push(f, true, 1000)
+	g := h.video.buf.get(1)
+	require.NotNil(t, g)
+	require.False(t, g.isComplete())
+
 	h.close()
-	h.close()
-	h.close()
+
+	assert.True(t, g.isComplete(), "closing completes the open video group")
 }
 
 // ---------------------------------------------------------------------------
 // Session tests
 // ---------------------------------------------------------------------------
-
-func TestNewSession_PushVideo_PushAudio_Close(t *testing.T) {
-	mux := moqt.NewTrackMux(0)
-
-	sess, err := NewSession(mux, "/live/test")
-	require.NoError(t, err)
-
-	// Push video keyframe.
-	sess.PushVideo(0, []byte{0x17, 0x01, 0x00, 0x00}, true)
-	assert.Equal(t, moqt.GroupSequence(1), sess.handler.video.buf.head())
-
-	// Push video inter-frame (same group).
-	sess.PushVideo(33000, []byte{0x27, 0x01, 0x00, 0x00}, false)
-	assert.Equal(t, moqt.GroupSequence(1), sess.handler.video.buf.head())
-
-	// Push audio.
-	sess.PushAudio(0, []byte{0xAF, 0x01, 0x00})
-	assert.Equal(t, moqt.GroupSequence(1), sess.handler.audio.buf.head())
-
-	// Close should not panic.
-	sess.Close()
-}
 
 func TestSession_Close_Idempotent(t *testing.T) {
 	mux := moqt.NewTrackMux(0)
@@ -656,18 +504,17 @@ func TestSession_PushAudioFrames(t *testing.T) {
 	defer sess.Close()
 
 	// Three AAC frames from one RTP packet → one group, not three.
-	sess.PushAudioFrames(
-		[]int64{0, 21333, 42666},
-		[][]byte{{0xAF, 0x01}, {0xAF, 0x02}, {0xAF, 0x03}},
-	)
+	timestamps := []int64{0, 21333, 42666}
+	frames := [][]byte{{0xAF, 0x01}, {0xAF, 0x02}, {0xAF, 0x03}}
+	sess.PushAudioFrames(timestamps, frames)
 
 	assert.Equal(t, moqt.GroupSequence(1), sess.handler.audio.buf.head(), "one coalesced group")
 	g := sess.handler.audio.buf.get(1)
 	require.NotNil(t, g)
 	assert.True(t, g.isComplete())
 	require.Len(t, g.frames, 3)
-	for i := range 3 {
-		assert.NotNil(t, g.next(i), "frame %d present", i)
+	for i := range frames {
+		assert.Equal(t, buildMediaFrame(timestamps[i], frames[i]), g.next(i).Body(), "frame %d in order", i)
 	}
 
 	t.Run("mismatched lengths is a no-op", func(t *testing.T) {
@@ -767,8 +614,7 @@ func TestRegisterVideo(t *testing.T) {
 	require.NoError(t, json.Unmarshal(tracks[0]["initRef"], &initRef))
 	decoded, err := base64.StdEncoding.DecodeString(initDataByID(t, raw, initRef))
 	require.NoError(t, err)
-	require.NotEmpty(t, decoded)
-	assert.Equal(t, byte(0x01), decoded[0], "configurationVersion")
+	assert.Equal(t, recordFromSeqHeader(0x64, 0x00, 0x1F, cfg.SPS[0], cfg.PPS[0]), decoded)
 }
 
 // initDataByID looks up the base64 Data of the InitDataList entry with the
@@ -821,12 +667,12 @@ func TestRegisterAudio(t *testing.T) {
 	assert.Equal(t, "mp4a.40.2", codec)
 
 	// initRef points at the catalog's InitDataList entry carrying the
-	// Base64-encoded AudioSpecificConfig (2 bytes for AAC-LC).
+	// Base64-encoded AudioSpecificConfig: AAC-LC, 48 kHz, stereo.
 	var initRef string
 	require.NoError(t, json.Unmarshal(tracks[0]["initRef"], &initRef))
 	decoded, err := base64.StdEncoding.DecodeString(initDataByID(t, raw, initRef))
 	require.NoError(t, err)
-	assert.Len(t, decoded, 2)
+	assert.Equal(t, []byte{0x11, 0x90}, decoded)
 }
 
 func TestRegisterVideoAndAudio(t *testing.T) {

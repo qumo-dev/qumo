@@ -60,10 +60,7 @@ func TestEgress_PeerCertificateIsPeer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			asked := askedAt(server, egressPath)
 			authorized := subscribeAuthorizations(t)
-			tc := &tls.Config{
-				InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
-				MinVersion:         tls.VersionTLS13,
-			}
+			tc := testClientTLS()
 			require.NoError(t, tlsclient.ApplyClientCert(tc, tt.certFile, tt.keyFile))
 
 			err := subscribeWith(t, nativeURL(addr)+egressPath, tc, "/hls/live")
@@ -109,12 +106,8 @@ func TestRelay_RefusedSessionTellsItsSubscribeWhy(t *testing.T) {
 	// The path exists: only the session's admission stands between the
 	// subscribe and the broadcast.
 	publishOver(t, srv, "https://"+addr+"/?jwt=publisher", "/hls/live")
-	tc := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
-		MinVersion:         tls.VersionTLS13,
-	}
 	subscribed := make(chan error, 1)
-	go func() { subscribed <- subscribeWith(t, nativeURL(addr)+"/", tc, "/hls/live") }()
+	go func() { subscribed <- subscribeWith(t, nativeURL(addr)+"/", testClientTLS(), "/hls/live") }()
 	require.Eventually(t, func() bool { return len(server.received()) == 1 }, 5*time.Second, 10*time.Millisecond,
 		"the relay asks about the session")
 	// The subscribe waits for the admission, which is what puts it in
@@ -125,14 +118,11 @@ func TestRelay_RefusedSessionTellsItsSubscribeWhy(t *testing.T) {
 	close(server.hold)
 
 	var err error
-	require.Eventually(t, func() bool {
-		select {
-		case err = <-subscribed:
-			return true
-		default:
-			return false
-		}
-	}, 5*time.Second, 10*time.Millisecond, "the subscribe ends once the session is refused")
+	select {
+	case err = <-subscribed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subscribe ends once the session is refused")
+	}
 	var appErr *quic.ApplicationError
 	require.ErrorAs(t, err, &appErr, "the subscribe fails with the relay's close")
 	assert.True(t, appErr.Remote)
@@ -179,19 +169,12 @@ func writeCert(t *testing.T, cert tls.Certificate) (certFile, keyFile string) {
 // refused it.
 func subscribeWith(t *testing.T, url string, tc *tls.Config, path moqt.BroadcastPath) error {
 	t.Helper()
-	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sess, err := (&moqt.Dialer{TLSConfig: tc, QUICConfig: quicCfg}).Dial(ctx, url, moqt.NewTrackMux(0))
+	sess, err := (&moqt.Dialer{TLSConfig: tc, QUICConfig: testClientQUIC()}).Dial(ctx, url, moqt.NewTrackMux(0))
 	if err != nil {
 		return err
 	}
 	t.Cleanup(func() { _ = sess.CloseWithError(moqt.NoError, "test done") })
-	tr, err := sess.Subscribe(ctx, path, testTrack, nil)
-	if err != nil {
-		return err
-	}
-	defer tr.Close()
-	_, err = tr.AcceptGroup(ctx)
-	return err
+	return subscribeOn(t, sess, path)
 }

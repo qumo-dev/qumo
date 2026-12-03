@@ -76,7 +76,9 @@ func TestStreamMux_ViewerAccess(t *testing.T) {
 				assert.Empty(t, rec.Header().Get("X-Served-Path"), "%s: never reaches the track", target)
 				assert.Empty(t, rec.Header().Get("Location"), "%s: a refused redirect names nothing", target)
 			}
-			for _, ask := range check.questions() {
+			asks := check.questions()
+			require.NotEmpty(t, asks)
+			for _, ask := range asks {
 				assert.Equal(t, viewerAsk{credential: "t", path: "/live/cam1"}, ask, "the token from the query, for the broadcast")
 			}
 		})
@@ -160,8 +162,9 @@ func TestRenderMasterPlaylist_Param(t *testing.T) {
 	assert.Contains(t, data, "\nvideo/playlist.m3u8?jwt={$jwt}\n")
 }
 
-// newViewerVerifier returns a Verifier trusting a fresh key, and the key.
-func newViewerVerifier(tb testing.TB) (*auth.Verifier, token.SigningKey) {
+// writeKeySet writes a key set trusting a fresh key, and returns its path and
+// the key.
+func writeKeySet(tb testing.TB) (string, token.SigningKey) {
 	tb.Helper()
 	key, err := token.GenerateKey("")
 	require.NoError(tb, err)
@@ -169,13 +172,13 @@ func newViewerVerifier(tb testing.TB) (*auth.Verifier, token.SigningKey) {
 	require.NoError(tb, err)
 	keys := filepath.Join(tb.TempDir(), "keys.json")
 	require.NoError(tb, os.WriteFile(keys, set, 0o600))
-	v, err := auth.NewVerifier(auth.VerifierConfig{Keys: keys})
-	require.NoError(tb, err)
-	return v, key
+	return keys, key
 }
 
 func TestSubscribeCheck(t *testing.T) {
-	v, key := newViewerVerifier(t)
+	keys, key := writeKeySet(t)
+	v, err := auth.NewVerifier(auth.VerifierConfig{Keys: keys})
+	require.NoError(t, err)
 	sign := func(g token.Grant) string {
 		credential, err := token.Sign(key, g, time.Minute)
 		require.NoError(t, err)
@@ -211,11 +214,7 @@ func TestSubscribeCheck(t *testing.T) {
 }
 
 func TestViewerAccessFromEnv(t *testing.T) {
-	_, key := newViewerVerifier(t)
-	set, err := token.MarshalKeySet(key.Public())
-	require.NoError(t, err)
-	keys := filepath.Join(t.TempDir(), "keys.json")
-	require.NoError(t, os.WriteFile(keys, set, 0o600))
+	keys, _ := writeKeySet(t)
 	tests := map[string]struct {
 		keys, param string
 		wantParam   string

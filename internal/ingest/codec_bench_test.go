@@ -38,18 +38,6 @@ func BenchmarkAACDepacketizer_Depacketize(b *testing.B) {
 	}
 }
 
-// BenchmarkBuildMediaFrame measures the MediaFrame envelope construction that
-// wraps every pushed video/audio frame.
-func BenchmarkBuildMediaFrame(b *testing.B) {
-	data := make([]byte, 1024)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = buildMediaFrame(1_000_000, data)
-	}
-}
-
 // BenchmarkIngestFrameConstruction measures the per-frame allocation cost of
 // Session.PushVideo/PushAudio: a pre-sized *moqt.Frame with the MediaFrame
 // envelope streamed directly into it (no intermediate payload slice). The

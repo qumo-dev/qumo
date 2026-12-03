@@ -5,12 +5,12 @@ package integration
 import (
 	"context"
 	"fmt"
-	"sort"
 	"testing"
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/ffpub"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRTSP_PTSMonotonic is the regression guard for #229.
@@ -35,8 +35,7 @@ func TestRTSP_PTSMonotonic(t *testing.T) {
 		t.Skip("ffmpeg not on PATH")
 	}
 
-	mux := moqt.NewTrackMux(0)
-	rtspAddr, serveURL := setupRTSPPipeline(t, mux)
+	rtspAddr, serveURL := setupRTSPPipeline(t)
 
 	const path = "/live/ptsmono"
 	pubCtx, cancelPub := context.WithCancel(context.Background())
@@ -46,49 +45,35 @@ func TestRTSP_PTSMonotonic(t *testing.T) {
 		URL: fmt.Sprintf("rtsp://%s%s", rtspAddr, path),
 		GOP: 60, Width: 1280, Height: 720, Framerate: 30,
 	})
-	if err := pub.Start(pubCtx); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
+	require.NoError(t, pub.Start(pubCtx), "publish")
 	t.Cleanup(func() { _ = pub.Wait() })
 
 	collectCtx, cancelCollect := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancelCollect()
 	obs, err := (&Collector{
-		Dialer:       &moqt.Dialer{TLSConfig: subscriberTLS(t)},
-		URL:          serveURL,
-		Path:         moqt.BroadcastPath(path),
-		MaxGroups:    30,
-		GroupTimeout: 4 * time.Second,
-		WantTracks:   []string{"video"},
+		Dialer:     &moqt.Dialer{TLSConfig: testClientTLS()},
+		URL:        serveURL,
+		Path:       moqt.BroadcastPath(path),
+		MaxGroups:  30,
+		WantTracks: []string{"video"},
 	}).Collect(collectCtx)
-	if err != nil {
-		t.Fatalf("collect: %v", err)
-	}
+	require.NoError(t, err, "collect")
 	cancelPub()
 
 	vo := obs.Tracks["video"]
-	if vo == nil {
-		t.Fatalf("no video track; order=%v", obs.Order)
-	}
+	require.NotNil(t, vo, "no video track; order=%v", obs.Order)
+	// The regression shows at a GOP boundary, so the stream must span one.
+	require.GreaterOrEqual(t, vo.GroupCount, 2, "too few groups to cross a GOP boundary")
 	frames := vo.Frames
-	t.Logf("collected %d video frames across %d groups", len(frames), vo.GroupCount)
 
 	// A no-B-frame stream (-bf 0 + tune zerolatency) must be monotonic in decode
 	// order. Allow a small jitter tolerance for encoder/clock quantization.
 	const jitterUS = 50_000 // 50ms
 	for i := 1; i < len(frames); i++ {
 		if delta := frames[i].PTSUS - frames[i-1].PTSUS; delta < -jitterUS {
-			start := i - 3
-			if start < 0 {
-				start = 0
-			}
-			end := i + 3
-			if end > len(frames) {
-				end = len(frames)
-			}
 			msg := fmt.Sprintf("PTS regression at frame %d: pts=%d -> %d (delta=%d us, %.3fs); not monotonic for a no-B-frame stream\n",
 				i, frames[i-1].PTSUS, frames[i].PTSUS, delta, float64(-delta)/1e6)
-			for j := start; j < end; j++ {
+			for j := max(i-3, 0); j < min(i+3, len(frames)); j++ {
 				d := int64(0)
 				if j > 0 {
 					d = frames[j].PTSUS - frames[j-1].PTSUS
@@ -103,23 +88,4 @@ func TestRTSP_PTSMonotonic(t *testing.T) {
 			t.Fatal(msg)
 		}
 	}
-
-	// Sanity: characterize the cadence so a silently-changed encoder output is noticed.
-	var forwardDeltas []int64
-	for i := 1; i < len(frames); i++ {
-		if d := frames[i].PTSUS - frames[i-1].PTSUS; d > 0 {
-			forwardDeltas = append(forwardDeltas, d)
-		}
-	}
-	if med := medianInt64(forwardDeltas); med != 0 {
-		t.Logf("median forward PTS delta: %d us (%.1f fps equivalent)", med, 1e6/float64(med))
-	}
-}
-
-func medianInt64(xs []int64) int64 {
-	if len(xs) == 0 {
-		return 0
-	}
-	sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
-	return xs[len(xs)/2]
 }

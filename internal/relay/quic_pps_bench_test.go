@@ -1,10 +1,7 @@
 //go:build integration
 
-// STATUS (2026-07-16): UNVERIFIED / blocked on Windows. This probe compiles and
-// is hang-proof at the Go level (session-close teardown), but on this Windows box
-// it non-deterministically hangs and clients fail to connect (delivered=0) — the
-// same quic-go teardown-deadlock class as the relay. Run on Linux to get a clean
-// number. Kept as scaffolding for the Linux/CI run.
+// Run on Linux (WSL2 works): on Windows quic-go non-deterministically hangs and
+// clients fail to connect (delivered=0), so Windows numbers are meaningless.
 
 // Pure-QUIC packets/sec probe — isolates the socket/quic-go ceiling from the
 // relay layer. 1 server, K clients, NO relay, NO MoQ. Decides whether the relay's
@@ -60,7 +57,7 @@ func BenchmarkPureQUIC_PPS(b *testing.B) {
 	log.Printf("%-6s %-12s %-14s %-12s", "K", "target_agg", "delivered_agg", "ratio")
 	for _, K := range ks {
 		b.Run(fmt.Sprintf("K=%d", K), func(b *testing.B) {
-			delivered, _ := pureQUICPPSRun(b, cert, pool, K, frameSize, targetFPS, dur)
+			delivered := pureQUICPPSRun(b, cert, pool, K, frameSize, targetFPS, dur)
 			b.ReportMetric(delivered, "fps")
 			target := float64(targetFPS) * float64(K)
 			ratio := 0.0
@@ -72,9 +69,9 @@ func BenchmarkPureQUIC_PPS(b *testing.B) {
 	}
 }
 
-// pureQUICPPSRun runs one paced pure-QUIC fan-out measurement. Returns aggregate
-// delivered frames/sec and frames "sent" (target aggregate).
-func pureQUICPPSRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, K, frameSize, targetFPS int, dur time.Duration) (float64, float64) {
+// pureQUICPPSRun runs one paced pure-QUIC fan-out measurement and returns the
+// aggregate delivered frames/sec.
+func pureQUICPPSRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, K, frameSize, targetFPS int, dur time.Duration) float64 {
 	tb.Helper()
 	addr := chainFreeAddr(tb)
 	serverTLS := &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{pureQUICALPN}, MinVersion: tls.VersionTLS13}
@@ -148,7 +145,6 @@ func pureQUICPPSRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, K,
 	var writerWG sync.WaitGroup
 	writerWG.Add(len(streams))
 	for _, s := range streams {
-		s := s
 		go func() {
 			defer writerWG.Done()
 			ticker := time.NewTicker(period)
@@ -177,9 +173,7 @@ func pureQUICPPSRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, K,
 	writerWG.Wait()
 	clientWG.Wait()
 
-	delivered := float64(totalBytes.Load()) / float64(frameSize) / dur.Seconds()
-	target := float64(targetFPS) * float64(K)
 	log.Printf("diag K=%d dialed=%d opened=%d accSess=%d accStr=%d bytes=%d",
 		K, dialed.Load(), opened.Load(), accSess.Load(), accStr.Load(), totalBytes.Load())
-	return delivered, target
+	return float64(totalBytes.Load()) / float64(frameSize) / dur.Seconds()
 }

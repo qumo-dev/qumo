@@ -2,7 +2,7 @@ package amf0
 
 import (
 	"bytes"
-	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -79,11 +79,11 @@ func TestMarshal_LongString(t *testing.T) {
 
 func TestUnmarshal_InvalidMarker(t *testing.T) {
 	_, err := Unmarshal([]byte{0x7F})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrInvalidMarker))
+	assert.ErrorIs(t, err, ErrInvalidMarker)
 }
 
 func TestUnmarshal_ShortInput(t *testing.T) {
+	// A number marker needs 8 bytes; only 1 follows.
 	_, err := Unmarshal([]byte{0x00, 0x3f})
-	require.Error(t, err)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

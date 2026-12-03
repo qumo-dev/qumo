@@ -11,16 +11,10 @@ import (
 )
 
 // BenchmarkTrackBufferNotify measures notify()'s per-call cost with the
-// trackBuffer's notification under load. Pre-broadcastNotify this walked one
-// channel per subscriber under an RWMutex; the scenarios here reproduce that
-// access pattern against the current design so benchstat can compare across
-// the redesign (the full/subs variants are closest to the old full-channel
-// case; the old empty/full channel semantics have no direct successor since
-// per-subscriber channels no longer exist).
+// trackBuffer's notification under load.
 //
 //   - nolisten: notify() in a tight loop with no listeners — the writer-side
-//     floor. With the C18 fast path this is a bare seq bump: no swap, no
-//     channel close, zero allocations.
+//     floor: a bare seq bump, no swap, no channel close, zero allocations.
 //   - parked: `subs` goroutines registered and parked on the captured
 //     channel — notify must take the slow path: advance the seq, close that
 //     channel, install a fresh one, making the runtime wake all of them.
@@ -28,17 +22,17 @@ import (
 //     while the writer holds no lock, but it is still timed here as the upper
 //     bound of the writer's per-call cost.
 func BenchmarkTrackBufferNotify(b *testing.B) {
-	for _, n := range []int{1, 10, 100, 1000} {
-		b.Run(fmt.Sprintf("nolisten/subs=%d", n), func(b *testing.B) {
-			buf := newTestTrackBuffer()
-			b.ResetTimer()
-			for range b.N {
-				buf.broadcast()
-			}
-			b.StopTimer()
-			runtime.GC() // don't leak this bench's heap goal into later benches
-		})
+	b.Run("nolisten", func(b *testing.B) {
+		buf := newTestTrackBuffer()
+		b.ResetTimer()
+		for range b.N {
+			buf.broadcast()
+		}
+		b.StopTimer()
+		runtime.GC() // don't leak this bench's heap goal into later benches
+	})
 
+	for _, n := range []int{1, 10, 100, 1000} {
 		b.Run(fmt.Sprintf("parked/subs=%d", n), func(b *testing.B) {
 			buf := newTestTrackBuffer()
 			stop := make(chan struct{})
@@ -88,8 +82,7 @@ var fanoutSizes = []int{1, 2, 4, 16, 64, 100, 1000}
 // pre-built frame, and calls notify() — the exact per-frame work videoTrack.push
 // performs — with `subs` goroutines parked on the notify channel as egress
 // goroutines would be. The ns/op is the writer-side cost of one push under
-// fan-out; on the pre-broadcastNotify design this grew linearly with subs
-// (the RWMutex-locked channel walk), and it should now be roughly flat.
+// fan-out; it should stay roughly flat as subs grows.
 func BenchmarkTrackBufferNotify_Fanout(b *testing.B) {
 	for _, n := range fanoutSizes {
 		b.Run(fmt.Sprintf("subs=%d", n), func(b *testing.B) {

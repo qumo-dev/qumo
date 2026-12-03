@@ -31,6 +31,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/qumo-dev/gomoqt/moqt"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,7 +70,6 @@ func fanoutSweepRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, qu
 		leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
 	}
 	for i := range K {
-		i := i
 		go leaves[i].ConnectPeers(ctx) //nolint:errcheck
 	}
 
@@ -107,19 +107,16 @@ func fanoutSweepRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, qu
 		waitForHandler(tb, leaf, chainBroadcastPath)
 	}
 
-	before := snapshotBefore()
+	before := snapshotResources()
 	results := make([][]time.Duration, K)
 	var wg sync.WaitGroup
 	for i, leaf := range leaves {
-		i, leaf := i, leaf
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i] = leafSubscribeTimed(tb, leaf, pool, duration+5*time.Second)
-		}()
+		})
 	}
 	wg.Wait()
-	after := snapshotBefore()
+	after := snapshotResources()
 	_ = pubSess.CloseWithError(moqt.NoError, "done")
 
 	// Aggregate.
@@ -321,71 +318,86 @@ func BenchmarkRelayChain_FanoutSweep_ObjSize(b *testing.B) {
 
 // ---- #5: Slow subscriber isolation ----
 
-// TestRelayChain_SlowSubscriber introduces one intentionally slow subscriber
-// among fast ones and verifies it does NOT impact the fast subscribers' latency
-// or loss — confirming per-subscriber egress isolation (no head-of-line blocking).
+// TestRelayChain_SlowSubscriber puts a subscriber that never reads next to one
+// that reads promptly, on the same leaf, and verifies the stalled one does NOT
+// cost the fast one any frames — per-subscriber egress isolation (no
+// head-of-line blocking).
 func TestRelayChain_SlowSubscriber(t *testing.T) {
 	cert, pool := chainCert(t)
 	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
-	leafFast := spinRelay(t, "leaf-fast", chainFreeAddr(t), cert, pool, quicCfg)
-	leafFast.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-	go leafFast.ConnectPeers(ctx) //nolint:errcheck
+	leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
+	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
+	go leaf.ConnectPeers(ctx) //nolint:errcheck
 
-	// Publish a burst of 200 frames.
-	const N = 200
+	// Publish one group of N frames and keep the track open. The group (3.2 MiB)
+	// far exceeds a QUIC stream's initial flow-control window, so the relay's
+	// writes to a subscriber that does not read block part-way through it.
+	const (
+		N         = 200
+		frameSize = 16 << 10
+	)
 	pubMux := moqt.NewTrackMux(moqt.NewHopID())
 	pubMux.PublishFunc(ctx, chainBroadcastPath, func(tw *moqt.TrackWriter) {
 		defer tw.Close()
-		gw, _ := tw.OpenGroup(ctx)
-		payload := make([]byte, 16)
-		for i := range N {
-			binary.BigEndian.PutUint64(payload[0:8], uint64(i))
-			binary.BigEndian.PutUint64(payload[8:16], uint64(time.Now().UnixNano()))
-			fr := moqt.NewFrame(16)
+		gw, err := tw.OpenGroup(ctx)
+		if err != nil {
+			return
+		}
+		payload := make([]byte, frameSize)
+		for range N {
+			fr := moqt.NewFrame(frameSize)
 			_, _ = fr.Write(payload)
 			_ = gw.WriteFrame(fr)
 		}
 		_ = gw.Close()
+		<-tw.Context().Done()
 	})
 	pubSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(ctx, "moqt://"+origin.MOQServer.Addr, pubMux)
 	require.NoError(t, err)
 	defer pubSess.CloseWithError(moqt.NoError, "done")
-	waitForHandler(t, leafFast, chainBroadcastPath)
+	waitForHandler(t, leaf, chainBroadcastPath)
 
-	// Fast subscriber: reads immediately.
-	fastLats := leafSubscribeTimed(t, leafFast, pool, 10*time.Second)
-	require.NotEmpty(t, fastLats, "fast subscriber received nothing")
-	fastMed := percentile(fastLats, 50)
-	fastCount := len(fastLats)
+	subscribe := func() *moqt.GroupReader {
+		sess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true}}).Dial(ctx, "moqt://"+leaf.MOQServer.Addr, moqt.NewTrackMux(0))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sess.CloseWithError(moqt.NoError, "done") })
+		tr, err := sess.Subscribe(ctx, chainBroadcastPath, chainTrackName, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tr.Close() })
+		gr, err := tr.AcceptGroup(ctx)
+		require.NoError(t, err)
+		return gr
+	}
 
-	log.Printf("[slow-sub] fast subscriber: %d frames, median %s — isolation: %s",
-		fastCount, fastMed.Round(time.Microsecond),
-		func() string {
-			if fastCount >= N*9/10 {
-				return "PASS (slow subscriber did not block fast)"
-			}
-			return "FAIL (fast subscriber lost frames — possible head-of-line blocking)"
-		}())
-	require.GreaterOrEqual(t, fastCount, N*9/10, "fast subscriber lost >10%% frames — slow subscriber impacted it")
+	slow := subscribe() // accepts the group and reads none of it until the fast one is done
+
+	fast := 0
+	for range subscribe().Frames(nil) {
+		fast++
+	}
+	assert.Equal(t, N, fast, "the fast subscriber lost frames next to a stalled one (head-of-line blocking)")
+
+	// Drain the slow subscriber so no relay write is still blocked at teardown.
+	slowCount := 0
+	for range slow.Frames(nil) {
+		slowCount++
+	}
+	assert.Equal(t, N, slowCount, "the slow subscriber, once it reads, gets the whole group")
 }
 
 // TestRelayChain_NotifyOnlyDelivery guards the invariant that the egress path
 // has no poll-timer fallback: the per-frame broadcast() notify is the SOLE
-// delivery wakeup. It drives the exact scenario a fallback timer used to cover —
-// a subscriber that drains each group, parks caught-up, and must be woken for the
-// NEXT group after an idle GAP — and asserts every group is delivered PROMPTLY
-// (one gap apart), not stalled.
+// delivery wakeup. It drives a subscriber that drains each group, parks
+// caught-up, and must be woken for the NEXT group after an idle gap, and
+// asserts every group is delivered PROMPTLY (one gap apart), not stalled.
 //
-// The publisher spaces groups by GAP=50ms. With a working notify path each group
-// arrives ~one gap after the previous. If a regression re-introduced a slow poll
-// or broke the notify wiring, groups would arrive clumped/late and the
-// max-inter-arrival assertion would fail. This is the permanent regression guard
-// for the timer removal (the timer's absence was proven safe by running this with
-// the timer set to 1h before removal).
+// The publisher spaces groups by gap=50ms. With a working notify path each
+// group arrives ~one gap after the previous. If the notify wiring broke, groups
+// would arrive late or not at all and the assertions would fail.
 func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 	cert, pool := chainCert(t)
 	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}
@@ -397,11 +409,9 @@ func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 	leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
 	go leaf.ConnectPeers(ctx) //nolint:errcheck
 
-	// Publisher: emit N groups, one frame each, spaced by GAP. The gap is the
+	// Publisher: emit N groups, one frame each, spaced by gap. The gap is the
 	// crux — between groups a caught-up subscriber is parked with NO pending
-	// notify and (with the timer disabled) can only be woken by the next group's
-	// broadcast(). GAP=50ms >> the old 1ms poll, so a timer-dependent delivery
-	// would be obvious (groups arriving in a 1h-delayed clump, or not at all).
+	// notify and can only be woken by the next group's broadcast().
 	const N = 40
 	const gap = 50 * time.Millisecond
 	pubMux := moqt.NewTrackMux(moqt.NewHopID())
@@ -428,8 +438,7 @@ func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 	waitForHandler(t, leaf, chainBroadcastPath)
 
 	// Subscriber: read groups, recording the wall-clock arrival of each so we can
-	// prove they were delivered promptly (via notify) and NOT clumped at the end
-	// (which is what a timer-only delivery under a huge timeout would look like).
+	// prove they were delivered promptly (via notify) and NOT clumped at the end.
 	subCtx, subCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer subCancel()
 	sess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(subCtx, "moqt://"+leaf.MOQServer.Addr, moqt.NewTrackMux(0))
@@ -459,13 +468,11 @@ func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 
 	// 1) All groups delivered — the notify path is complete for both the
 	//    caught-up-wait and any incidental fell-behind case.
-	require.Equal(t, N, received,
-		"with the poll timer disabled, notify() must still deliver every group; missing groups ⇒ timer was load-bearing")
+	require.Equal(t, N, received, "notify() must deliver every group")
 
-	// 2) Delivery was PROMPT, not clumped. If the timer (now 1h) were the wakeup,
-	//    groups after the first would not arrive until the 1h fallback. Assert the
-	//    max inter-arrival gap is a small multiple of the publisher's GAP — i.e.
-	//    each group was delivered by its own broadcast(), not by a poll.
+	// 2) Delivery was PROMPT, not clumped: the max inter-arrival gap stays a
+	//    small multiple of the publisher's gap, i.e. each group was delivered by
+	//    its own broadcast().
 	maxGap := time.Duration(0)
 	for _, d := range interArrival {
 		if d > maxGap {
@@ -473,10 +480,7 @@ func TestRelayChain_NotifyOnlyDelivery(t *testing.T) {
 		}
 	}
 	require.Less(t, maxGap, 2*time.Second,
-		"a group waited far longer than the publisher gap ⇒ delivery relied on the poll timer, not notify (max inter-arrival %s)", maxGap)
-
-	log.Printf("[notify-only-delivery] delivered %d/%d groups, max inter-arrival %s (pub gap %s) ⇒ notify path alone delivers promptly; no poll-timer fallback needed",
-		received, N, maxGap.Round(time.Millisecond), gap)
+		"a group waited far longer than the publisher gap: its broadcast() did not wake the subscriber (max inter-arrival %s)", maxGap)
 }
 
 // ---- #4/#7: Long soak with periodic sampling ----
@@ -526,7 +530,8 @@ func TestRelayChain_Soak(t *testing.T) {
 			time.Sleep(2 * time.Millisecond)
 		}
 	})
-	pubSess, _ := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+origin.MOQServer.Addr, pubMux)
+	pubSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+origin.MOQServer.Addr, pubMux)
+	require.NoError(t, err)
 	defer pubSess.CloseWithError(moqt.NoError, "done")
 	waitForHandler(t, leaf, chainBroadcastPath)
 
@@ -575,7 +580,7 @@ func TestRelayChain_Soak(t *testing.T) {
 
 // ---- #6: Reconnect storm (subscriber churn characterization) ----
 
-// envInt reads an integer env var, returning def when unset/malformed.
+// envIntDef reads an integer env var, returning def when unset/malformed.
 func envIntDef(name string, def int) int {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -687,19 +692,17 @@ func TestRelayChain_ReconnectStorm(t *testing.T) {
 	gorosBase := runtime.NumGoroutine()
 
 	// Storm: rounds × concurrency subscriber lifecycles, each closed.
-	totalFrames := 0
+	var totalFrames atomic.Int64
 	for r := range rounds {
 		var wg sync.WaitGroup
 		for range concurrency {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				totalFrames += churnSubscriber(t, leaf, pool, frames)
-			}()
+			wg.Go(func() {
+				totalFrames.Add(int64(churnSubscriber(t, leaf, pool, frames)))
+			})
 		}
 		wg.Wait()
 		if r == rounds/2 {
-			t.Logf("[reconnect] %d/%d rounds done, frames so far=%d", r+1, rounds, totalFrames)
+			t.Logf("[reconnect] %d/%d rounds done, frames so far=%d", r+1, rounds, totalFrames.Load())
 		}
 	}
 
@@ -714,7 +717,7 @@ func TestRelayChain_ReconnectStorm(t *testing.T) {
 	goroDelta := gorosAfter - gorosBase
 
 	log.Printf("[reconnect] rounds=%d concurrency=%d frames=%d totalFrames=%d goros base=%d after=%d (Δ=%d) heapΔ=%.2fMB",
-		rounds, concurrency, frames, totalFrames, gorosBase, gorosAfter, goroDelta, heapGrowthMB)
+		rounds, concurrency, frames, totalFrames.Load(), gorosBase, gorosAfter, goroDelta, heapGrowthMB)
 	recordBench(t, benchResult{
 		Bench: "ReconnectStorm", Group: "reconnect",
 		Config: fmt.Sprintf("rounds=%d×concurrency=%d", rounds, concurrency),

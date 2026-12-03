@@ -11,54 +11,21 @@ import (
 )
 
 func Test_broadcastPathFromAnnounce(t *testing.T) {
-	tests := []struct {
-		name     string
+	tests := map[string]struct {
 		annPath  string
 		prefix   string
 		expected string
 	}{
-		{
-			name:     "standard .hls prefix with trailing slash",
-			annPath:  "/.hls/live/cam1",
-			prefix:   "/.hls/",
-			expected: "/live/cam1",
-		},
-		{
-			name:     "standard .hls prefix without trailing slash",
-			annPath:  "/.hls/live/cam1",
-			prefix:   "/.hls",
-			expected: "/live/cam1",
-		},
-		{
-			name:     "single segment path",
-			annPath:  "/.hls/cam",
-			prefix:   "/.hls/",
-			expected: "/cam",
-		},
-		{
-			name:     "hls/live under .hls prefix",
-			annPath:  "/.hls/hls/live",
-			prefix:   "/.hls/",
-			expected: "/hls/live",
-		},
-		{
-			name:     "custom prefix",
-			annPath:  "/custom/stream/room1",
-			prefix:   "/custom/stream/",
-			expected: "/room1",
-		},
-		{
-			name:     "bare prefix",
-			annPath:  "/.hls",
-			prefix:   "/.hls/",
-			expected: "/",
-		},
+		"standard .hls prefix with trailing slash":    {annPath: "/.hls/live/cam1", prefix: "/.hls/", expected: "/live/cam1"},
+		"standard .hls prefix without trailing slash": {annPath: "/.hls/live/cam1", prefix: "/.hls", expected: "/live/cam1"},
+		"hls/live under .hls prefix":                  {annPath: "/.hls/hls/live", prefix: "/.hls/", expected: "/hls/live"},
+		"custom prefix":                               {annPath: "/custom/stream/room1", prefix: "/custom/stream/", expected: "/room1"},
+		"bare prefix":                                 {annPath: "/.hls", prefix: "/.hls/", expected: "/"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := broadcastPathFromAnnounce(tt.annPath, tt.prefix)
-			assert.Equal(t, tt.expected, got)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, broadcastPathFromAnnounce(tt.annPath, tt.prefix))
 		})
 	}
 }
@@ -209,12 +176,13 @@ func Test_streamMux_Routing(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
-	// 7. Stale broadcast -> 503
-	liveVideo.mu.Lock()
-	liveVideo.last = time.Time{} // never arrived
-	liveVideo.mu.Unlock()
-
-	req = httptest.NewRequest(http.MethodGet, "/live/cam1/master.m3u8", nil)
+	// 7. Stale broadcast -> 503: its only track has never received media.
+	mux.RegisterBroadcast("/live/cam2").AddTrack(trackEntry{
+		info:    trackInfo{Name: "video", Role: "video", Width: 1280, Height: 720},
+		handler: videoHandler,
+		live:    &liveness{},
+	})
+	req = httptest.NewRequest(http.MethodGet, "/live/cam2/master.m3u8", nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)

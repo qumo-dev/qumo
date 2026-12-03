@@ -295,7 +295,7 @@ func (ring *groupRing) reserve(seq moqt.GroupSequence) *groupCache {
 // trickle in over time, between frames within the group (deliverGroup). The
 // per-frame wakeup is what delivers each trickled frame immediately; it is the
 // sole delivery mechanism (the egress wait has no poll-timer fallback — see the
-// egress wait comment and TestRelayChain_NotifyTimeoutNotLoadBearing), so
+// egress wait comment and TestRelayChain_NotifyOnlyDelivery), so
 // collapsing it to a per-group wakeup would stall intra-group frames. The wakeup
 // is cheap: a non-blocking send that mostly hits the buffered channel's default
 // branch.

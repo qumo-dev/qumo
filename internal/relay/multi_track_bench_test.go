@@ -22,7 +22,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -85,8 +84,7 @@ func multiTrackRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, qui
 
 	// N publishers, each on its own session (independent ingest path).
 	var pubSessions []*moqt.Session
-	for i := 0; i < N; i++ {
-		i := i
+	for i := range N {
 		mux := moqt.NewTrackMux(moqt.NewHopID())
 		mux.PublishFunc(runCtx, paths[i], func(tw *moqt.TrackWriter) {
 			defer tw.Close()
@@ -125,28 +123,18 @@ func multiTrackRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPool, qui
 		}
 	}()
 
-	// Wait for all N handlers to register on the relay.
-	deadline := time.Now().Add(15 * time.Second)
 	for _, p := range paths {
-		for time.Now().Before(deadline) {
-			if ann, _ := relay.TrackMux.TrackHandler(p); ann != nil {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		waitForHandler(tb, relay, p)
 	}
 
 	// totalSubs subscribers, round-robin across the N tracks.
 	var totalRecv atomic.Uint64
 	var subWG sync.WaitGroup
-	subWG.Add(totalSubs)
-	for j := 0; j < totalSubs; j++ {
-		j := j
-		go func() {
-			defer subWG.Done()
+	for j := range totalSubs {
+		subWG.Go(func() {
 			n := subscribeAndCountFrames(tb, relayAddr, pool, quicCfg, paths[j%N], duration+6*time.Second)
 			totalRecv.Add(uint64(n))
-		}()
+		})
 	}
 	subWG.Wait()
 
@@ -176,12 +164,8 @@ func subscribeAndCountFrames(tb testing.TB, addr string, pool *x509.CertPool, qu
 		if err != nil {
 			break
 		}
-		for frame := range gr.Frames(buf) {
-			_ = frame
+		for range gr.Frames(buf) {
 			count++
-			if count == math.MaxInt32 {
-				return count
-			}
 		}
 	}
 	return count

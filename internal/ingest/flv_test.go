@@ -114,7 +114,7 @@ func TestParseSPSDimensions(t *testing.T) {
 func TestParseAVCConfig_Errors(t *testing.T) {
 	t.Run("too short", func(t *testing.T) {
 		_, err := ParseAVCConfig([]byte{0x17, 0x00})
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrShortVideoTag)
 	})
 
 	t.Run("not AVC", func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestParseAACConfig(t *testing.T) {
 func TestParseAACConfig_Errors(t *testing.T) {
 	t.Run("too short", func(t *testing.T) {
 		_, err := ParseAACConfig([]byte{0xAF})
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrShortAudioTag)
 	})
 
 	t.Run("not AAC", func(t *testing.T) {

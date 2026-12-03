@@ -18,10 +18,10 @@ import (
 // relay.Server.Authorize takes: err when set, otherwise grant. The zero value
 // admits every session with a grant that covers nothing. It records every
 // request.
-// revalidateErr, when set, answers every revalidate instead.
 type fakeAuth struct {
-	grant         *auth.Grant
-	err           error
+	grant *auth.Grant
+	err   error
+	// revalidateErr, when set, answers every revalidate instead.
 	revalidateErr error
 	// hold, when set, keeps every answer back until it is closed: a
 	// session's admission stays pending for as long.

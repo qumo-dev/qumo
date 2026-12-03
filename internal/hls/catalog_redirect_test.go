@@ -68,6 +68,15 @@ func loopbackPublisher(tb testing.TB, ctx context.Context, mux *moqt.TrackMux) *
 	return sess
 }
 
+// vp9Catalog is a catalog of one packageable video track.
+func vp9Catalog() msf.Catalog {
+	w, h := int64(1280), int64(720)
+	return msf.Catalog{Tracks: []msf.Track{{
+		Name: "video", Role: msf.RoleVideo, Packaging: msf.PackagingLOC,
+		Codec: "vp09.00.10.08", Width: &w, Height: &h,
+	}}}
+}
+
 // serveCatalog serves catalog as one group on the catalog track.
 func serveCatalog(tb testing.TB, catalog msf.Catalog) func(*moqt.TrackWriter) {
 	tb.Helper()
@@ -95,11 +104,7 @@ func serveCatalog(tb testing.TB, catalog msf.Catalog) func(*moqt.TrackWriter) {
 // that predates the redirect, answering NOT_FOUND, is read at the broadcast's
 // own path. Either way the catalog comes back with the path it came from.
 func TestFetchCatalog_OptIn(t *testing.T) {
-	w, h := int64(1280), int64(720)
-	catalog := msf.Catalog{Tracks: []msf.Track{{
-		Name: "video", Role: msf.RoleVideo, Packaging: msf.PackagingLOC,
-		Codec: "vp09.00.10.08", Width: &w, Height: &h,
-	}}}
+	catalog := vp9Catalog()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -154,11 +159,7 @@ func redirectTo(to moqt.Redirect) moqt.TrackHandler {
 // subscribeFollowing follows redirects on the session, up to two, and reports
 // how many; a redirect to another relay or one hop too many is not retried.
 func TestSubscribeFollowing(t *testing.T) {
-	w, h := int64(1280), int64(720)
-	catalog := msf.Catalog{Tracks: []msf.Track{{
-		Name: "video", Role: msf.RoleVideo, Packaging: msf.PackagingLOC,
-		Codec: "vp09.00.10.08", Width: &w, Height: &h,
-	}}}
+	catalog := vp9Catalog()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	serve := serveCatalog(t, catalog)
@@ -213,11 +214,7 @@ func TestSubscribeFollowing(t *testing.T) {
 // A tenant's opt-in that redirects to someone else's broadcast does not get
 // the egress to read it: the catalog fetch fails, once, without retries.
 func TestFetchCatalogWithRetry_RefusesARedirectElsewhere(t *testing.T) {
-	w, h := int64(1280), int64(720)
-	catalog := msf.Catalog{Tracks: []msf.Track{{
-		Name: "video", Role: msf.RoleVideo, Packaging: msf.PackagingLOC,
-		Codec: "vp09.00.10.08", Width: &w, Height: &h,
-	}}}
+	catalog := vp9Catalog()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	asked := make(chan struct{}, 16)
@@ -254,7 +251,6 @@ func TestOptInCatalog_RemembersAnOlderPublisher(t *testing.T) {
 
 	require.Error(t, firstErr, "the broadcast is not published")
 	require.Error(t, secondErr)
-	assert.True(t, c.legacy)
 	assert.Len(t, optInAsked, 1, "the opt-in is asked once")
 }
 

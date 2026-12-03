@@ -57,7 +57,7 @@ func TestSameOrigin(t *testing.T) {
 	assert.False(t, sameOrigin("rtsp://camera:555/stream", session))          // different port
 }
 
-// --- Integration tests: fake RTSP server + pull client → Session ---
+// --- Pull pipeline tests: fake RTSP server + pull client → Session ---
 
 // buildRTPHeader constructs a minimal 12-byte RTP header.
 func buildRTPHeader(pt uint8, marker bool, seq uint16, ts, ssrc uint32) []byte {
@@ -173,9 +173,10 @@ func startFakeRTSPServer(t *testing.T, sdpBody string, frames []rtsp.Interleaved
 	return ln.Addr().String()
 }
 
-// runPullAndVerify runs pullStream against addr and asserts both expected
-// buffers received data. videoExpected/audioExpected control which to check.
-func runPullAndVerify(t *testing.T, addr, url string, sess *Session, videoExpected, audioExpected bool) {
+// runPullAndVerify runs pullStream against url until the expected buffers
+// received data, then stops it; every push it made has completed on return.
+// videoExpected/audioExpected control which to check.
+func runPullAndVerify(t *testing.T, url string, sess *Session, videoExpected, audioExpected bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -215,7 +216,7 @@ func TestPullStream_DefaultCase(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	runPullAndVerify(t, addr, "rtsp://"+addr+"/test", sess, true, true)
+	runPullAndVerify(t, "rtsp://"+addr+"/test", sess, true, true)
 }
 
 func TestPullStream_WithBasicAuth(t *testing.T) {
@@ -228,7 +229,7 @@ func TestPullStream_WithBasicAuth(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	runPullAndVerify(t, addr, "rtsp://admin:secret@"+addr+"/test", sess, true, false)
+	runPullAndVerify(t, "rtsp://admin:secret@"+addr+"/test", sess, true, false)
 }
 
 func TestPullStream_WithDigestAuth(t *testing.T) {
@@ -241,20 +242,7 @@ func TestPullStream_WithDigestAuth(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	runPullAndVerify(t, addr, "rtsp://admin:secret@"+addr+"/test", sess, true, false)
-}
-
-func TestPullStream_VideoOnly(t *testing.T) {
-	addr := startFakeRTSPServer(t, buildTestSDP(false), []rtsp.InterleavedFrame{
-		{Channel: 0, Payload: buildTestVideoRTP()},
-	}, "")
-
-	trackMux := moqt.NewTrackMux(0)
-	sess, err := NewSession(trackMux, "/live/cam")
-	require.NoError(t, err)
-	defer sess.Close()
-
-	runPullAndVerify(t, addr, "rtsp://"+addr+"/test", sess, true, false)
+	runPullAndVerify(t, "rtsp://admin:secret@"+addr+"/test", sess, true, false)
 }
 
 // TestPullStream_FUAFragmentation exercises H.264 FU-A reassembly through the
@@ -275,7 +263,10 @@ func TestPullStream_FUAFragmentation(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	runPullAndVerify(t, addr, "rtsp://"+addr+"/test", sess, true, false)
+	runPullAndVerify(t, "rtsp://"+addr+"/test", sess, true, false)
+
+	_, body := videoFrameBody(t, sess, 0)
+	assert.Equal(t, appendAVCC(nil, []byte{0x65, 0xAA, 0xBB, 0xCC}), body, "the fragments reassemble into one IDR NAL")
 }
 
 // TestPullStream_SameTimestampAggregation verifies that multiple same-PTS IDR
@@ -292,7 +283,11 @@ func TestPullStream_SameTimestampAggregation(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	runPullAndVerify(t, addr, "rtsp://"+addr+"/test", sess, true, false)
+	runPullAndVerify(t, "rtsp://"+addr+"/test", sess, true, false)
+
+	_, body := videoFrameBody(t, sess, 0)
+	assert.Equal(t, appendAVCC(appendAVCC(nil, []byte{0x65, 0x01}), []byte{0x65, 0x02}), body,
+		"both NALUs in one AVCC frame")
 }
 
 // TestPullStream_NoSupportedCodecs verifies pullStream returns an error when
@@ -314,9 +309,10 @@ func TestPullStream_NoSupportedCodecs(t *testing.T) {
 }
 
 // TestPullStream_SSRFControlRejected verifies the sameOrigin guard rejects an
-// SDP a=control that points to a different host (SSRF via malicious SDP).
+// SDP a=control that points to a different host (SSRF via malicious SDP). The
+// track is otherwise supported, so only the guard can reject it.
 func TestPullStream_SSRFControlRejected(t *testing.T) {
-	sdpBody := "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:rtsp://evil.com/hack\r\n"
+	sdpBody := strings.Replace(buildTestSDP(false), "a=control:trackID=0", "a=control:rtsp://evil.com/hack", 1)
 	addr := startFakeRTSPServer(t, sdpBody, nil, "")
 
 	trackMux := moqt.NewTrackMux(0)

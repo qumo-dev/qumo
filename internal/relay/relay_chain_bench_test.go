@@ -18,9 +18,9 @@
 // InsecureSkipVerify — for these loopback, in-process connections.
 //
 // Caveats: numbers are from a dev machine (Windows loopback here; reproduce on
-// Linux for CPU + production-like latency); the producer is paced so each frame
-// is an individual sample (no in-ring batching); fan-out aggregates across ALL
-// leaves. Read the SHAPE across configs, not absolute values.
+// Linux for CPU + production-like latency); the producer writes its frames in
+// one unpaced burst (see chainPublish); fan-out aggregates across ALL leaves.
+// Read the SHAPE across configs, not absolute values.
 package relay
 
 import (
@@ -57,15 +57,6 @@ const (
 	chainBroadcastPath = moqt.BroadcastPath("/bench/chain")
 	chainTrackName     = moqt.TrackName("data")
 	chainFrameHeader   = 16 // [8 seq][8 publish_unix_nano]
-	// chainProduceGap paces the producer. 0 = burst: all frames are written
-	// back-to-back in one group and arrive as a batch, so the FIRST frame's
-	// latency (min) is the cleanest end-to-end propagation signal (no in-ring
-	// queueing). Pacing >0 was tried but on loopback the relay's ~1ms egress
-	// poll floor swamps the sub-ms-per-hop propagation, flattening the depth
-	// curve — so burst + min is the per-hop signal on loopback. (On a real
-	// network with ms-per-hop, pacing would isolate steady-state per-frame
-	// latency.)
-	chainProduceGap = 0
 )
 
 type chainConfig struct {
@@ -78,7 +69,7 @@ type chainConfig struct {
 
 type chainStats struct {
 	samples    []time.Duration
-	heapDelta  uint64
+	heapMB     float64
 	gorosDelta int
 	cpuDelta   time.Duration // 0 if unsupported (non-linux/darwin)
 }
@@ -189,6 +180,11 @@ func waitForHandler(tb testing.TB, s *Server, path moqt.BroadcastPath) {
 // chainPublish registers a lazy PublishFunc (the producer runs per subscriber)
 // and dials pubRelay. The returned session must be kept alive until all
 // subscribers have finished, then closed.
+//
+// The producer writes all frames back-to-back in one group, so they arrive as
+// a batch and the FIRST frame's latency (min) is the cleanest end-to-end
+// propagation signal (no in-ring queueing). On loopback, per-hop propagation is
+// sub-millisecond, so burst + min is the per-hop signal.
 func chainPublish(tb testing.TB, pubURL string, pool *x509.CertPool, cfg chainConfig) *moqt.Session {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -204,9 +200,6 @@ func chainPublish(tb testing.TB, pubURL string, pool *x509.CertPool, cfg chainCo
 		for i := range cfg.numFrames {
 			binary.BigEndian.PutUint64(payload[0:8], uint64(i))
 			binary.BigEndian.PutUint64(payload[8:16], uint64(time.Now().UnixNano()))
-			if i > 0 {
-				time.Sleep(chainProduceGap) // pace ⇒ each frame is an individual sample
-			}
 			fr := moqt.NewFrame(cfg.frameSize)
 			_, _ = fr.Write(payload)
 			_ = gw.WriteFrame(fr)
@@ -259,26 +252,28 @@ type resourceSnapshot struct {
 	cpu   time.Duration
 }
 
-func snapshotBefore() resourceSnapshot {
+func snapshotResources() resourceSnapshot {
 	runtime.GC()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	return resourceSnapshot{heap: m.HeapAlloc, goros: runtime.NumGoroutine(), cpu: processCPUTime()}
 }
 
+// delta returns the change from a to b. heapMB is signed: the heap can shrink
+// across a measurement.
 func (a resourceSnapshot) delta(b resourceSnapshot) (heapMB float64, goros int, cpu time.Duration) {
-	return float64(b.heap-a.heap) / (1024 * 1024), b.goros - a.goros, b.cpu - a.cpu
+	return float64(int64(b.heap)-int64(a.heap)) / (1024 * 1024), b.goros - a.goros, b.cpu - a.cpu
 }
 
 func measureSeries(tb testing.TB, pool *x509.CertPool, relays []*Server, cfg chainConfig) chainStats {
 	tb.Helper()
 	pub := chainPublish(tb, "moqt://"+relays[0].MOQServer.Addr, pool, cfg)
-	before := snapshotBefore()
+	before := snapshotResources()
 	samples := chainSubscribe(tb, "moqt://"+relays[len(relays)-1].MOQServer.Addr, relays[len(relays)-1], pool, cfg)
-	after := snapshotBefore()
+	after := snapshotResources()
 	_ = pub.CloseWithError(moqt.NoError, "done")
 	heapMB, goros, cpu := before.delta(after)
-	return chainStats{samples: samples, heapDelta: uint64(heapMB * 1024 * 1024), gorosDelta: goros, cpuDelta: cpu}
+	return chainStats{samples: samples, heapMB: heapMB, gorosDelta: goros, cpuDelta: cpu}
 }
 
 // measureFanout publishes once at the origin and subscribes at ALL leaves
@@ -286,27 +281,24 @@ func measureSeries(tb testing.TB, pool *x509.CertPool, relays []*Server, cfg cha
 func measureFanout(tb testing.TB, pool *x509.CertPool, origin *Server, leaves []*Server, cfg chainConfig) chainStats {
 	tb.Helper()
 	pub := chainPublish(tb, "moqt://"+origin.MOQServer.Addr, pool, cfg)
-	before := snapshotBefore()
+	before := snapshotResources()
 
 	var mu sync.Mutex
 	var all []time.Duration
 	var wg sync.WaitGroup
 	for _, leaf := range leaves {
-		wg.Add(1)
-		leaf := leaf
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			s := chainSubscribe(tb, "moqt://"+leaf.MOQServer.Addr, leaf, pool, cfg)
 			mu.Lock()
 			all = append(all, s...)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
-	after := snapshotBefore()
+	after := snapshotResources()
 	_ = pub.CloseWithError(moqt.NoError, "done")
 	heapMB, goros, cpu := before.delta(after)
-	return chainStats{samples: all, heapDelta: uint64(heapMB * 1024 * 1024), gorosDelta: goros, cpuDelta: cpu}
+	return chainStats{samples: all, heapMB: heapMB, gorosDelta: goros, cpuDelta: cpu}
 }
 
 // ---- benchmarks ----
@@ -332,10 +324,9 @@ func BenchmarkRelayChain_Series(b *testing.B) {
 				relays[i].Config.Peers = []Peer{{Address: relays[i-1].MOQServer.Addr}}
 			}
 			for i := 1; i < depth; i++ {
-				i := i
 				go relays[i].ConnectPeers(ctx) //nolint:errcheck
 			}
-			reportChainStats(b, cfg, measureSeries(b, pool, relays, cfg), depth)
+			reportChainStats(b, cfg, measureSeries(b, pool, relays, cfg))
 		})
 	}
 }
@@ -358,10 +349,9 @@ func BenchmarkRelayChain_Fanout(b *testing.B) {
 				leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}} // raw host:port
 			}
 			for i := range fanout {
-				i := i
 				go leaves[i].ConnectPeers(ctx) //nolint:errcheck
 			}
-			reportChainStats(b, cfg, measureFanout(b, pool, origin, leaves, cfg), fanout)
+			reportChainStats(b, cfg, measureFanout(b, pool, origin, leaves, cfg))
 		})
 	}
 }
@@ -398,9 +388,7 @@ type benchResult struct {
 	Fairness float64 `json:"fairness,omitempty"` // Jain's index, 0-1 (1=perfectly fair fan-out)
 	JitterMs float64 `json:"jitter_ms,omitempty"`
 	// The capacity group (concurrent-session ceiling) is produced out-of-process
-	// by `qumo loadgen` (internal/loadgen), which writes its own record shape;
-	// the in-process capacity benchmarks were removed as unable to reach the
-	// relay's true ceiling (client establishment cost dominated).
+	// by `qumo loadgen` (internal/loadgen), which writes its own record shape.
 }
 
 func recordBench(tb testing.TB, r benchResult) {
@@ -443,7 +431,7 @@ func parseIntListEnv(name string, fallback []int) []int {
 	return out
 }
 
-func reportChainStats(b *testing.B, cfg chainConfig, st chainStats, hopsOrFanout int) {
+func reportChainStats(b *testing.B, cfg chainConfig, st chainStats) {
 	if len(st.samples) == 0 {
 		b.Fatalf("no latency samples for %s", cfg.label)
 	}
@@ -459,7 +447,7 @@ func reportChainStats(b *testing.B, cfg chainConfig, st chainStats, hopsOrFanout
 	b.ReportMetric(median.Seconds()*1000, "med_ms")
 	b.ReportMetric(min.Seconds()*1000, "min_ms")
 	b.ReportMetric(p99.Seconds()*1000, "p99_ms")
-	b.ReportMetric(float64(st.heapDelta)/(1024*1024), "heapMB")
+	b.ReportMetric(st.heapMB, "heapMB")
 	b.ReportMetric(float64(st.gorosDelta), "gorosDelta")
 	if st.cpuDelta > 0 {
 		b.ReportMetric(st.cpuDelta.Seconds()*1000, "cpu_ms")
@@ -468,7 +456,7 @@ func reportChainStats(b *testing.B, cfg chainConfig, st chainStats, hopsOrFanout
 	log.Printf("[chain-bench] %-20s n=%-5d min=%-7s med=%-7s p95=%-7s p99=%-7s heapΔ=%-5.2fMB gorosΔ=%-4d cpuΔ=%-7s",
 		cfg.label, len(st.samples),
 		min.Round(time.Microsecond), median.Round(time.Microsecond), p95.Round(time.Microsecond), p99.Round(time.Microsecond),
-		float64(st.heapDelta)/(1024*1024), st.gorosDelta, st.cpuDelta.Round(time.Microsecond))
+		st.heapMB, st.gorosDelta, st.cpuDelta.Round(time.Microsecond))
 
 	// Structured emission for CI CSV/plot generation. group/K vs depth is
 	// derived from the config (a fan-out run sets cfg.fanout; a series run sets
@@ -479,7 +467,7 @@ func reportChainStats(b *testing.B, cfg chainConfig, st chainStats, hopsOrFanout
 		MedianMs: median.Seconds() * 1000, P75Ms: p75.Seconds() * 1000,
 		P95Ms: p95.Seconds() * 1000, P99Ms: p99.Seconds() * 1000,
 		MaxMs:  maxLat.Seconds() * 1000,
-		HeapMB: float64(st.heapDelta) / (1024 * 1024), Goros: st.gorosDelta,
+		HeapMB: st.heapMB, Goros: st.gorosDelta,
 	}
 	if cfg.fanout > 0 {
 		r.Group, r.K, r.Config = "fanout", cfg.fanout, fmt.Sprintf("K=%d", cfg.fanout)

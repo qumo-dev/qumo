@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,8 +38,9 @@ func TestPublisher_Args(t *testing.T) {
 	t.Run("default (no B-frames, no audio)", func(t *testing.T) {
 		args, err := New(baseCfg("rtmp://example/live/test")).Args()
 		require.NoError(t, err)
-		assert.Contains(t, args, "-bf", "B-frames disabled via -bf 0")
-		assert.Contains(t, args, "0")
+		i := slices.Index(args, "-bf")
+		require.GreaterOrEqual(t, i, 0, "B-frames disabled via -bf 0")
+		assert.Equal(t, "0", args[i+1])
 		assert.True(t, containsAll(args,
 			"testsrc2=size=1280x720:rate=30", "-g", "30",
 			"-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
@@ -77,8 +79,7 @@ func TestPublisher_Args(t *testing.T) {
 		cfg.Duration = 2500 * time.Millisecond
 		args, err := New(cfg).Args()
 		require.NoError(t, err)
-		// Find -t and check its value.
-		i := indexOf(args, "-t")
+		i := slices.Index(args, "-t")
 		require.GreaterOrEqual(t, i, 0)
 		assert.Equal(t, "2.5", args[i+1])
 	})
@@ -88,11 +89,11 @@ func TestPublisher_Args(t *testing.T) {
 		args, err := New(cfg).Args()
 		require.NoError(t, err)
 		// RTSP must force TCP: qumo's RTSP ingest only accepts interleaved TCP.
-		i := indexOf(args, "-rtsp_transport")
+		i := slices.Index(args, "-rtsp_transport")
 		require.GreaterOrEqual(t, i, 0)
 		assert.Equal(t, "tcp", args[i+1])
 		assert.True(t, containsAll(args, "-f", "rtsp", "rtsp://x:8554/y"))
-		assert.NotContains(t, strings.Join(args, "\x00"), "-flv")
+		assert.NotContains(t, args, "flv")
 	})
 }
 
@@ -160,13 +161,4 @@ func TestPublisher_StartStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("ffmpeg did not exit within 5s of context cancellation")
 	}
-}
-
-func indexOf(s []string, v string) int {
-	for i, x := range s {
-		if x == v {
-			return i
-		}
-	}
-	return -1
 }

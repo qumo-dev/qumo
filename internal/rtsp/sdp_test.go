@@ -1,8 +1,9 @@
 package rtsp
 
 import (
-	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestParseSDP(t *testing.T) {
@@ -118,10 +119,7 @@ func TestParseSDP(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			actual := ParseSDP(tt.data)
-			if !reflect.DeepEqual(actual, tt.expected) {
-				t.Errorf("ParseSDP() = %+v, expected %+v", actual, tt.expected)
-			}
+			assert.Equal(t, tt.expected, ParseSDP(tt.data))
 		})
 	}
 }
