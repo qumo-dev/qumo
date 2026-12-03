@@ -98,7 +98,8 @@ func TestRTMPServer_Meter(t *testing.T) {
 	m, sink := newTestMeter(t)
 	authorize := &fakePublishAuthorizer{answer: func(ask publishAsk) (Permission, error) {
 		if ask.credential != "tok" {
-			return Permission{}, errNoCredential
+			// A refusal that names a key: reported, it would show here.
+			return Permission{KeyID: "refused-key"}, errNoCredential
 		}
 		return Permission{KeyID: "tenant-key"}, nil
 	}}
@@ -115,7 +116,7 @@ func TestRTMPServer_Meter(t *testing.T) {
 		if err := m.Flush(t.Context()); err != nil {
 			return false
 		}
-		records = append(records, sink.all()[len(records):]...)
+		records = sink.all()
 		return len(records) > 0
 	}, 3*time.Second, 10*time.Millisecond)
 

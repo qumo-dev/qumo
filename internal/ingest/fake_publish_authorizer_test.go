@@ -14,12 +14,11 @@ type publishAsk struct {
 	path       moqt.BroadcastPath
 }
 
-// fakePublishAuthorizer answers every publish with lapses and keyID, or err, or with
+// fakePublishAuthorizer answers every publish with lapses, or err, or with
 // answer when it is set, and records what it was asked. The servers ask from
 // their connection goroutines, so the record is guarded.
 type fakePublishAuthorizer struct {
 	lapses time.Time
-	keyID  string
 	err    error
 	answer func(publishAsk) (Permission, error)
 
@@ -40,7 +39,7 @@ func (f *fakePublishAuthorizer) authorize(credential string, path moqt.Broadcast
 	if f.err != nil {
 		return Permission{}, f.err
 	}
-	return Permission{Lapses: f.lapses, KeyID: f.keyID}, nil
+	return Permission{Lapses: f.lapses}, nil
 }
 
 // questions returns what the fake was asked so far.
