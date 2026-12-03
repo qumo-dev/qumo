@@ -494,7 +494,8 @@ func (ss servers) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// serveComponents starts the provided servers and blocks until ctx is cancelled.
+// serveComponents starts the provided servers and blocks until ctx is cancelled
+// or either server stops (returns or panics), then shuts both down.
 // It recovers panics from ListenAndServe goroutines, returns the first
 // observed error, and performs a graceful shutdown of both servers.
 //
