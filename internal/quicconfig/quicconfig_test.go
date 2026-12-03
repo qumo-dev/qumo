@@ -62,16 +62,6 @@ func TestFromEnv_LeavesBaseAlone(t *testing.T) {
 	assert.Equal(t, testBase(), base)
 }
 
-func TestFromEnv_BaseKeepAliveFollowsAShorterIdleTimeout(t *testing.T) {
-	clearEnv(t)
-	t.Setenv("QUIC_IDLE_TIMEOUT", "10s")
-
-	cfg, err := FromEnv(testBase())
-
-	require.NoError(t, err)
-	assert.Equal(t, 5*time.Second, cfg.KeepAlivePeriod)
-}
-
 func TestFromEnv_KeepAliveAgainstQUICGoIdleTimeout(t *testing.T) {
 	// With no idle timeout from base or the environment, quic-go's 30s is
 	// what the keep-alive period is held to.

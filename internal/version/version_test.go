@@ -1,14 +1,12 @@
 package version
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestVersionFunctions(t *testing.T) {
-	// Save original values to restore them later
 	origVersion := version
 	origCommit := commit
 	origDate := date
@@ -25,15 +23,15 @@ func TestVersionFunctions(t *testing.T) {
 		assert.Equal(t, "unknown", Date())
 
 		full := Full()
-		assert.True(t, strings.Contains(full, "qumo dev"))
-		assert.True(t, strings.Contains(full, "commit: none"))
-		assert.True(t, strings.Contains(full, "built:  unknown"))
+		assert.Contains(t, full, "qumo dev")
+		assert.Contains(t, full, "commit: none")
+		assert.Contains(t, full, "built:  unknown")
 
 		assert.Equal(t, "qumo dev", Short())
 	})
 
 	t.Run("ModifiedValues", func(t *testing.T) {
-		// Modify values to simulate ldflags injection
+		// As ldflags inject them.
 		version = "v1.2.3"
 		commit = "abcdef1"
 		date = "2023-01-01T00:00:00Z"
@@ -43,9 +41,9 @@ func TestVersionFunctions(t *testing.T) {
 		assert.Equal(t, "2023-01-01T00:00:00Z", Date())
 
 		full := Full()
-		assert.True(t, strings.Contains(full, "qumo v1.2.3"))
-		assert.True(t, strings.Contains(full, "commit: abcdef1"))
-		assert.True(t, strings.Contains(full, "built:  2023-01-01T00:00:00Z"))
+		assert.Contains(t, full, "qumo v1.2.3")
+		assert.Contains(t, full, "commit: abcdef1")
+		assert.Contains(t, full, "built:  2023-01-01T00:00:00Z")
 
 		assert.Equal(t, "qumo v1.2.3", Short())
 	})

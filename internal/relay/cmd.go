@@ -574,7 +574,8 @@ func (ss servers) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// serveComponents starts the provided servers and blocks until ctx is cancelled.
+// serveComponents starts the provided servers and blocks until ctx is cancelled
+// or either server stops (returns or panics), then shuts both down.
 // It recovers panics from ListenAndServe goroutines, returns the first
 // observed error, and performs a graceful shutdown of both servers.
 //
@@ -584,8 +585,6 @@ func (ss servers) Shutdown(ctx context.Context) error {
 //     errors (and may cancel the parent context).
 //   - We use explicit Shutdown() calls because ListenAndServe blocks until the
 //     server stops (it does not return on context cancellation by itself).
-//   - This function intentionally keeps explicit control flow rather than
-//     using errgroup so the shutdown ordering is clear and testable.
 func serveComponents(ctx context.Context, relaySrv server, httpSrv server, shutdownTimeout time.Duration) error {
 	// Create a derived cancellable context we can cancel when servers exit.
 	derivedCtx, derivedCancel := context.WithCancel(ctx)

@@ -4,24 +4,20 @@ import (
 	"bytes"
 	"io"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestChunk0EncodeDecode(t *testing.T) {
 	original := handshakeChunk0{version: uint8(defaultClientVersion)}
 
 	var buf bytes.Buffer
-	if err := original.encode(&buf); err != nil {
-		t.Fatalf("encode failed: %v", err)
-	}
+	require.NoError(t, original.encode(&buf))
 
 	var decoded handshakeChunk0
-	if err := decoded.decode(&buf); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
-
-	if decoded.version != original.version {
-		t.Fatalf("version mismatch: got=%d want=%d", decoded.version, original.version)
-	}
+	require.NoError(t, decoded.decode(&buf))
+	assert.Equal(t, original.version, decoded.version)
 }
 
 func TestChunkC1EncodeDecode(t *testing.T) {
@@ -36,25 +32,13 @@ func TestChunkC1EncodeDecode(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := original.encode(&buf); err != nil {
-		t.Fatalf("encode failed: %v", err)
-	}
-
-	if got, want := buf.Len(), 1536; got != want {
-		t.Fatalf("encoded length mismatch: got=%d want=%d", got, want)
-	}
+	require.NoError(t, original.encode(&buf))
+	assert.Equal(t, 1536, buf.Len())
 
 	var decoded handshakeChunk1
-	if err := decoded.decode(&buf); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
-
-	if decoded.time != original.time {
-		t.Fatalf("time mismatch: got=%d want=%d", decoded.time, original.time)
-	}
-	if decoded.rand != original.rand {
-		t.Fatalf("rand mismatch")
-	}
+	require.NoError(t, decoded.decode(&buf))
+	assert.Equal(t, original.time, decoded.time)
+	assert.Equal(t, original.rand, decoded.rand)
 }
 
 func TestChunk2EncodeDecode(t *testing.T) {
@@ -70,61 +54,42 @@ func TestChunk2EncodeDecode(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := original.encode(&buf); err != nil {
-		t.Fatalf("encode failed: %v", err)
-	}
-
-	if got, want := buf.Len(), 1536; got != want {
-		t.Fatalf("encoded length mismatch: got=%d want=%d", got, want)
-	}
+	require.NoError(t, original.encode(&buf))
+	assert.Equal(t, 1536, buf.Len())
 
 	var decoded handshakeChunk2
-	if err := decoded.decode(&buf); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
-
-	if decoded.receivedTimestamp != original.receivedTimestamp {
-		t.Fatalf("receivedTimestamp mismatch: got=%d want=%d", decoded.receivedTimestamp, original.receivedTimestamp)
-	}
-	if decoded.readTime != original.readTime {
-		t.Fatalf("readTime mismatch: got=%d want=%d", decoded.readTime, original.readTime)
-	}
-	if decoded.echo != original.echo {
-		t.Fatalf("echo mismatch")
-	}
+	require.NoError(t, decoded.decode(&buf))
+	assert.Equal(t, original.receivedTimestamp, decoded.receivedTimestamp)
+	assert.Equal(t, original.readTime, decoded.readTime)
+	assert.Equal(t, original.echo, decoded.echo)
 }
 
 func TestChunkDecodeShortRead(t *testing.T) {
-	t.Run("chunk0", func(t *testing.T) {
-		var c handshakeChunk0
-		err := c.decode(bytes.NewReader(nil))
-		if err == nil {
-			t.Fatal("expected error for short read")
-		}
-		if err != io.EOF && err != io.ErrUnexpectedEOF {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
+	tests := map[string]struct {
+		decode  func(r io.Reader) error
+		input   []byte
+		wantErr error
+	}{
+		"chunk0 empty": {
+			decode:  func(r io.Reader) error { var c handshakeChunk0; return c.decode(r) },
+			input:   nil,
+			wantErr: io.EOF,
+		},
+		"chunkC1 truncated": {
+			decode:  func(r io.Reader) error { var c handshakeChunk1; return c.decode(r) },
+			input:   make([]byte, 100),
+			wantErr: io.ErrUnexpectedEOF,
+		},
+		"chunk2 truncated": {
+			decode:  func(r io.Reader) error { var c handshakeChunk2; return c.decode(r) },
+			input:   make([]byte, 100),
+			wantErr: io.ErrUnexpectedEOF,
+		},
+	}
 
-	t.Run("chunkC1", func(t *testing.T) {
-		var c handshakeChunk1
-		err := c.decode(bytes.NewReader(make([]byte, 100)))
-		if err == nil {
-			t.Fatal("expected error for short read")
-		}
-		if err != io.EOF && err != io.ErrUnexpectedEOF {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("chunk2", func(t *testing.T) {
-		var c handshakeChunk2
-		err := c.decode(bytes.NewReader(make([]byte, 100)))
-		if err == nil {
-			t.Fatal("expected error for short read")
-		}
-		if err != io.EOF && err != io.ErrUnexpectedEOF {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, tt.decode(bytes.NewReader(tt.input)), tt.wantErr)
+		})
+	}
 }

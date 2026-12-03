@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,19 +50,19 @@ func runWithMode(t *testing.T, r *ExecRunner, mode string) *experiment.Result {
 	return res
 }
 
-func TestParseMetrics_LastJSONWins(t *testing.T) {
+func TestParseOutput_LastJSONWins(t *testing.T) {
 	m, tel := parseOutput("booting\n" + `{"throughput_fps": 1}` + "\n" + `{"throughput_fps": 420, "latency_p99_ms": 1.5}` + "\n")
 	assert.InDelta(t, 420, m["throughput_fps"], 1e-9)
 	assert.Nil(t, tel)
 }
 
-func TestParseMetrics_Empty(t *testing.T) {
+func TestParseOutput_Empty(t *testing.T) {
 	m, tel := parseOutput("no json\n")
 	assert.Empty(t, m)
 	assert.Nil(t, tel)
 }
 
-func TestParseMetrics_TelemetryNested(t *testing.T) {
+func TestParseOutput_TelemetryNested(t *testing.T) {
 	m, tel := parseOutput(`{"throughput_fps": 100, "telemetry": {"cpu_pct": 77.5, "rss_mb": 256, "goroutines": 40}}`)
 	assert.InDelta(t, 100, m["throughput_fps"], 1e-9)
 	require.NotNil(t, tel)
@@ -72,7 +71,7 @@ func TestParseMetrics_TelemetryNested(t *testing.T) {
 	assert.InDelta(t, 40, tel.Goroutines, 1e-9)
 }
 
-func TestParseMetrics_TelemetryFlat(t *testing.T) {
+func TestParseOutput_TelemetryFlat(t *testing.T) {
 	// Flat telemetry fields must be peeled into Telemetry and NOT leak into the
 	// metrics MetricSet (otherwise they pollute importance/GP-fit/objective).
 	m, tel := parseOutput(`{"throughput_fps": 420, "cpu_pct": 50, "retransmits": 3}`)
@@ -119,6 +118,3 @@ func TestExecRunner_EmptyMetricsNoCrash(t *testing.T) {
 	assert.Equal(t, 0, res.ExitCode)
 	assert.Empty(t, res.Metrics)
 }
-
-// guard against accidental import churn
-var _ = strings.TrimSpace

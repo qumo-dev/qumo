@@ -130,9 +130,8 @@ func TestGP_Calibration(t *testing.T) {
 	require.NoError(t, err)
 	_, stdExtrap, err := gp.Predict([]float64{0.9})
 	require.NoError(t, err)
-	assert.Greater(t, stdExtrap, stdInterp,
-		"extrapolation (far from data) should be more uncertain than interpolation")
-	assert.Less(t, stdInterp, stdExtrap*0.9, "interpolation notably tighter than extrapolation")
+	assert.Less(t, stdInterp, stdExtrap*0.9,
+		"interpolation (near data) is notably tighter than extrapolation (far from it)")
 }
 
 func TestGP_PredictBatch(t *testing.T) {

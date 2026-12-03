@@ -37,8 +37,7 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 	if !ffpubAvailable() {
 		t.Skip("ffmpeg not on PATH")
 	}
-	mux := moqt.NewTrackMux(0)
-	rtspAddr, serveURL := setupRTSPPipeline(t, mux)
+	rtspAddr, serveURL := setupRTSPPipeline(t)
 
 	const path = "/live/playback"
 	pubCtx, cancelPub := context.WithCancel(context.Background())
@@ -54,7 +53,7 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sess, err := (&moqt.Dialer{TLSConfig: subscriberTLS(t)}).Dial(ctx, serveURL, moqt.NewTrackMux(0))
+	sess, err := (&moqt.Dialer{TLSConfig: testClientTLS()}).Dial(ctx, serveURL, moqt.NewTrackMux(0))
 	require.NoError(t, err)
 	defer sess.CloseWithError(moqt.NoError, "done")
 
@@ -73,8 +72,7 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 	require.NoError(t, err)
 
 	// --- Video: collect a few groups. ---
-	type vframe struct{ pts int64 }
-	var vframes []vframe
+	var vframes []int64 // PTS
 	vbuf := moqt.NewFrame(1 << 20)
 	for groups := 0; groups < 3; groups++ {
 		gctx, gcancel := context.WithTimeout(ctx, 4*time.Second)
@@ -88,13 +86,12 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 			if derr != nil {
 				continue
 			}
-			vframes = append(vframes, vframe{pts: pts})
+			vframes = append(vframes, pts)
 		}
 	}
 
-	// --- Audio: collect concurrently while the publisher is still live. ---
-	type aframe struct{ pts int64 }
-	var aframes []aframe
+	// --- Audio: collect while the publisher is still live. ---
+	var aframes []int64 // PTS
 	abuf := moqt.NewFrame(1 << 16)
 	for i := 0; i < 20; i++ {
 		gctx, gcancel := context.WithTimeout(ctx, 2*time.Second)
@@ -108,7 +105,7 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 			if derr != nil {
 				continue
 			}
-			aframes = append(aframes, aframe{pts: pts})
+			aframes = append(aframes, pts)
 		}
 	}
 	cancelPub()
@@ -119,21 +116,21 @@ func TestRTSPPlayback_FrameIntegrity(t *testing.T) {
 	// must have distinct PTS.)
 	require.GreaterOrEqual(t, len(vframes), 10, "need a handful of video frames")
 	seenPTS := make(map[int64]struct{}, len(vframes))
-	for i, f := range vframes {
-		if _, dup := seenPTS[f.pts]; dup {
-			t.Fatalf("video frame %d duplicates PTS %d — same-AU NALUs were not aggregated into one frame", i, f.pts)
+	for i, pts := range vframes {
+		if _, dup := seenPTS[pts]; dup {
+			t.Fatalf("video frame %d duplicates PTS %d — same-AU NALUs were not aggregated into one frame", i, pts)
 		}
-		seenPTS[f.pts] = struct{}{}
+		seenPTS[pts] = struct{}{}
 	}
 
 	// Audio invariant: AAC frames arrive in PTS order. A regression that bursts
 	// groups makes gomoqt deliver them out of order (observed as a zigzag).
 	require.GreaterOrEqual(t, len(aframes), 10, "need a handful of audio frames")
 	for i := 1; i < len(aframes); i++ {
-		delta := aframes[i].pts - aframes[i-1].pts
+		delta := aframes[i] - aframes[i-1]
 		if delta <= 0 {
 			t.Fatalf("audio PTS regressed at frame %d: %d -> %d (delta=%d) — multi-AU packet bursted into groups delivered out of order",
-				i, aframes[i-1].pts, aframes[i].pts, delta)
+				i, aframes[i-1], aframes[i], delta)
 		}
 		// One AAC-LC frame at 48 kHz is ~21.3 ms; a coalesced group still steps
 		// by whole frames, so flag anything beyond a generous bound.

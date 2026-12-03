@@ -35,14 +35,14 @@ func (f *fakeFrameSource) ReadFrame(buf *moqt.Frame) error {
 
 func (f *fakeFrameSource) CancelRead(moqt.GroupErrorCode) { f.cancelled = true }
 
-// slowFrameSource wraps fakeFrameSource and introduces a configurable per-frame
-// delay. It is used in tests that verify concurrent throughput improvements.
-type slowFrameSource struct {
+// fakeSlowFrameSource wraps fakeFrameSource and sleeps delay before each frame, to
+// keep a fill busy for a known time.
+type fakeSlowFrameSource struct {
 	fakeFrameSource
 	delay time.Duration
 }
 
-func (s *slowFrameSource) ReadFrame(buf *moqt.Frame) error {
+func (s *fakeSlowFrameSource) ReadFrame(buf *moqt.Frame) error {
 	if s.pos < len(s.frames) {
 		time.Sleep(s.delay)
 	}

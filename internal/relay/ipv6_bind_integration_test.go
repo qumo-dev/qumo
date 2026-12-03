@@ -9,7 +9,7 @@ package relay
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -24,9 +24,7 @@ import (
 // (127.0.0.1). Guards against the #234 regression: an IPv4-only bind made
 // https://localhost:<port> reset on hosts where localhost → ::1.
 func TestServer_DualStackBind_ReachableOverIPv6(t *testing.T) {
-	certFile, keyFile := createTempCert(t)
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	require.NoError(t, err)
+	cert, pool := chainCert(t)
 
 	quicCfg := &quic.Config{
 		EnableDatagrams: true,
@@ -38,15 +36,12 @@ func TestServer_DualStackBind_ReachableOverIPv6(t *testing.T) {
 		NextProtos:   []string{moqt.NextProtoMOQ},
 		MinVersion:   tls.VersionTLS13,
 	}
-	dialerTLS := &tls.Config{
-		NextProtos:         []string{moqt.NextProtoMOQ},
-		InsecureSkipVerify: true, //nolint:gosec // test only
-		MinVersion:         tls.VersionTLS13,
-	}
+	dialerTLS := chainDialerTLS(pool)
 
 	// ":port" — the dual-stack bind style the default RELAY_ADDR now uses.
-	port := freeUDPPort(t)
-	addr := fmt.Sprintf(":%d", port)
+	_, port, err := net.SplitHostPort(chainFreeAddr(t))
+	require.NoError(t, err)
+	addr := ":" + port
 	srv := &Server{
 		MOQServer: &moqt.Server{Addr: addr, TLSConfig: serverTLS, QUICConfig: quicCfg},
 		MOQDialer: &moqt.Dialer{TLSConfig: dialerTLS, QUICConfig: quicCfg},
@@ -65,8 +60,8 @@ func TestServer_DualStackBind_ReachableOverIPv6(t *testing.T) {
 	// Targets a dual-stack bind must reach: IPv6 loopback first (the regression),
 	// then IPv4 loopback. Dial each, complete the QUIC/MOQT handshake, close.
 	targets := []string{
-		fmt.Sprintf("[::1]:%d", port), // IPv6 loopback — the localhost=::1 case
-		fmt.Sprintf("127.0.0.1:%d", port),
+		net.JoinHostPort("::1", port), // IPv6 loopback — the localhost=::1 case
+		net.JoinHostPort("127.0.0.1", port),
 	}
 	require.Eventually(t, func() bool {
 		for _, target := range targets {

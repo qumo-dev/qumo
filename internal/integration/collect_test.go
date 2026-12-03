@@ -14,15 +14,16 @@ import (
 	"github.com/qumo-dev/gomoqt/msf"
 )
 
-const defaultGroupTimeout = 5 * time.Second
-
+// groupTimeout caps how long the collector waits for the next group of a
+// media track before treating the stream as ended.
 // startupTimeout bounds how long a publisher has to start: for the catalog to
 // list [Collector.WantTracks], and for a media track's first group. An ingest
 // can list a track before its media flows (RTSP lists the SDP's tracks at
-// SETUP), so the first group gets the startup budget rather than GroupTimeout.
+// SETUP), so the first group gets the startup budget rather than groupTimeout.
 // subscribeRetryInterval spaces catalog subscribes made before the publisher
 // has connected, which the relay refuses.
 const (
+	groupTimeout           = 4 * time.Second
 	startupTimeout         = 10 * time.Second
 	subscribeRetryInterval = 100 * time.Millisecond
 )
@@ -38,18 +39,15 @@ const (
 // Collector subscribes to a broadcast over MoQT, drains its catalog and media
 // tracks, and returns an [Observation]. It is the live peer of the pure
 // [Evaluate] gate; the gate's logic is unit-tested separately against synthetic
-// fixtures (see gate_test.go). The collector itself is exercised by the M5
-// in-process relay integration test.
+// fixtures (see gate_test.go). The collector itself is exercised by the RTMP
+// and RTSP interop tests.
 type Collector struct {
 	Dialer *moqt.Dialer
 	URL    string             // relay URL (e.g. https://host:port)
 	Path   moqt.BroadcastPath // broadcast path to subscribe to
-	// MaxGroups bounds how many groups to drain per media track before stopping.
-	// <=0 drains until the context is cancelled or the group timeout elapses.
+	// MaxGroups bounds how many groups to drain per media track before
+	// stopping. It must be positive.
 	MaxGroups int
-	// GroupTimeout caps how long to wait for the next group before treating the
-	// stream as ended. <=0 uses defaultGroupTimeout (5s).
-	GroupTimeout time.Duration
 	// WantTracks names the tracks the catalog must list before media is
 	// drained. An ingest publishes its catalog before the publisher's codec
 	// configuration arrives and adds tracks as it learns them, sending the
@@ -58,17 +56,13 @@ type Collector struct {
 	WantTracks []string
 }
 
-func (c *Collector) groupTimeout() time.Duration {
-	if c.GroupTimeout > 0 {
-		return c.GroupTimeout
-	}
-	return defaultGroupTimeout
-}
-
 // Collect dials the relay, waits for the catalog, and drains each media track. It
 // always returns an [Observation] (possibly partially filled) even on error.
 func (c *Collector) Collect(ctx context.Context) (*Observation, error) {
 	obs := &Observation{Tracks: map[string]*TrackObs{}}
+	if c.MaxGroups <= 0 {
+		return obs, fmt.Errorf("interop: Collector.MaxGroups must be positive, got %d", c.MaxGroups)
+	}
 
 	sess, err := c.Dialer.Dial(ctx, c.URL, moqt.NewTrackMux(0))
 	if err != nil {
@@ -279,13 +273,13 @@ func (c *Collector) collectMedia(ctx context.Context, sess *moqt.Session, t *Tra
 	isVideo := t.Role == string(msf.RoleVideo)
 	buf := moqt.NewFrame(1500)
 
-	for (c.MaxGroups <= 0 || t.GroupCount < c.MaxGroups) && len(t.Frames) < maxFramesPerTrack {
+	for t.GroupCount < c.MaxGroups && len(t.Frames) < maxFramesPerTrack {
 		if ctx.Err() != nil {
 			return
 		}
-		timeout := c.groupTimeout()
+		timeout := groupTimeout
 		if t.GroupCount == 0 {
-			timeout = max(timeout, startupTimeout)
+			timeout = startupTimeout
 		}
 		gctx, cancel := context.WithTimeout(ctx, timeout)
 		gr, err := tr.AcceptGroup(gctx)

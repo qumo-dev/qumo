@@ -98,13 +98,6 @@ func TestEnsureCert_RejectsCorruptCert(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestSha256HexOfDER(t *testing.T) {
-	der := []byte{0x01, 0x02, 0x03}
-	sum := sha256.Sum256(der)
-	want := hex.EncodeToString(sum[:])
-	assert.Equal(t, want, sha256HexOfDER(der))
-}
-
 // assertCertHashMatches independently computes the SHA-256 of the cert DER at
 // path and asserts it equals wantHex.
 func assertCertHashMatches(t *testing.T, path, wantHex string) {

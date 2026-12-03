@@ -28,7 +28,7 @@ func startPeerRelay(t *testing.T, ca *devcert.CA, name string) (*Server, string)
 	public := issue(t, ca, devcert.Leaf{CommonName: "localhost", DNSNames: []string{"localhost"}, ExtKeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	trust := &PeerTrust{ca: rootsOf(ca), cert: &own, own: own.Certificate[0]}
 	quicCfg := &quic.Config{KeepAlivePeriod: time.Second, MaxIdleTimeout: 10 * time.Second}
-	addr := fmt.Sprintf("127.0.0.1:%d", freeUDPPort(t))
+	addr := chainFreeAddr(t)
 	s := &Server{
 		MOQServer: &moqt.Server{
 			Addr:       addr,

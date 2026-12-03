@@ -59,47 +59,41 @@ func TestConfigFromEnv_GeoURLKeepsTheDatabaseInTheStateDir(t *testing.T) {
 }
 
 func TestConfigFromEnv_Errors(t *testing.T) {
+	// Nothing set at all: TestConfigFromEnv_NamesEveryMissingSetting.
 	tests := map[string]struct {
-		env      map[string]string
-		required bool
+		env map[string]string
 	}{
-		"nothing set": {},
 		"a name outside the zone": {
-			env: map[string]string{"QUMO_DNS_NAME": "cdn.example.org"}, required: true,
+			env: map[string]string{"QUMO_DNS_NAME": "cdn.example.org"},
 		},
 		"a database URL with nowhere to keep it": {
-			env: map[string]string{"QUMO_DNS_GEOIP_URL": "https://db.example/city.mmdb"}, required: true,
+			env: map[string]string{"QUMO_DNS_GEOIP_URL": "https://db.example/city.mmdb"},
 		},
 		"a peer certificate that cannot be read": {
-			env: map[string]string{"PEER_CERT_FILE": "no-such.crt", "PEER_KEY_FILE": "no-such.key"}, required: true,
+			env: map[string]string{"PEER_CERT_FILE": "no-such.crt", "PEER_KEY_FILE": "no-such.key"},
 		},
 		"no answers": {
-			env: map[string]string{"QUMO_DNS_MAX_ANSWERS": "0"}, required: true,
+			env: map[string]string{"QUMO_DNS_MAX_ANSWERS": "0"},
 		},
 		"a TTL of zero": {
-			env: map[string]string{"QUMO_DNS_TTL": "0s"}, required: true,
+			env: map[string]string{"QUMO_DNS_TTL": "0s"},
 		},
 		"a bad interval": {
-			env: map[string]string{"QUMO_DNS_FEED_INTERVAL": "often"}, required: true,
+			env: map[string]string{"QUMO_DNS_FEED_INTERVAL": "often"},
 		},
 		"answers that are not a number": {
-			env: map[string]string{"QUMO_DNS_MAX_ANSWERS": "two"}, required: true,
+			env: map[string]string{"QUMO_DNS_MAX_ANSWERS": "two"},
 		},
 		"a negative database interval": {
-			env: map[string]string{"QUMO_DNS_GEOIP_INTERVAL": "-1h"}, required: true,
+			env: map[string]string{"QUMO_DNS_GEOIP_INTERVAL": "-1h"},
 		},
 		"only empty name servers": {
-			env: map[string]string{"QUMO_DNS_NAMESERVERS": " , "}, required: true,
+			env: map[string]string{"QUMO_DNS_NAMESERVERS": " , "},
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{"QUMO_DNS_ZONE", "QUMO_DNS_FEED_URL", "QUMO_DNS_NAMESERVERS"} {
-				t.Setenv(key, "")
-			}
-			if tt.required {
-				setRequired(t)
-			}
+			setRequired(t)
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}

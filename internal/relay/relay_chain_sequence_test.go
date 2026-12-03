@@ -26,42 +26,19 @@ func TestRelayChain_KeepsPublisherSequences(t *testing.T) {
 	}
 	for name, seqs := range tests {
 		t.Run(name, func(t *testing.T) {
-			cert, pool := chainCert(t)
-			quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-
-			origin := spinRelay(t, "origin", chainFreeAddr(t), cert, pool, quicCfg)
-			leaf := spinRelay(t, "leaf", chainFreeAddr(t), cert, pool, quicCfg)
-			leaf.Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
-			go leaf.ConnectPeers(ctx)
-
-			pubMux := moqt.NewTrackMux(moqt.NewHopID())
-			pubMux.PublishFunc(ctx, chainBroadcastPath, func(tw *moqt.TrackWriter) {
+			origin, leaf, pool := startRelayChain(t, ctx)
+			publishToChain(t, ctx, origin, leaf, pool, func(tw *moqt.TrackWriter) {
 				for _, seq := range seqs {
-					gw, err := tw.OpenGroupAt(ctx, seq)
-					if err != nil {
+					if writeGroup(ctx, tw, seq) != nil {
 						return
 					}
-					frame := moqt.NewFrame(8)
-					_, _ = frame.Write([]byte("payload"))
-					_ = gw.WriteFrame(frame)
-					_ = gw.Close()
 				}
 				// The track stays open: the subscriber leaves first.
 				<-tw.Context().Done()
 			})
-			pubSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true}}).Dial(ctx, "moqt://"+origin.MOQServer.Addr, pubMux)
-			require.NoError(t, err)
-			defer pubSess.CloseWithError(moqt.NoError, "done") //nolint:errcheck // test teardown
-			waitForHandler(t, leaf, chainBroadcastPath)
-
-			sess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true}}).Dial(ctx, "moqt://"+leaf.MOQServer.Addr, moqt.NewTrackMux(0))
-			require.NoError(t, err)
-			defer sess.CloseWithError(moqt.NoError, "done") //nolint:errcheck // test teardown
-			tr, err := sess.Subscribe(ctx, chainBroadcastPath, chainTrackName, nil)
-			require.NoError(t, err)
-			defer tr.Close() //nolint:errcheck // test teardown
+			tr := subscribeToChain(t, ctx, leaf, pool, &quic.Config{EnableDatagrams: true})
 
 			var got []moqt.GroupSequence
 			for range seqs {

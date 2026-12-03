@@ -9,9 +9,10 @@ import (
 	"github.com/qumo-dev/gomoqt/moqt"
 )
 
-// newBenchHandler builds a relayHandler with a live Announcement for path, for
-// benchmarking the route-election critical section. (No testing.TB; panics are
-// not expected in a bench.)
+// newBenchHandler builds a relayHandler with a live Announcement for path. It
+// stays independent of newRecoveryHandler on purpose: that helper's tb.Helper()
+// locks the benchmark's mutex and walks the stack, which would add contention
+// to the parallel benchmarks' timed loop that measure routeMu.
 func newBenchHandler(path moqt.BroadcastPath) *relayHandler {
 	ann, _ := moqt.NewAnnouncement(context.Background(), path)
 	hctx, hcancel := context.WithCancel(context.Background())
@@ -25,18 +26,25 @@ func newBenchHandler(path moqt.BroadcastPath) *relayHandler {
 	}
 }
 
-// electAndInstall mirrors serveSession's routeMu-held election+install critical
-// section for h. Kept in lock-step with server.go; if serveSession's critical
-// section changes, update this. Used only to drive a representative workload
-// for contention benchmarking — it is not production code.
+// electAndInstall runs serveSession's routeMu-held election+install critical
+// section for h.
 func electAndInstall(s *Server, h *relayHandler) {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
+	electAndInstallLocked(s, h)
+}
+
+// electAndInstallLocked mirrors serveSession's election+install for h, with
+// routeMu held, and reports whether h was installed. Kept in lock-step with
+// server.go; if serveSession's critical section changes, update this. Used only
+// to drive a representative workload for contention benchmarking — it is not
+// production code.
+func electAndInstallLocked(s *Server, h *relayHandler) bool {
 	if _, existing := s.TrackMux.TrackHandler(h.announcement.BroadcastPath()); existing != nil {
 		if rr, ok := existing.(RouteReporter); ok {
 			if !compareRoutes(h.RouteStats(), rr.RouteStats()).accepted() {
 				s.retainRouteLocked(h)
-				return
+				return false
 			}
 			if dr, ok := existing.(Drainable); ok {
 				dr.Drain(DrainTimeout)
@@ -44,6 +52,7 @@ func electAndInstall(s *Server, h *relayHandler) {
 		}
 	}
 	s.installRoute(h)
+	return true
 }
 
 // BenchmarkRouteElection_Parallel drives the routeMu-held election+install
@@ -81,8 +90,7 @@ func electAndInstall(s *Server, h *relayHandler) {
 //	Run: go test -run=^$ -bench=BenchmarkRouteElection_Parallel \
 //	         -mutexprofile=mu.out -mutexprofilefraction=1 -cpu=1,8,16 -count=5
 func BenchmarkRouteElection_Parallel(b *testing.B) {
-	s := &Server{Config: &Config{}, TrackMux: moqt.NewTrackMux(0)}
-	s.alternates = make(map[moqt.BroadcastPath]*alternate)
+	s := newRecoveryServer()
 	var counter atomic.Uint64
 
 	b.ResetTimer()
@@ -103,8 +111,7 @@ func BenchmarkRouteElection_Parallel(b *testing.B) {
 // figure: real hold time grows with peer fan-out (see BenchmarkRouteInstall_Fanout)
 // and with displacement-driven promotes.
 func BenchmarkRouteInstall_Sequential(b *testing.B) {
-	s := &Server{Config: &Config{}, TrackMux: moqt.NewTrackMux(0)}
-	s.alternates = make(map[moqt.BroadcastPath]*alternate)
+	s := newRecoveryServer()
 	hs := make([]*relayHandler, b.N)
 	for i := range hs {
 		hs[i] = newBenchHandler(moqt.BroadcastPath(fmt.Sprintf("/seq/%d", i)))
@@ -116,9 +123,9 @@ func BenchmarkRouteInstall_Sequential(b *testing.B) {
 	}
 }
 
-// electAndInstallFanout mirrors electAndInstall and additionally performs N
-// non-blocking channel sends UNDER routeMu, standing in for the per-subscriber
-// fan-out that TrackMux.Announce performs for each attached AnnouncementWriter.
+// electAndInstallFanout runs electAndInstall's critical section and, when h is
+// installed, performs N non-blocking channel sends UNDER routeMu, standing in
+// for the per-subscriber fan-out that TrackMux.Announce performs for each attached AnnouncementWriter.
 // gomoqt does not expose AnnouncementWriter registration to external packages
 // (writers are constructed per-session via unexported newAnnouncementWriter and
 // registered via the unexported serveAnnouncements), so the real fan-out is not
@@ -128,18 +135,9 @@ func BenchmarkRouteInstall_Sequential(b *testing.B) {
 func electAndInstallFanout(s *Server, h *relayHandler, subs []chan struct{}) {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
-	if _, existing := s.TrackMux.TrackHandler(h.announcement.BroadcastPath()); existing != nil {
-		if rr, ok := existing.(RouteReporter); ok {
-			if !compareRoutes(h.RouteStats(), rr.RouteStats()).accepted() {
-				s.retainRouteLocked(h)
-				return
-			}
-			if dr, ok := existing.(Drainable); ok {
-				dr.Drain(DrainTimeout)
-			}
-		}
+	if !electAndInstallLocked(s, h) {
+		return
 	}
-	s.installRoute(h)
 	for _, ch := range subs {
 		select {
 		case ch <- struct{}{}:
@@ -159,8 +157,7 @@ func electAndInstallFanout(s *Server, h *relayHandler, subs []chan struct{}) {
 func BenchmarkRouteInstall_Fanout(b *testing.B) {
 	for _, n := range []int{0, 8, 64} {
 		b.Run(fmt.Sprintf("subscribers=%d", n), func(b *testing.B) {
-			s := &Server{Config: &Config{}, TrackMux: moqt.NewTrackMux(0)}
-			s.alternates = make(map[moqt.BroadcastPath]*alternate)
+			s := newRecoveryServer()
 			subs := make([]chan struct{}, n)
 			for i := range subs {
 				subs[i] = make(chan struct{}, b.N+1) // never fills → send always succeeds
@@ -202,8 +199,7 @@ func BenchmarkRouteInstall_Fanout(b *testing.B) {
 // unchanged; the evidence is now complete for both the empty-slot and
 // displacement paths.
 func BenchmarkRouteDisplacement_Parallel(b *testing.B) {
-	s := &Server{Config: &Config{}, TrackMux: moqt.NewTrackMux(0)}
-	s.alternates = make(map[moqt.BroadcastPath]*alternate)
+	s := newRecoveryServer()
 	const paths = 4096
 	for i := range paths { // pre-install incumbents so every timed op displaces
 		s.routeMu.Lock()

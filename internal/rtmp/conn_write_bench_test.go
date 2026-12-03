@@ -1,16 +1,14 @@
 package rtmp
 
 import (
-	"bytes"
-	"net"
 	"testing"
-	"time"
 )
 
 // BenchmarkWriteRawMessage targets Conn.writeRawMessage (the chunked message
 // writer), which the async-writer change moves off the caller's mutex.
 func BenchmarkWriteRawMessage(b *testing.B) {
-	conn := newConn(&mockBenchConn{Buffer: bytes.NewBuffer(nil)})
+	// fakeNetConn with an empty write queue discards every write.
+	conn := newConn(&fakeNetConn{})
 	conn.writeChunkSize = 4096
 
 	payload := make([]byte, 4000)
@@ -23,12 +21,11 @@ func BenchmarkWriteRawMessage(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = conn.writeRawMessage(csidVideo, msg)
-		conn.transport.(*mockBenchConn).Reset()
 	}
 }
 
 func BenchmarkWriteRawMessageParallel(b *testing.B) {
-	conn := newConn(&mockBenchConn{Buffer: bytes.NewBuffer(nil)})
+	conn := newConn(&fakeNetConn{})
 	conn.writeChunkSize = 4096
 
 	payload := make([]byte, 4000)
@@ -45,15 +42,3 @@ func BenchmarkWriteRawMessageParallel(b *testing.B) {
 		}
 	})
 }
-
-// mockBenchConn is a sink net.Conn for write benchmarks.
-type mockBenchConn struct {
-	*bytes.Buffer
-}
-
-func (m *mockBenchConn) Close() error                       { return nil }
-func (m *mockBenchConn) LocalAddr() net.Addr                { return nil }
-func (m *mockBenchConn) RemoteAddr() net.Addr               { return nil }
-func (m *mockBenchConn) SetDeadline(t time.Time) error      { return nil }
-func (m *mockBenchConn) SetReadDeadline(t time.Time) error  { return nil }
-func (m *mockBenchConn) SetWriteDeadline(t time.Time) error { return nil }

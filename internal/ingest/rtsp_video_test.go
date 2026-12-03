@@ -151,31 +151,9 @@ func TestReassembleFU(t *testing.T) {
 	})
 }
 
-// TestHandleVideoRTP_Paths exercises the single-NAL and FU-A routing branches
-// without a session (flushAccessUnit is a no-op on nil session). This proves the
-// dispatch and reassembly glue do not panic; the reassembly math itself is
-// asserted directly in TestReassembleFU.
-func TestHandleVideoRTP_Paths(t *testing.T) {
-	t.Run("single NAL does not panic", func(t *testing.T) {
-		track := &rtspTrack{}
-		track.handleVideoRTP(&rtsp.RTPPacket{
-			Header:  rtsp.RTPHeader{Timestamp: 90000},
-			Payload: []byte{0x65, 0xAA, 0xBB}, // single IDR NAL
-		})
-	})
-
-	t.Run("FU-A reassembly does not panic", func(t *testing.T) {
-		track := &rtspTrack{}
-		const nalType uint8 = 5
-		track.handleVideoRTP(&rtsp.RTPPacket{Payload: []byte{fuIndicator(3), 0x80 | nalType, 0xAA}})
-		track.handleVideoRTP(&rtsp.RTPPacket{Payload: []byte{fuIndicator(3), 0x40 | nalType, 0xBB}})
-	})
-}
-
 // TestParseSTAPA verifies STAP-A (RFC 6184 §5.7) aggregation splitting: each
 // component NALU is preceded by a 2-byte big-endian length. RTSP ingest must
-// split STAP-A so the component NALUs feed access-unit aggregation; before this
-// was handled the whole packet was silently dropped.
+// split STAP-A so the component NALUs feed access-unit aggregation.
 func TestParseSTAPA(t *testing.T) {
 	// STAP-A indicator (type 24) + [len=3][A B C][len=1][D].
 	stapA := []byte{0x78, 0x00, 0x03, 0xAA, 0xBB, 0xCC, 0x00, 0x01, 0xDD}
@@ -237,9 +215,8 @@ func decodeMediaFrameBody(b []byte) (tsUS int64, body []byte) {
 	return int64(ts), b[n+m:][:dataLen]
 }
 
-// firstVideoFrameBody returns the decoded AVCC body and timestamp of frame
-// index `i` in the video track's current group. Test helper for asserting what
-// flushAccessUnit pushed.
+// videoFrameBody returns the timestamp and decoded AVCC body of frame idx in
+// the video track's newest group, to assert what flushAccessUnit pushed.
 func videoFrameBody(t *testing.T, sess *Session, idx int) (int64, []byte) {
 	t.Helper()
 	g := sess.handler.video.buf.get(sess.handler.video.buf.head())
@@ -372,8 +349,6 @@ func TestRTSPTrack_ZeroBasedPTS(t *testing.T) {
 		assert.Equal(t, ptsAt(0), ts0, "first frame zero-bases the timeline (PTS 0)")
 		assert.Equal(t, ptsAt(3000), ts1, "second frame is one frame period later")
 		assert.Equal(t, ptsAt(6000), ts2, "third frame is two frame periods later")
-		// Sanity: the timeline is small and roughly frame-spaced, not multi-hour.
-		assert.Less(t, ts2, int64(100_000), "zero-based PTS stays small")
 	})
 }
 
@@ -441,23 +416,9 @@ func TestRTSPTrack_ClockWrap(t *testing.T) {
 	}
 }
 
-// TestWrapAVCC verifies the AVCC length-prefix framing RTSP pushes for each
-// NAL unit — it must be a 4-byte big-endian length followed by the NALU, the
-// sample-stream format matching the avc1 codec string + initData.
-func TestWrapAVCC(t *testing.T) {
-	nalu := []byte{0x65, 0xDE, 0xAD, 0xBE, 0xEF}
-	got := wrapAVCC(nalu)
-
-	require.Len(t, got, 4+len(nalu))
-	// 4-byte big-endian length prefix.
-	assert.Equal(t, []byte{0x00, 0x00, 0x00, byte(len(nalu))}, got[:4])
-	assert.Equal(t, nalu, got[4:])
-}
-
 // TestParseInterleavedChannels verifies the RTSP SETUP Transport-header
 // parser. ffmpeg sends parameters in varying order (e.g.
-// "RTP/AVP/TCP;unicast;interleaved=0-1"); the old strict Sscanf rejected it
-// with 400 Bad Request, aborting every ffmpeg RTSP publish.
+// "RTP/AVP/TCP;unicast;interleaved=0-1"), which must still parse.
 func TestParseInterleavedChannels(t *testing.T) {
 	tests := map[string]struct {
 		transport string

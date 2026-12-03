@@ -128,22 +128,23 @@ func sessionReq(event, jwt string) Request {
 	return Request{ID: "s1", Event: event, Transport: TransportWebTransport, Path: "/", Query: q}
 }
 
+// statusOf is the HTTP status a client gets for an Authorize, Ticket or
+// FirstTicket error: 200 for none.
 func statusOf(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	if r, ok := errors.AsType[RefusedError](err); ok {
-		return r.Status
-	}
-	return http.StatusServiceUnavailable
+	return RefusalStatus(err)
 }
 
 func TestVerifier_Grant(t *testing.T) {
 	k := genKey(t, "acme/app")
 	v := verifierWith(t, keySetJSON(t, []token.SigningKey{k}), time.Now())
+	granted := pathGrant("acme/app/live", "acme/app")
 
-	g, err := v.Authorize(context.Background(), sessionReq(EventConnect, sign(t, k, pathGrant("acme/app/live", "acme/app"))))
+	g, err := v.Authorize(context.Background(), sessionReq(EventConnect, sign(t, k, granted)))
 	require.NoError(t, err)
+	assert.Equal(t, granted, g.Token(), "the token's grant, unchanged, MoQ grant included")
 	assert.True(t, g.Allows(token.ActionPublish, moqt.BroadcastPath("/acme/app/live/room1")))
 	assert.False(t, g.Allows(token.ActionPublish, moqt.BroadcastPath("/acme/app/other")))
 	assert.True(t, g.Allows(token.ActionSubscribe, moqt.BroadcastPath("/acme/app/other")))
@@ -586,7 +587,7 @@ func TestVerifier_Ticket(t *testing.T) {
 			require.NotNil(t, g)
 			assert.Equal(t, tt.keyID, g.KeyID())
 			assert.WithinDuration(t, time.Now().Add(10*time.Minute), g.Expires(), 2*time.Second)
-			assert.Equal(t, tt.ticket, g.grant)
+			assert.Equal(t, tt.ticket, g.Token())
 		})
 	}
 }
@@ -724,7 +725,7 @@ func TestVerifier_FirstTicket(t *testing.T) {
 			}
 			require.NotNil(t, g)
 			assert.Equal(t, tt.key.ID, g.KeyID())
-			assert.Equal(t, tt.ticket, g.grant)
+			assert.Equal(t, tt.ticket, g.Token())
 		})
 	}
 }

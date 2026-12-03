@@ -225,7 +225,9 @@ func TestABR_RenditionsBesideSource(t *testing.T) {
 		// The withdrawn opt-in closes its session once its pipeline stops.
 		var closed *usage.Record
 		require.Eventually(t, func() bool {
-			require.NoError(t, usageMeter.Flush(ctx))
+			if usageMeter.Flush(ctx) != nil {
+				return false
+			}
 			for _, rec := range sink.all() {
 				if rec.Type == usage.SessionClose {
 					closed = &rec

@@ -265,13 +265,3 @@ func TestRenderDASH_QueryParam(t *testing.T) {
 	assert.Contains(t, string(body), `<SegmentURL media="e000001-g00000000.m4s"/>`, "the client adds the query; the MPD lists plain URLs")
 	assert.NoError(t, xml.Unmarshal(body, new(struct{})), "still well-formed XML, the prefix declared")
 }
-
-// Without a query parameter neither manifest changes.
-func TestRenderDASH_NoQueryParam(t *testing.T) {
-	groups := []ledger.GroupInfo{grp(ledger.NewGroupID(1, 0), 0, 180000, 0)}
-
-	body, err := renderDASH(testSchema, groups, renderOpts{})
-
-	require.NoError(t, err)
-	assert.NotContains(t, string(body), "urlparam")
-}

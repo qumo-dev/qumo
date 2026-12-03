@@ -101,7 +101,7 @@ func TestRouteRecovery_RetainsBestAlternate(t *testing.T) {
 		got := s.alternates[h1.announcement.BroadcastPath()]
 		s.routeMu.Unlock()
 		assert.Same(t, h1, got.handler, "on a tie the previous alternate is kept")
-		assert.False(t, h2.ctx.Err() == nil, "the new (not-better) alternate was cancelled")
+		assert.Error(t, h2.ctx.Err(), "the new (not-better) alternate was cancelled")
 	})
 
 	t.Run("a live alternate replaces a dead one", func(t *testing.T) {

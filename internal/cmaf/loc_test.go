@@ -111,7 +111,7 @@ func TestDecodeLOC_Rejects(t *testing.T) {
 		"empty":                         nil,
 		"timestamp only":                varint(42),
 		"varint cut short":              {0x40},                   // announces 2 bytes, carries 1
-		"size varint missing":           append(varint(42), 0x80), // announces 4 bytes, carries 1
+		"size varint cut short":         append(varint(42), 0x80), // announces 4 bytes, carries 1
 		"payload shorter than declared": append(append(varint(42), varint(100)...), []byte("short")...),
 	}
 

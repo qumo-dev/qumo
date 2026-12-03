@@ -7,7 +7,6 @@ package integration
 
 import (
 	"context"
-	"crypto/tls"
 	"testing"
 	"time"
 
@@ -17,22 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// subscribeTrack subscribes to track at path over a new session to url, and
-// returns nil once a group arrives, or the error that refused it.
-func subscribeTrack(t *testing.T, url string, path moqt.BroadcastPath, track moqt.TrackName) error {
-	t.Helper()
-	sess := dialOver(t, url, nil, moqt.NewTrackMux(0))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	tr, err := sess.Subscribe(ctx, path, track, nil)
-	if err != nil {
-		return err
-	}
-	defer tr.Close()
-	_, err = tr.AcceptGroup(ctx)
-	return err
-}
 
 func TestRelay_PatternCredentials(t *testing.T) {
 	key, _, keysFile := writeKeys(t)
@@ -48,20 +31,20 @@ func TestRelay_PatternCredentials(t *testing.T) {
 	viewer := url(grantOn("acme", []string{"/"}, token.ActionSubscribe))
 
 	t.Run("a viewer of the broadcast", func(t *testing.T) {
-		assert.NoError(t, subscribeTrack(t, viewer, "/acme/live", "video"))
+		assert.NoError(t, subscribe(t, viewer, nil, "/acme/live"))
 	})
 	t.Run("a viewer granted a wildcard", func(t *testing.T) {
-		err := subscribeTrack(t, url(grantOn("acme", []string{"/{name}"}, token.ActionSubscribe)), "/acme/live", "video")
+		err := subscribe(t, url(grantOn("acme", []string{"/{name}"}, token.ActionSubscribe)), nil, "/acme/live")
 
 		assert.NoError(t, err)
 	})
 	t.Run("a viewer granted the root alone", func(t *testing.T) {
-		err := subscribeTrack(t, url(grantOn("acme/live", []string{"/"}, token.ActionSubscribe)), "/acme/live", "video")
+		err := subscribe(t, url(grantOn("acme/live", []string{"/"}, token.ActionSubscribe)), nil, "/acme/live")
 
 		assert.Error(t, err, "/ matches every path beneath the root, not the root itself")
 	})
 	t.Run("a viewer granted another broadcast", func(t *testing.T) {
-		err := subscribeTrack(t, url(exactly("acme/other", token.ActionSubscribe)), "/acme/live", "video")
+		err := subscribe(t, url(exactly("acme/other", token.ActionSubscribe)), nil, "/acme/live")
 
 		assert.Error(t, err)
 	})
@@ -72,10 +55,7 @@ func TestRelay_PatternCredentials(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		dialer := &moqt.Dialer{TLSConfig: &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
-			MinVersion:         tls.VersionTLS13,
-		}}
+		dialer := &moqt.Dialer{TLSConfig: testClientTLS()}
 
 		sess, err := dialer.Dial(ctx, "https://"+addr+"/?jwt="+stale, moqt.NewTrackMux(0))
 
@@ -85,7 +65,7 @@ func TestRelay_PatternCredentials(t *testing.T) {
 		assert.ErrorContains(t, err, "401", "fetch is no claim the relay knows, so the session is not admitted")
 	})
 	t.Run("a viewer granted the exact broadcast", func(t *testing.T) {
-		err := subscribeTrack(t, url(exactly("acme/live", token.ActionSubscribe)), "/acme/live", "video")
+		err := subscribe(t, url(exactly("acme/live", token.ActionSubscribe)), nil, "/acme/live")
 
 		assert.NoError(t, err)
 	})

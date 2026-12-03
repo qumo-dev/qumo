@@ -3,31 +3,16 @@
 package integration
 
 import (
-	"context"
-	"crypto/tls"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/relay"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// leaseTransports are the two ways a client connects, each with a credential.
-var leaseTransports = map[string]struct {
-	url        func(addr string) string
-	nextProtos []string
-}{
-	"WebTransport": {url: func(addr string) string { return "https://" + addr + "/acme?jwt=h.p.s" }},
-	"native QUIC": {
-		url:        func(addr string) string { return nativeURL(addr) + "/acme?jwt=h.p.s" },
-		nextProtos: []string{moqt.NextProtoMOQ},
-	},
-}
 
 // assertEndedBy asserts that the relay closed sess with Unauthorized and
 // reason, which a client reads through moqt.Cause on either transport.
@@ -45,7 +30,12 @@ func assertEndedBy(t *testing.T, sess *moqt.Session, reason string) {
 // sessions already running, and that the client sees why: Unauthorized with
 // the reason "refused", over WebTransport as over native QUIC.
 func TestRelay_RevalidateRefusedEndsSession(t *testing.T) {
-	for name, tt := range leaseTransports {
+	// The two ways a client connects, each with a credential.
+	transports := map[string]func(addr string) string{
+		"WebTransport": func(addr string) string { return "https://" + addr + "/acme?jwt=h.p.s" },
+		"native QUIC":  func(addr string) string { return nativeURL(addr) + "/acme?jwt=h.p.s" },
+	}
+	for name, url := range transports {
 		t.Run(name, func(t *testing.T) {
 			server := &fakeAuth{
 				grant:         testGrant(t, "", "acme/**", time.Second),
@@ -53,7 +43,7 @@ func TestRelay_RevalidateRefusedEndsSession(t *testing.T) {
 			}
 			addr, _ := startAuthRelay(t, server.authorize, nil)
 
-			sess := dialSession(t, tt.url(addr), tt.nextProtos)
+			sess := dialOver(t, url(addr), nil, moqt.NewTrackMux(0))
 
 			require.Eventually(t, func() bool { return sess.Context().Err() != nil },
 				5*time.Second, 50*time.Millisecond, "a refused revalidate did not end the session")
@@ -67,12 +57,15 @@ func TestRelay_RevalidateRefusedEndsSession(t *testing.T) {
 // final byte totals.
 func TestRelay_SessionEndReport(t *testing.T) {
 	tests := map[string]struct {
+		revalidate    time.Duration
 		revalidateErr error
 		closeByClient bool
 		wantReason    string
 	}{
+		// No revalidate: the client closes first.
 		"the client closes": {closeByClient: true, wantReason: "closed"},
 		"revalidate refused": {
+			revalidate:    time.Second,
 			revalidateErr: auth.RefusedError{Status: http.StatusForbidden},
 			wantReason:    "refused",
 		},
@@ -80,16 +73,12 @@ func TestRelay_SessionEndReport(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			server := &fakeAuth{
-				grant:         testGrant(t, "", "acme/**", time.Second),
+				grant:         testGrant(t, "", "acme/**", tt.revalidate),
 				revalidateErr: tt.revalidateErr,
-			}
-			if tt.closeByClient {
-				// No revalidate: the client closes first.
-				server.grant = testGrant(t, "", "acme/**", 0)
 			}
 			addr, _ := startAuthRelay(t, server.authorize, nil, func(s *relay.Server) { s.End = server.end })
 
-			sess := dialSession(t, nativeURL(addr)+"/acme?jwt=h.p.s", []string{moqt.NextProtoMOQ})
+			sess := dialOver(t, nativeURL(addr)+"/acme?jwt=h.p.s", nil, moqt.NewTrackMux(0))
 			if tt.closeByClient {
 				// Close once the relay has admitted the session: one closed
 				// before its connect never started, so it has no end.
@@ -136,22 +125,4 @@ func connectFor(t *testing.T, requests []auth.Request, id string) auth.Request {
 	}
 	t.Fatalf("no connect request with id %q", id)
 	return auth.Request{}
-}
-
-// dialSession dials url and returns the session, closed when the test ends.
-func dialSession(t *testing.T, url string, nextProtos []string) *moqt.Session {
-	t.Helper()
-	dialerTLS := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         nextProtos,
-	}
-	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	sess, err := (&moqt.Dialer{TLSConfig: dialerTLS, QUICConfig: quicCfg}).Dial(ctx, url, moqt.NewTrackMux(0))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sess.CloseWithError(moqt.NoError, "test done") })
-	return sess
 }

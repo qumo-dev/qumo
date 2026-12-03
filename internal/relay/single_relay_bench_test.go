@@ -9,9 +9,8 @@
 // and is a separate investigation; this benchmark isolates one relay instance's
 // fan-out ceiling without multi-relay topology effects.
 //
-// The knee is at K≈32–48 on an 8C/16T i7-10700K (500fps, 1200B frames, 10s).
-// Degradation is smooth (no cliff, no spiral): loss rises gradually, latency
-// grows linearly, heap stays flat (6–8MB).
+// Where the knee falls depends on the workload (groups/s, frames per group);
+// measured results are in docs/perf/baseline.md.
 
 package relay
 
@@ -133,14 +132,7 @@ func singleRelayFanoutRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPo
 	require.NoError(tb, err)
 	defer pubSess.CloseWithError(moqt.NoError, "done")
 
-	// Wait for the handler to register.
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if ann, _ := relay.TrackMux.TrackHandler(chainBroadcastPath); ann != nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitForHandler(tb, relay, chainBroadcastPath)
 
 	// Settle window: stage histograms are reset and e2e samples discarded until
 	// settleAt, so percentiles reflect steady state, not connection ramp-up.
@@ -158,19 +150,16 @@ func singleRelayFanoutRun(tb testing.TB, cert tls.Certificate, pool *x509.CertPo
 		relay.StageLatencyReset()
 	})
 
-	before := snapshotBefore()
+	before := snapshotResources()
 	results := make([][]time.Duration, K)
 	var wg sync.WaitGroup
 	for i := range K {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i] = subscribeAndRead(tb, relayAddr, pool, duration+5*time.Second, settleAt)
-		}()
+		})
 	}
 	wg.Wait()
-	after := snapshotBefore()
+	after := snapshotResources()
 	_ = pubSess.CloseWithError(moqt.NoError, "done")
 
 	if rep := relay.StageLatency(); rep != nil {

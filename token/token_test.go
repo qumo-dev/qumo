@@ -55,7 +55,7 @@ func TestVerify_Invalid(t *testing.T) {
 		"a padded signature":       {token: func() string { return resigned(func(sig string) string { return sig + "==" }) }, wantReason: "signature"},
 		"a signature that is text": {token: func() string { return resigned(func(string) string { return "not base64!" }) }, wantReason: "signature"},
 		// The header names the key and nothing else: it can't bring one.
-		"header is not base64url": {token: func() string { return "!!." + encodeRaw(t, "{}") + ".AA" }, wantReason: "header"},
+		"header is not base64url": {token: func() string { return "!!." + encodeRaw("{}") + ".AA" }, wantReason: "header"},
 		"header is not JSON":      {token: func() string { return rawHeader("EdDSA") }, wantReason: "header"},
 		"header is not an object": {token: func() string { return rawHeader(`["EdDSA"]`) }, wantReason: "header"},
 		"no alg":                  {token: func() string { return rawHeader(`{"kid":"` + kid + `"}`) }, wantReason: "EdDSA"},
@@ -83,8 +83,8 @@ func TestVerify_Invalid(t *testing.T) {
 		"crit is not a list":        {token: func() string { return rawHeader(`{"alg":"EdDSA","kid":"` + kid + `","crit":"exp"}`) }, wantReason: "crit"},
 		"crit names a known header": {token: func() string { return rawHeader(`{"alg":"EdDSA","kid":"` + kid + `","typ":"JWT","crit":["typ"]}`) }, wantReason: "crit"},
 		// The claims: an object, with numbers where times go.
-		"claims are not an object": {token: func() string { return signer.signWithRawClaims(t, encodeRaw(t, `[]`)) }, wantReason: "claims"},
-		"claims are not JSON":      {token: func() string { return signer.signWithRawClaims(t, encodeRaw(t, `{`)) }, wantReason: "claims"},
+		"claims are not an object": {token: func() string { return signer.signWithRawClaims(t, encodeRaw(`[]`)) }, wantReason: "claims"},
+		"claims are not JSON":      {token: func() string { return signer.signWithRawClaims(t, encodeRaw(`{`)) }, wantReason: "claims"},
 		"exp is a string": {token: func() string {
 			return signer.sign(t, with(func(c map[string]any) { c["exp"] = "1800000300" }))
 		}, wantReason: "claims"},
@@ -169,7 +169,7 @@ func TestVerify_DuplicateClaimIsInvalid(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	signer := &rawSigner{}
 	// A second exp, after the one a lenient decoder would read, must not pass.
-	forged := signer.signWithRawClaims(t, encodeRaw(t,
+	forged := signer.signWithRawClaims(t, encodeRaw(
 		`{"path_auth":{"root":"acme","pub":""},"iat":1800000000,"nbf":1800000000,"exp":1800000600,"exp":1900000000}`))
 
 	_, err := Verify(forged, signer.keys(t), now)

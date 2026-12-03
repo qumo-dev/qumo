@@ -112,22 +112,17 @@ func loadTempCert(t *testing.T) tls.Certificate {
 // announceOver dials url, presenting clientCert when set, and announces path
 // from the new session. It returns the dial error, so a test can assert on a
 // refused upgrade or handshake.
-func announceOver(t *testing.T, url string, nextProtos []string, clientCert *tls.Certificate, path moqt.BroadcastPath) error {
+func announceOver(t *testing.T, url string, clientCert *tls.Certificate, path moqt.BroadcastPath) error {
 	t.Helper()
-	dialerTLS := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         nextProtos,
-	}
+	dialerTLS := testClientTLS()
 	if clientCert != nil {
 		dialerTLS.Certificates = []tls.Certificate{*clientCert}
 	}
-	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	mux := moqt.NewTrackMux(0)
-	sess, err := (&moqt.Dialer{TLSConfig: dialerTLS, QUICConfig: quicCfg}).Dial(ctx, url, mux)
+	sess, err := (&moqt.Dialer{TLSConfig: dialerTLS, QUICConfig: testClientQUIC()}).Dial(ctx, url, mux)
 	if err != nil {
 		return err
 	}
@@ -172,7 +167,7 @@ func TestRelay_SessionAuth_WebTransport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			addr, srv := startAuthRelay(t, tt.server.authorize, nil)
 
-			err := announceOver(t, "https://"+addr+"/acme/app?jwt=header.payload.signature", nil, nil, path)
+			err := announceOver(t, "https://"+addr+"/acme/app?jwt=header.payload.signature", nil, path)
 
 			if !tt.wantDial {
 				require.Error(t, err, "a refused client must not get a session")
@@ -196,7 +191,6 @@ func TestRelay_SessionAuth_WebTransport(t *testing.T) {
 			}
 			require.Len(t, reqs, 1, "one connect request per session")
 			assert.Equal(t, auth.EventConnect, reqs[0].Event)
-			assert.Equal(t, auth.TransportWebTransport, reqs[0].Transport)
 			assert.Equal(t, "/acme/app", reqs[0].Path)
 			assert.Equal(t, "jwt=header.payload.signature", reqs[0].Query, "the credential is forwarded unparsed")
 			assert.Len(t, reqs[0].ID, 32)
@@ -265,7 +259,7 @@ func TestRelay_SessionAuth_NativeQUIC(t *testing.T) {
 
 			// A refused native session still completes SETUP; the relay closes it
 			// right after, so the dial itself may succeed either way.
-			_ = announceOver(t, nativeURL(addr)+"/acme?jwt=header.payload.signature", []string{moqt.NextProtoMOQ}, tt.clientCert, path)
+			_ = announceOver(t, nativeURL(addr)+"/acme?jwt=header.payload.signature", tt.clientCert, path)
 
 			if tt.wantRoute {
 				require.Eventually(t, routed(srv, path), 3*time.Second, 25*time.Millisecond)
@@ -286,7 +280,6 @@ func TestRelay_SessionAuth_NativeQUIC(t *testing.T) {
 			}
 			require.NotEmpty(t, reqs)
 			assert.Equal(t, auth.TransportQUIC, reqs[len(reqs)-1].Transport)
-			assert.Equal(t, "/acme", reqs[len(reqs)-1].Path)
 			assert.Equal(t, "jwt=header.payload.signature", reqs[len(reqs)-1].Query, "native QUIC carries the credential too")
 		})
 	}

@@ -70,7 +70,7 @@ func TestMaxSegmentSeconds(t *testing.T) {
 		"sub-second":       {durations: []int64{1}, expected: 1},
 		"ignores unset":    {durations: []int64{0, 180000, 0}, expected: 2},
 		"ignores negative": {durations: []int64{-180000, 90000}, expected: 1},
-		"nothing with one": {durations: []int64{0, 0}, expected: 0},
+		"only unset":       {durations: []int64{0, 0}, expected: 0},
 	}
 
 	for name, tt := range tests {

@@ -11,11 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Breaking for the HLS opt-in on a relay with auth on.** A key no longer signs for its prefix's mirror beneath `/.hls/` on its own: it signs for the mirror beneath an opt-in directory only when its entry in the key set lists the opt-in (`"optIns": ["hls"]`). Add the member to each key whose publishers opt into `qumo hls` (or re-issue the key set with `qumo auth keygen -opt-ins hls`); until then the relay refuses their opt-in tokens, saying the root lies outside "the opt-ins it holds []". A relay with auth off is unaffected.
 
-> **Breaking: moq-lite-06, with gomoqt v0.30.0.** Relays, ingests, egresses and the playground speak moq-lite-06 and nothing earlier, so every peer, browser and tool must move together; grant patterns widen to moq-lite routes; MSF catalogs follow draft-02.
+> **Breaking: moq-lite-06, with gomoqt v0.31.0.** Relays, ingests, egresses and the playground speak moq-lite-06 and nothing earlier, so every peer, browser and tool must move together; grant patterns widen to moq-lite routes; MSF catalogs follow draft-02.
 
 ### Changed
 
-- **gomoqt v0.30.0 and `@qumo/moq` 0.30.0: moq-lite-06 (breaking).** A peer, player or publisher still on moq-lite-05 fails to negotiate. quic-go is v0.66.0.
+- **gomoqt v0.31.0 and `@qumo/moq` 0.31.0: moq-lite-06 (breaking).** A peer, player or publisher still on moq-lite-05 fails to negotiate. quic-go is v0.66.0.
 - **Grant patterns are moq-lite routes (`token`, `internal/auth`, breaking).** A pattern without a trailing `/` now matches its path and every path beneath it (`publish: ["/7"]` also allows `/7/audio`), and `{name...}` and `{$}` are refused; a token can no longer grant one exact path alone.
   - Migration: write `/live/` for `/live/{rest...}`; give each broadcast its own route and grant the narrowest one.
   - Tokens already issued widen too: before deploying, reissue any that relied on an exact path with narrower routes, or let them expire.
@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Closing a WebTransport session no longer hangs when its streams were canceled just before (gomoqt v0.31.0, webtransport-go `v0.13.0-okdaichi.7`).**
+- **In the playground, an incoming stream that ends before its type, or never sends it, no longer stops the streams after it (`@qumo/moq` 0.31.0).**
 - **A group of more than 256 frames reached subscribers cut short, as if it had ended (`internal/relay`).** Groups are bounded by memory instead: `MAX_GROUP_BYTES` (default 64 MiB), past which a group's streams are reset (`qumo_relay_groups_aborted_total`).
 - **A group reset upstream is reset for subscribers, with upstream's error code, instead of ending as if it were whole (`internal/relay`).** It counts in `qumo_relay_groups_aborted_total{reason="upstream"}`.
 - **A subscriber could miss a group's last frame when it reached the relay together with the group's end (`internal/relay`, `internal/ingest`).** Both relays and ingests were affected, one-frame groups (audio) the most.

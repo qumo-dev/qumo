@@ -411,27 +411,26 @@ func TestSessionTransport(t *testing.T) {
 // them all.
 func TestServers(t *testing.T) {
 	failed := errors.New("address already in use")
-	running, failing := newMockServer(nil), newMockServer(failed)
+	running, failing := &fakeServer{}, &fakeServer{listenErr: failed}
 	ss := servers{running, failing}
 
 	err := ss.ListenAndServe()
 
 	assert.ErrorIs(t, err, failed)
-	<-running.listenCalled
 	require.NoError(t, ss.Shutdown(context.Background()))
-	<-running.shutdownCalled
-	<-failing.shutdownCalled
+	awaitShutdown(t, running, "the running server")
+	awaitShutdown(t, failing, "the failed server")
 }
 
 // A panic in one server ends ListenAndServe with an error, so that the
 // caller shuts the others down.
 func TestServers_ListenAndServe_Panic(t *testing.T) {
-	running := newMockServer(nil)
-	ss := servers{running, &panicServer{}}
+	running := &fakeServer{}
+	ss := servers{running, &fakeServer{panics: true}}
 
 	err := ss.ListenAndServe()
 
 	assert.ErrorContains(t, err, "panic in ListenAndServe: boom")
 	require.NoError(t, ss.Shutdown(context.Background()))
-	<-running.shutdownCalled
+	awaitShutdown(t, running, "the running server")
 }

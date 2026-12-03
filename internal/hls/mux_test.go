@@ -156,12 +156,13 @@ func Test_streamMux_Routing(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
-	// 7. Stale broadcast -> 503
-	liveVideo.mu.Lock()
-	liveVideo.last = time.Time{} // never arrived
-	liveVideo.mu.Unlock()
-
-	req = httptest.NewRequest(http.MethodGet, "/live/cam1/master.m3u8", nil)
+	// 7. Stale broadcast -> 503: its only track has never received media.
+	mux.RegisterBroadcast("/live/cam2").AddTrack(trackEntry{
+		info:    trackInfo{Name: "video", Role: "video", Width: 1280, Height: 720},
+		handler: videoHandler,
+		live:    &liveness{},
+	})
+	req = httptest.NewRequest(http.MethodGet, "/live/cam2/master.m3u8", nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)

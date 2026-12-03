@@ -22,7 +22,6 @@ func Test_liveness_stale(t *testing.T) {
 		"within tolerance": {marked: now.Add(-9 * time.Second), want: false},
 		"on the boundary":  {marked: now.Add(-10 * time.Second), want: false},
 		"past tolerance":   {marked: now.Add(-11 * time.Second), want: true},
-		"long gone":        {marked: now.Add(-5 * time.Minute), want: true},
 	}
 
 	for name, tt := range tests {

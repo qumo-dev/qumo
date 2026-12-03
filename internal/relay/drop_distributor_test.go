@@ -15,22 +15,30 @@ func testDrop(seq moqt.GroupSequence) moqt.SubscribeDrop {
 	return moqt.SubscribeDrop{StartGroup: seq, EndGroup: seq, ErrorCode: moqt.SubscribeErrorCodeInternal}
 }
 
+// A distributor keeps the newest size drops, dropRingSize for a size of zero
+// or less.
 func TestNewDropDistributor(t *testing.T) {
 	tests := map[string]struct {
 		size     int
-		wantSize int
+		wantKept int
 	}{
-		"positive size is kept":      {size: 3, wantSize: 3},
-		"size one is kept":           {size: 1, wantSize: 1},
-		"zero falls back to default": {size: 0, wantSize: dropRingSize},
-		"negative falls back":        {size: -1, wantSize: dropRingSize},
+		"positive size is kept":      {size: 3, wantKept: 3},
+		"size one is kept":           {size: 1, wantKept: 1},
+		"zero falls back to default": {size: 0, wantKept: dropRingSize},
+		"negative falls back":        {size: -1, wantKept: dropRingSize},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			d := newDropDistributor(tt.size)
-			require.NotNil(t, d)
-			assert.Len(t, d.drops, tt.wantSize)
-			assert.Equal(t, uint64(0), d.head())
+			const recorded = dropRingSize + 1
+			for seq := moqt.GroupSequence(1); seq <= recorded; seq++ {
+				d.record(testDrop(seq))
+			}
+
+			got, _, lost := d.since(0, nil)
+
+			assert.Len(t, got, tt.wantKept)
+			assert.Equal(t, uint64(recorded-tt.wantKept), lost)
 		})
 	}
 }
@@ -61,19 +69,6 @@ func TestDropDistributor_Oldest(t *testing.T) {
 			assert.Zero(t, lost, "reading from oldest loses nothing")
 		})
 	}
-}
-
-func TestDropDistributor_Record(t *testing.T) {
-	d := newDropDistributor(2)
-
-	for seq := moqt.GroupSequence(1); seq <= 3; seq++ {
-		d.record(testDrop(seq))
-		assert.Equal(t, uint64(seq), d.head())
-	}
-
-	// The third drop overwrote the first; the newest two remain.
-	got, _, _ := d.since(0, nil)
-	assert.Equal(t, []moqt.SubscribeDrop{testDrop(2), testDrop(3)}, got)
 }
 
 func TestDropDistributor_Since(t *testing.T) {

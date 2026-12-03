@@ -1,34 +1,30 @@
 package rtsp
 
 import (
+	"io"
 	"net"
 	"net/url"
 	"testing"
 	"time"
 )
 
-// benchSinkConn is a net.Conn fake for write benchmarks. It discards written
-// bytes (counting only) so b.N iterations do not accumulate memory. It does
-// NOT reuse mockConn from conn_test.go: that fake sinks writes into a
-// bytes.Buffer, which would OOM under benchmark load.
-type benchSinkConn struct {
-	written int
-}
+// fakeSinkConn is a net.Conn for write benchmarks that discards written bytes
+// so b.N iterations do not accumulate memory. It does NOT reuse fakeConn from
+// conn_test.go: that fake records writes in a bytes.Buffer, which would grow
+// without bound under benchmark load.
+type fakeSinkConn struct{}
 
-func (m *benchSinkConn) Read(b []byte) (int, error) { return 0, nil }
-func (m *benchSinkConn) Write(b []byte) (int, error) {
-	m.written += len(b)
-	return len(b), nil
-}
-func (m *benchSinkConn) Close() error                       { return nil }
-func (m *benchSinkConn) LocalAddr() net.Addr                { return nil }
-func (m *benchSinkConn) RemoteAddr() net.Addr               { return nil }
-func (m *benchSinkConn) SetDeadline(t time.Time) error      { return nil }
-func (m *benchSinkConn) SetReadDeadline(t time.Time) error  { return nil }
-func (m *benchSinkConn) SetWriteDeadline(t time.Time) error { return nil }
+func (fakeSinkConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (fakeSinkConn) Write(b []byte) (int, error)      { return len(b), nil }
+func (fakeSinkConn) Close() error                     { return nil }
+func (fakeSinkConn) LocalAddr() net.Addr              { return nil }
+func (fakeSinkConn) RemoteAddr() net.Addr             { return nil }
+func (fakeSinkConn) SetDeadline(time.Time) error      { return nil }
+func (fakeSinkConn) SetReadDeadline(time.Time) error  { return nil }
+func (fakeSinkConn) SetWriteDeadline(time.Time) error { return nil }
 
 func BenchmarkConnWriteRequest(b *testing.B) {
-	conn := newConn(&benchSinkConn{})
+	conn := newConn(fakeSinkConn{})
 
 	u, err := url.Parse("rtsp://example.com/media.mp4")
 	if err != nil {
@@ -49,7 +45,7 @@ func BenchmarkConnWriteRequest(b *testing.B) {
 }
 
 func BenchmarkConnWriteInterleavedFrame(b *testing.B) {
-	conn := newConn(&benchSinkConn{})
+	conn := newConn(fakeSinkConn{})
 	frame := &InterleavedFrame{Channel: 0, Payload: make([]byte, 1024)}
 
 	b.ResetTimer()
@@ -61,7 +57,7 @@ func BenchmarkConnWriteInterleavedFrame(b *testing.B) {
 }
 
 func BenchmarkConnWriteInterleavedFrame_Concurrent(b *testing.B) {
-	conn := newConn(&benchSinkConn{})
+	conn := newConn(fakeSinkConn{})
 	frame := &InterleavedFrame{Channel: 0, Payload: make([]byte, 1024)}
 
 	b.ResetTimer()

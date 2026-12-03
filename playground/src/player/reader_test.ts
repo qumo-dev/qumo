@@ -1,6 +1,6 @@
 // The playground compiles against browser libs; tests run under Deno.
 /// <reference lib="deno.ns" />
-import { assertEquals, assertInstanceOf, assertRejects, assertStrictEquals } from "@std/assert";
+import { assertEquals, assertRejects, assertStrictEquals } from "@std/assert";
 import { FakeTime } from "@std/testing/time";
 import {
 	type GroupObserver,
@@ -102,7 +102,6 @@ class FakeGroup implements Group {
 }
 
 class FakeTrack implements Track {
-	closed = false;
 	#feed = new Feed<FakeGroup>();
 	#ended: Error | undefined;
 
@@ -132,9 +131,7 @@ class FakeTrack implements Track {
 		}
 	}
 
-	close(): void {
-		this.closed = true;
-	}
+	close(): void {}
 }
 
 // What an observer was told, as "arrived 3", "frame 3", "ended 3 complete".
@@ -585,7 +582,6 @@ Deno.test("throws the unpack error when a frame cannot be unpacked", async () =>
 
 	const err = await assertRejects(() => frames.next());
 
-	assertInstanceOf(err, RangeError);
 	assertStrictEquals(err, failure);
 });
 

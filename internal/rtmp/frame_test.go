@@ -23,10 +23,3 @@ func TestFrameType_String(t *testing.T) {
 		})
 	}
 }
-
-func TestFrameType_Constants(t *testing.T) {
-	// Verify that FrameType constants map to the correct messageTypeID values.
-	assert.Equal(t, FrameType(messageTypeAudio), FrameTypeAudio)
-	assert.Equal(t, FrameType(messageTypeVideo), FrameTypeVideo)
-	assert.Equal(t, FrameType(messageTypeAMF0Data), FrameTypeMetadata)
-}

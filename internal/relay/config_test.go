@@ -6,10 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// The Config struct itself holds plain data; the behavior that matters is how
-// its fields are *consumed*. These tests cover the wiring of GroupCacheSize and
-// FrameCapacity into the per-track ring and the per-node frame pool — the parts
-// that were previously dead (stored on Config, never read).
+// Config holds plain data; these tests cover how GroupCacheSize and
+// FrameCapacity reach the per-track ring and the per-node frame pool.
 
 // TestNewTrackManager_DefaultResolution verifies that newTrackManager — the
 // construction point fed by Config.GroupCacheSize / the Server's frame pool —
@@ -52,8 +50,8 @@ func TestResolveFramePool(t *testing.T) {
 	})
 	t.Run("explicit capacity → dedicated pool", func(t *testing.T) {
 		p := resolveFramePool(&Config{FrameCapacity: 4096})
-		assert.NotNil(t, p)
 		assert.NotSame(t, DefaultFramePool, p, "explicit capacity should mint a dedicated pool")
+		assert.Equal(t, 4096, p.Get().Cap())
 	})
 }
 

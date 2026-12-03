@@ -2,8 +2,9 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"flag"
-	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,134 +12,99 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func Test_loadPublicCertificate(t *testing.T) {
-	tests := map[string]struct {
-		cert, key string
-	}{
-		"files that aren't there": {cert: "/nonexistent/cert.pem", key: "/nonexistent/key.pem"},
-		"no files":                {},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			_, err := loadPublicCertificate(tt.cert, tt.key)
+func Test_loadPublicCertificate_MissingFiles(t *testing.T) {
+	_, err := loadPublicCertificate("/nonexistent/cert.pem", "/nonexistent/key.pem")
 
-			assert.ErrorContains(t, err, "failed to load TLS certificates")
-		})
-	}
+	assert.ErrorContains(t, err, "failed to load TLS certificates")
 }
 
 // --- serveComponents tests ---
 
-type mockServer struct {
-	listenCalled   chan struct{}
-	shutdownCalled chan struct{}
-	listenErr      error
+var _ server = (*fakeServer)(nil)
+
+// fakeServer serves until Shutdown, unless listenErr is set, which
+// ListenAndServe returns at once, or panics is set. Shutdown is idempotent.
+type fakeServer struct {
+	listenErr error
+	panics    bool
+
+	initOnce sync.Once
+	stopOnce sync.Once
+	stopped  chan struct{}
 }
 
-func newMockServer(listenErr error) *mockServer {
-	return &mockServer{listenCalled: make(chan struct{}), shutdownCalled: make(chan struct{}), listenErr: listenErr}
+// shutDown is closed once Shutdown was called.
+func (f *fakeServer) shutDown() chan struct{} {
+	f.initOnce.Do(func() { f.stopped = make(chan struct{}) })
+	return f.stopped
 }
 
-func (m *mockServer) ListenAndServe() error {
-	close(m.listenCalled)
-	if m.listenErr != nil {
-		return m.listenErr
+func (f *fakeServer) ListenAndServe() error {
+	if f.panics {
+		panic("boom")
 	}
-	// Block until Shutdown signals us to exit
-	<-m.shutdownCalled
+	if f.listenErr != nil {
+		return f.listenErr
+	}
+	<-f.shutDown()
 	return nil
 }
 
-func (m *mockServer) Shutdown(_ context.Context) error {
-	// signal the listen goroutine to exit
+func (f *fakeServer) Shutdown(context.Context) error {
+	stopped := f.shutDown()
+	f.stopOnce.Do(func() { close(stopped) })
+	return nil
+}
+
+// awaitShutdown fails the test unless f is shut down within a second.
+func awaitShutdown(tb testing.TB, f *fakeServer, name string) {
+	tb.Helper()
 	select {
-	case <-m.shutdownCalled:
-		// already closed
-	default:
-		close(m.shutdownCalled)
+	case <-f.shutDown():
+	case <-time.After(time.Second):
+		require.FailNow(tb, name+" was not shut down")
 	}
-	return nil
 }
 
 func TestServeComponents_ShutdownOnContextCancel(t *testing.T) {
-	relayMock := newMockServer(nil)
-	httpMock := newMockServer(nil)
-
+	relaySrv, httpSrv := &fakeServer{}, &fakeServer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	// Run serveComponents in background
-	go func() { _ = serveComponents(ctx, relayMock, httpMock, 1*time.Second) }()
-
-	// wait for both ListenAndServe to have been invoked
-	<-relayMock.listenCalled
-	<-httpMock.listenCalled
-
-	// cancel context to trigger shutdown
-	cancel()
-
-	// verify Shutdown was called on both mocks
-	select {
-	case <-relayMock.shutdownCalled:
-		// ok
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("relay shutdown was not called")
-	}
-
-	select {
-	case <-httpMock.shutdownCalled:
-		// ok
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("http shutdown was not called")
-	}
-}
-
-func TestServeComponents_IgnoresImmediateListenError(t *testing.T) {
-	// Relay.ListenAndServe returns an error immediately. serveComponents should
-	// still wait for ctx cancellation and call Shutdown on the other server.
-	relayMock := newMockServer(fmt.Errorf("listen failed"))
-	httpMock := newMockServer(nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() { _ = serveComponents(ctx, relayMock, httpMock, 1*time.Second) }()
-
-	// relayMock.listenCalled will be closed quickly even though it returned
-	<-relayMock.listenCalled
-	<-httpMock.listenCalled
+	go func() { _ = serveComponents(ctx, relaySrv, httpSrv, time.Second) }()
 
 	cancel()
 
-	select {
-	case <-httpMock.shutdownCalled:
-		// ok
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("http shutdown was not called after context cancel")
-	}
+	awaitShutdown(t, relaySrv, "relay")
+	awaitShutdown(t, httpSrv, "http")
 }
 
-// panicServer simulates a server whose ListenAndServe panics.
-// serveComponents should recover the panic and return an error.
-type panicServer struct{}
+// A server that fails to listen ends serveComponents with its error and shuts
+// the other down, without the context ending.
+func TestServeComponents_ListenErrorShutsDownOther(t *testing.T) {
+	relaySrv, httpSrv := &fakeServer{listenErr: errors.New("listen failed")}, &fakeServer{}
+	errCh := make(chan error, 1)
 
-func (p *panicServer) ListenAndServe() error          { panic("boom") }
-func (p *panicServer) Shutdown(context.Context) error { return nil }
+	go func() { errCh <- serveComponents(context.Background(), relaySrv, httpSrv, time.Second) }()
+
+	awaitShutdown(t, httpSrv, "http")
+	select {
+	case err := <-errCh:
+		assert.ErrorContains(t, err, "listen failed")
+	case <-time.After(time.Second):
+		t.Fatal("serveComponents did not return after a listen error")
+	}
+}
 
 func TestServeComponents_ReturnsErrorOnPanic(t *testing.T) {
-	relayPanic := &panicServer{}
-	httpMock := newMockServer(nil)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-
 	errCh := make(chan error, 1)
-	go func() { errCh <- serveComponents(ctx, relayPanic, httpMock, 1*time.Second) }()
+
+	go func() { errCh <- serveComponents(ctx, &fakeServer{panics: true}, &fakeServer{}, time.Second) }()
 
 	select {
 	case err := <-errCh:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "panic")
+		assert.ErrorContains(t, err, "panic")
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("serveComponents did not return after panic")
 	}

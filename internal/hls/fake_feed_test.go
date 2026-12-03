@@ -98,13 +98,15 @@ func (f *fakeFeeder) Close() error { f.closed = true; return nil }
 
 // fakeGroup is one received group: a producer sequence and a run of frame
 // bodies, each already in wire form — LOC-encoded for a group the feed should
-// accept, or truncated bytes for one drainGroup should reject.
+// accept, or bytes storedGroup should reject. Once the bodies run out, a read
+// returns readErr, or io.EOF when it is nil.
 type fakeGroup struct {
 	seq    moqt.GroupSequence
 	bodies [][]byte
 	// timestamps are the frames' moq-lite timestamps, zero where unset, as
 	// qumo's publishers leave them.
 	timestamps []uint64
+	readErr    error
 	idx        int
 }
 
@@ -112,6 +114,9 @@ func (g *fakeGroup) GroupSequence() moqt.GroupSequence { return g.seq }
 
 func (g *fakeGroup) ReadFrame(f *moqt.Frame) error {
 	if g.idx >= len(g.bodies) {
+		if g.readErr != nil {
+			return g.readErr
+		}
 		return io.EOF
 	}
 	f.Reset()

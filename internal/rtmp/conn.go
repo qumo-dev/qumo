@@ -119,9 +119,8 @@ type Conn struct {
 
 	readStates map[chunkStreamID]*chunkReadState
 
-	windowAckSize  uint32
-	lastAcked      uint64
-	peerAckedBytes uint64 // last sequence number acknowledged by the peer
+	windowAckSize uint32
+	lastAcked     uint64
 
 	nextStreamID uint32
 }
@@ -377,11 +376,12 @@ func (c *Conn) handleControlMessage(msg *rawMessage) error {
 		}
 
 	case messageTypeAck:
+		// The peer's acknowledgement is validated but not acted on: the relay
+		// never throttles on it.
 		var m messageAck
 		if err := m.decode(r); err != nil {
 			return err
 		}
-		c.peerAckedBytes = uint64(m.SequenceNumber)
 
 	case messageTypeUserControl:
 		var m messageUserControl

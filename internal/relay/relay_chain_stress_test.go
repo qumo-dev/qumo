@@ -4,14 +4,13 @@
 // relay machinery as relay_chain_bench_test.go; measures the remaining
 // decision-grade stats under sustained load:
 //
-//   - THROUGHPUT (capacity): max sustained frames/sec and Mbps the chain
-//     delivers (the gap=0 sub-run) — bounds how many streams / what bitrate a
-//     relay tier handles.
+//   - THROUGHPUT (capacity): sustained frames/sec and Mbps delivered at rising
+//     publish rates — bounds how many streams / what bitrate a relay tier
+//     handles.
 //   - AVAILABILITY: frame-loss rate, latency drift (first vs last slice — a
 //     growing backlog), memory growth (a leak), and survival (no panic).
 //
-// Frames are published ONE PER GROUP (a real media stream is group-per-frame)
-// rather than many-in-one-group.
+// Frames are published ONE PER GROUP rather than many-in-one-group.
 //
 //	go test -tags=integration -run='TestRelayChain_Stress' -timeout 180s \
 //	    ./internal/relay/ -v
@@ -38,7 +37,7 @@ import (
 
 const (
 	stressFrameSize = 1200
-	stressDuration  = 2 * time.Second      // short enough to fit CI's 5m integration budget
+	stressDuration  = 2 * time.Second
 	sustainableGap  = 2 * time.Millisecond // lowest rate; asserted ~loss-free
 
 	// stressLossTolerancePct is the frame-loss fraction the availability gates
@@ -50,7 +49,7 @@ const (
 	stressLossTolerancePct = 1.0
 )
 
-// TestRelayChain_Stress drives sustained load through a depth-1 chain at three
+// TestRelayChain_Stress drives sustained load through a single relay at three
 // rates to locate the throughput knee and verify availability below it:
 //   - ~500 / 1000 / 2000 fps (2ms / 1ms / 0.5ms inter-frame gap).
 //
@@ -63,26 +62,16 @@ const (
 func TestRelayChain_Stress(t *testing.T) {
 	cert, pool := chainCert(t)
 	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
-	const depth = 1
 
-	// Two rates: the sustainable rate (asserted loss-free, the availability gate)
-	// and one higher rate (the knee — reported, may drop). Kept to two to fit CI's
-	// integration time budget.
+	// The sustainable rate (asserted loss-free, the availability gate) and two
+	// higher rates (the knee — reported, may drop).
 	for _, gap := range []time.Duration{sustainableGap, time.Millisecond, 500 * time.Microsecond} {
 		t.Run(fmt.Sprintf("gap=%s", gap), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			relays := make([]*Server, depth)
-			for i := range depth {
-				relays[i] = spinRelay(t, fmt.Sprintf("r%d", i), chainFreeAddr(t), cert, pool, quicCfg)
-			}
-			for i := 1; i < depth; i++ {
-				relays[i].Config.Peers = []Peer{{Address: relays[i-1].MOQServer.Addr}}
-				i := i
-				go relays[i].ConnectPeers(ctx)
-			}
+			relay := spinRelay(t, "r0", chainFreeAddr(t), cert, pool, quicCfg)
 
-			sent, lats, heapGrowth := stressRun(t, ctx, pool, relays, gap, stressDuration)
+			sent, lats, heapGrowth := stressRun(t, ctx, pool, relay, gap, stressDuration)
 			received := len(lats)
 			require.NotZero(t, sent, "producer sent nothing")
 			require.NotEmpty(t, lats, "received no frames")
@@ -100,7 +89,7 @@ func TestRelayChain_Stress(t *testing.T) {
 				med.Round(time.Microsecond), p99.Round(time.Microsecond), drift.Round(time.Microsecond),
 				float64(heapGrowth)/(1024*1024))
 
-			// Emit for the report (depth-1 capacity vs publish rate).
+			// Emit for the report (single-relay capacity vs publish rate).
 			nominalFps := int(1 / gap.Seconds())
 			recordBench(t, benchResult{
 				Bench: "Stress", Group: "stress", Rate: fmt.Sprintf("%dfps", nominalFps),
@@ -120,10 +109,10 @@ func TestRelayChain_Stress(t *testing.T) {
 	}
 }
 
-// stressRun publishes one group per frame for `duration` at the given inter-frame
-// gap (0 = max rate) and returns the count sent, the per-frame latencies
-// received, and heap growth over the run.
-func stressRun(tb testing.TB, parent context.Context, pool *x509.CertPool, relays []*Server, gap, duration time.Duration) (sent uint64, latencies []time.Duration, heapGrowth uint64) {
+// stressRun publishes one group per frame to relay for `duration` at the given
+// inter-frame gap (0 = max rate), subscribes at the same relay, and returns the
+// count sent, the per-frame latencies received, and heap growth over the run.
+func stressRun(tb testing.TB, parent context.Context, pool *x509.CertPool, relay *Server, gap, duration time.Duration) (sent uint64, latencies []time.Duration, heapGrowth uint64) {
 	tb.Helper()
 	runCtx, runCancel := context.WithTimeout(parent, duration)
 	defer runCancel()
@@ -156,17 +145,17 @@ func stressRun(tb testing.TB, parent context.Context, pool *x509.CertPool, relay
 			}
 		}
 	})
-	pubSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+relays[0].MOQServer.Addr, pubMux)
+	pubSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+relay.MOQServer.Addr, pubMux)
 	require.NoError(tb, err)
 	defer pubSess.CloseWithError(moqt.NoError, "done")
 
-	waitForHandler(tb, relays[len(relays)-1], chainBroadcastPath)
+	waitForHandler(tb, relay, chainBroadcastPath)
 
 	var memBefore runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&memBefore)
 
-	subSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+relays[len(relays)-1].MOQServer.Addr, moqt.NewTrackMux(0))
+	subSess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(runCtx, "moqt://"+relay.MOQServer.Addr, moqt.NewTrackMux(0))
 	require.NoError(tb, err)
 	defer subSess.CloseWithError(moqt.NoError, "done")
 	tr, err := subSess.Subscribe(runCtx, chainBroadcastPath, chainTrackName, nil)
@@ -240,8 +229,8 @@ func lastFrac(xs []time.Duration, frac float64) []time.Duration {
 // replication load — one upstream stream fanned to K leaves. The origin's work
 // scales ∝ K (K egresses per frame); this finds the fan-out width at which the
 // origin begins to lose frames or grow latency/memory. Reports per-leaf loss%,
-// per-leaf throughput, p99 latency (across all leaves), and origin heap/goroutine
-// growth. K=1 is asserted loss-free; wider K locates the fan-out durability knee.
+// per-leaf throughput, p99 latency (across all leaves), and heap growth. K=1 is
+// asserted loss-free; wider K locates the fan-out durability knee.
 func TestRelayChain_FanoutStress(t *testing.T) {
 	cert, pool := chainCert(t)
 	quicCfg := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 30 * time.Second}
@@ -263,7 +252,6 @@ func TestRelayChain_FanoutStress(t *testing.T) {
 				leaves[i].Config.Peers = []Peer{{Address: origin.MOQServer.Addr}}
 			}
 			for i := range k {
-				i := i
 				go leaves[i].ConnectPeers(ctx)
 			}
 
@@ -282,7 +270,7 @@ func TestRelayChain_FanoutStress(t *testing.T) {
 			perLeafFPS := float64(totalRecv) / float64(k) / stressDuration.Seconds()
 			p99 := percentile(lats, 99)
 
-			log.Printf("[chain-fanout-stress] K=%-3d sent=%-6d recv/leaf≈%-6d maxLoss=%5.2f%%  perLeaf=%.0ffps  p99=%-7s heapΔ=%5.2fMB goros(origin+leaves)  survived=✓",
+			log.Printf("[chain-fanout-stress] K=%-3d sent=%-6d recv/leaf≈%-6d maxLoss=%5.2f%%  perLeaf=%.0ffps  p99=%-7s heapΔ=%5.2fMB  survived=✓",
 				k, sent, totalRecv/k, maxLossPct, perLeafFPS,
 				p99.Round(time.Microsecond), float64(heapGrowth)/(1024*1024))
 
@@ -344,24 +332,15 @@ func stressFanoutRun(tb testing.TB, parent context.Context, pool *x509.CertPool,
 	runtime.ReadMemStats(&memBefore)
 
 	// K subscribers, one per leaf, reading concurrently.
-	type leafResult struct {
-		recv int
-		lats []time.Duration
-	}
 	k := len(leaves)
-	results := make([]leafResult, k)
+	results := make([][]time.Duration, k) // per-leaf latencies, one per frame received
 	var wg sync.WaitGroup
 	for i, leaf := range leaves {
-		i, leaf := i, leaf
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res := leafResult{lats: make([]time.Duration, 0, 4096)}
+		wg.Go(func() {
 			readCtx, readCancel := context.WithTimeout(context.Background(), duration+5*time.Second)
 			defer readCancel()
 			sess, err := (&moqt.Dialer{TLSConfig: chainDialerTLS(pool), QUICConfig: &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: 1 << 20, MaxIncomingStreams: 1 << 20}}).Dial(readCtx, "moqt://"+leaf.MOQServer.Addr, moqt.NewTrackMux(0))
 			if err != nil {
-				results[i] = res
 				return
 			}
 			defer sess.CloseWithError(moqt.NoError, "done")
@@ -371,6 +350,7 @@ func stressFanoutRun(tb testing.TB, parent context.Context, pool *x509.CertPool,
 			}
 			defer tr.Close()
 			buf := moqt.NewFrame(stressFrameSize + 256)
+			leafLats := make([]time.Duration, 0, 4096)
 			for {
 				gr, err := tr.AcceptGroup(readCtx)
 				if err != nil {
@@ -382,12 +362,11 @@ func stressFanoutRun(tb testing.TB, parent context.Context, pool *x509.CertPool,
 						continue
 					}
 					pubNs := int64(binary.BigEndian.Uint64(body[8:16]))
-					res.recv++
-					res.lats = append(res.lats, time.Since(time.Unix(0, pubNs)))
+					leafLats = append(leafLats, time.Since(time.Unix(0, pubNs)))
 				}
 			}
-			results[i] = res
-		}()
+			results[i] = leafLats
+		})
 	}
 	wg.Wait()
 
@@ -396,8 +375,8 @@ func stressFanoutRun(tb testing.TB, parent context.Context, pool *x509.CertPool,
 
 	recvPerLeaf = make([]int, k)
 	for i, r := range results {
-		recvPerLeaf[i] = r.recv
-		lats = append(lats, r.lats...)
+		recvPerLeaf[i] = len(r)
+		lats = append(lats, r...)
 	}
 	sent = atomic.LoadUint64(&sentCounter)
 	return sent, recvPerLeaf, lats, memAfter.HeapAlloc - memBefore.HeapAlloc

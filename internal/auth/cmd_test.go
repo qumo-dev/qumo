@@ -45,10 +45,21 @@ func TestRunKeygen_TokenAndVerifierAgree(t *testing.T) {
 	assert.Equal(t, moqt.Grant{Root: "/acme/app/", Publish: []string{"/alice", "/alice/"}, Subscribe: []string{"/"}}, g.Token().Grant)
 }
 
-func TestRun_NoCommand(t *testing.T) {
-	err := Run(nil)
+func TestRun(t *testing.T) {
+	tests := map[string]struct {
+		args    []string
+		wantErr string
+	}{
+		"no command":      {wantErr: "a command is needed"},
+		"unknown command": {args: []string{"nope"}, wantErr: "unknown command"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := Run(tt.args)
 
-	assert.ErrorContains(t, err, "a command is needed")
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestRunKeygen_RefusesToOverwrite(t *testing.T) {
@@ -72,12 +83,6 @@ func TestRunKeygen_KeySetFailureRemovesThePrivateKey(t *testing.T) {
 
 	require.Error(t, err)
 	assert.NoFileExists(t, priv)
-}
-
-func TestRun_UnknownCommand(t *testing.T) {
-	err := Run([]string{"nope"})
-
-	assert.ErrorContains(t, err, "unknown command")
 }
 
 // Each action's flag adds a pattern relative to -root, and may be repeated.
@@ -135,6 +140,8 @@ func TestRunToken_Refusals(t *testing.T) {
 		"a pattern with no slash":         {args: []string{"-root", "acme/app", "-subscribe", "live"}, wantErr: "subscribe"},
 		"a malformed wildcard":            {args: []string{"-root", "acme/app", "-post", "/{x"}, wantErr: "post"},
 		"the scope flag is gone":          {args: []string{"-scope", "publish:acme/app"}, wantErr: "-scope"},
+		// Any token is presented at connect or on an Auth Stream alike.
+		"the ticket flag is gone": {args: []string{"-ticket"}, wantErr: "-ticket"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -162,19 +169,6 @@ func TestRunToken_NoPatterns(t *testing.T) {
 
 	assert.Equal(t, 2, strings.Count(strings.TrimSpace(out.String()), "."))
 	assert.Contains(t, info.String(), "nothing: the token names its key's tenant alone")
-}
-
-// The ticket flag is gone: any token is presented at connect or on a
-// session's Auth Stream alike.
-func TestRunToken_NoTicketFlag(t *testing.T) {
-	dir := t.TempDir()
-	priv := filepath.Join(dir, "signing-key.jwk")
-	require.NoError(t, runKeygen([]string{"-prefix", "acme", "-out", priv, "-keys", filepath.Join(dir, "keys.json")}, &bytes.Buffer{}, io.Discard, nil))
-	var out, info bytes.Buffer
-
-	assert.ErrorContains(t, runToken([]string{"-key", priv, "-ticket"}, &out, &info, nil), "-ticket")
-	require.NoError(t, runToken([]string{"-key", priv, "-root", "/acme/room/1/", "-subscribe", "/"}, &out, &info, nil))
-	assert.Contains(t, info.String(), "https://<relay>/?jwt="+strings.TrimSpace(out.String())+", or on a session's Auth Stream")
 }
 
 func TestRunKeygen_SaysWhatTheKeyGrants(t *testing.T) {
@@ -369,7 +363,7 @@ func TestRunToken_YesSkipsThePrompt(t *testing.T) {
 // no and an unread answer decline.
 func TestAsk(t *testing.T) {
 	tests := map[string]struct {
-		in   interface{ Read([]byte) (int, error) }
+		in   io.Reader
 		want bool
 	}{
 		"y":             {in: strings.NewReader("y\n"), want: true},
