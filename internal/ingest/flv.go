@@ -432,7 +432,7 @@ func parseSPSDimensions(sps []byte) (width, height int) {
 // its VUI timing information, rounded to the nearest, and false when it
 // declares none or one outside 1 to 1000 frames a second.
 func parseSPSFramerate(sps []byte) (int64, bool) {
-	_, _, fps := parseSPS(unescapeRBSP(sps))
+	_, _, fps := parseSPS(sps)
 	return fps, fps >= 1 && fps <= 1000
 }
 
@@ -459,6 +459,7 @@ func unescapeRBSP(nal []byte) []byte {
 // parseSPS returns the width and height an H.264 SPS NAL unit declares, and
 // the frame rate of its VUI timing information, rounded to the nearest, or 0.
 func parseSPS(sps []byte) (width, height int, fps int64) {
+	sps = unescapeRBSP(sps)
 	if len(sps) < 4 {
 		return 0, 0, 0
 	}

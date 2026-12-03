@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/qumo-dev/gomoqt/msf"
@@ -107,6 +108,29 @@ func TestIngestHandler_Observe_Audio(t *testing.T) {
 	}
 
 	assert.InDelta(t, 72_000, *catalogTrack(t, h, "audio").Bitrate, 100)
+}
+
+// Video and audio measured on goroutines of their own both reach the catalog:
+// one track's update does not undo the other's.
+func TestIngestHandler_Observe_VideoAndAudioConcurrently(t *testing.T) {
+	for range 50 {
+		h, err := newIngestHandler(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, h.registerVideo(testAVC(testSPS(nil))))
+		require.NoError(t, h.registerAudio(&AACConfig{ObjectType: 2, SampleRate: 48_000, ChannelConfig: 2}))
+
+		var wg sync.WaitGroup
+		wg.Go(func() { pushVideo(h, 24, 375_000, 0, 3) })
+		wg.Go(func() {
+			for k := int64(0); k <= 100; k++ {
+				h.observe("audio", k*1_000_000*1024/48_000, 192, true)
+			}
+		})
+		wg.Wait()
+
+		require.Equal(t, int64(3_000_000), *catalogTrack(t, h, "video").Bitrate)
+		require.InDelta(t, 72_000, *catalogTrack(t, h, "audio").Bitrate, 100)
+	}
 }
 
 // Registering a track again measures it afresh.

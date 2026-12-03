@@ -41,19 +41,22 @@ type ingestHandler struct {
 	audio     *singleTrack
 	once      sync.Once
 
-	// rates measures each track's bitrate and frame rate from its first
-	// groups, so the catalog states them measured rather than estimated
-	// (see registerVideo). Guarded by ratesMu.
-	ratesMu sync.Mutex
-	rates   map[string]*trackRates
+	// catalogMu serializes changes to the catalog, each a read-modify-write
+	// of the broadcast's snapshot: video and audio arrive on goroutines of
+	// their own (RTSP), and one change would otherwise undo the other.
+	catalogMu sync.Mutex
+	// rates measures each registered track's bitrate and frame rate from its
+	// first groups, so the catalog states them measured rather than estimated
+	// (see registerVideo). Guarded by catalogMu.
+	rates map[string]*trackRates
 }
 
 // trackRates is what an ingest knows of a track's rates while it measures them.
 type trackRates struct {
 	meter mediarate.Meter
-	// declaredFramerate is set when the source declares the frame rate, which
-	// is then stated as declared rather than measured.
-	declaredFramerate bool
+	// framerate is set when the measured frame rate is to be stated: for
+	// video whose source declares none.
+	framerate bool
 }
 
 func newIngestHandler(ctx context.Context) (*ingestHandler, error) {
@@ -66,6 +69,7 @@ func newIngestHandler(ctx context.Context) (*ingestHandler, error) {
 		broadcast: b,
 		video:     newVideoTrack(ctx),
 		audio:     newSingleTrack(ctx),
+		rates:     make(map[string]*trackRates),
 	}, nil
 }
 
@@ -128,10 +132,12 @@ func (h *ingestHandler) registerVideo(cfg *AVCConfig) error {
 		Bitrate:   new(mediarate.NominalVideoBitrate(cfg.Width, cfg.Height)),
 		Framerate: new(framerate),
 	}
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
 	if err := h.setInitData(&track, "video", videoInitData(cfg)); err != nil {
 		return err
 	}
-	h.measure("video", declared)
+	h.rates["video"] = &trackRates{framerate: !declared}
 	return h.broadcast.RegisterTrack(track, moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) {
 		h.video.serve(tw)
 	}))
@@ -140,7 +146,8 @@ func (h *ingestHandler) registerVideo(cfg *AVCConfig) error {
 // setInitData records data as an inline entry in the broadcast's catalog
 // InitDataList and points track.InitRef at it (draft-ietf-moq-msf-01
 // §5.1.7/§5.2.13 replaced the per-track inline initData with a catalog-level
-// list referenced by id). A no-op when data is empty.
+// list referenced by id). A no-op when data is empty. Caller MUST hold
+// catalogMu.
 func (h *ingestHandler) setInitData(track *msf.Track, id, data string) error {
 	if data == "" {
 		return nil
@@ -197,10 +204,12 @@ func (h *ingestHandler) registerAudio(cfg *AACConfig) error {
 		// An estimate until measured (observe); MSF requires one.
 		Bitrate: new(mediarate.NominalAudioBitrate(cfg.ChannelConfig)),
 	}
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
 	if err := h.setInitData(&track, "audio", audioInitData(cfg)); err != nil {
 		return err
 	}
-	h.measure("audio", true)
+	h.rates["audio"] = &trackRates{}
 	return h.broadcast.RegisterTrack(track, moqt.TrackHandlerFunc(func(tw *moqt.TrackWriter) {
 		h.audio.serve(tw)
 	}))
@@ -218,53 +227,33 @@ func audioInitData(cfg *AACConfig) string {
 	return base64.StdEncoding.EncodeToString(asc)
 }
 
-// measure starts measuring the rates of the track named name, afresh when it
-// is registered again. declaredFramerate keeps the catalog's frame rate.
-func (h *ingestHandler) measure(name string, declaredFramerate bool) {
-	h.ratesMu.Lock()
-	defer h.ratesMu.Unlock()
-	if h.rates == nil {
-		h.rates = make(map[string]*trackRates)
-	}
-	h.rates[name] = &trackRates{declaredFramerate: declaredFramerate}
-}
-
 // observe counts a frame of n bytes of the track named name, stamped tsUS
 // microseconds; groupStart reports that it opens a group. Once the track's
-// rates are measured, the catalog states them.
+// rates are measured, the catalog states them. A track measures afresh each
+// time it is registered.
 func (h *ingestHandler) observe(name string, tsUS int64, n int, groupStart bool) {
-	h.ratesMu.Lock()
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
 	tr := h.rates[name]
 	if tr == nil {
-		h.ratesMu.Unlock()
 		return
 	}
 	rates, ok := tr.meter.Add(uint64(max(tsUS, 0)), n, groupStart)
-	declared := tr.declaredFramerate
-	h.ratesMu.Unlock()
 	if !ok {
 		return
 	}
-	if err := h.updateTrack(name, func(t *msf.Track) {
-		t.Bitrate = new(rates.Bitrate)
-		if !declared {
-			t.Framerate = new(rates.Framerate)
-		}
-	}); err != nil {
-		slog.Warn("ingest: state measured rates", "track", name, "error", err)
-	}
-}
-
-// updateTrack changes the catalog entry of the track named name.
-func (h *ingestHandler) updateTrack(name string, change func(*msf.Track)) error {
 	catalog := h.broadcast.Catalog()
 	for i := range catalog.Tracks {
-		if catalog.Tracks[i].Name == name {
-			change(&catalog.Tracks[i])
-			return h.broadcast.SetCatalog(catalog)
+		if t := &catalog.Tracks[i]; t.Name == name {
+			t.Bitrate = new(rates.Bitrate)
+			if tr.framerate {
+				t.Framerate = new(rates.Framerate)
+			}
 		}
 	}
-	return fmt.Errorf("no track %s", name)
+	if err := h.broadcast.SetCatalog(catalog); err != nil {
+		slog.Warn("ingest: state measured rates", "track", name, "error", err)
+	}
 }
 
 // close signals all subscribers that the publisher has disconnected.
