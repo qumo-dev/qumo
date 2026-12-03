@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.22.261204] - 2026-12-04
+
 > **Breaking for the HLS opt-in on a relay with auth on.** A key no longer signs for its prefix's mirror beneath `/.hls/` on its own: it signs for the mirror beneath an opt-in directory only when its entry in the key set lists the opt-in (`"optIns": ["hls"]`). Add the member to each key whose publishers opt into `qumo hls` (or re-issue the key set with `qumo auth keygen -opt-ins hls`); until then the relay refuses their opt-in tokens, saying the root lies outside "the opt-ins it holds []". A relay with auth off is unaffected.
 
 > **Breaking: moq-lite-06, with gomoqt v0.31.0.** Relays, ingests, egresses and the playground speak moq-lite-06 and nothing earlier, so every peer, browser and tool must move together; grant patterns widen to moq-lite routes; MSF catalogs follow draft-02.
