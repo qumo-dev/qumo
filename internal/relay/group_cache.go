@@ -85,6 +85,10 @@ type groupCache struct {
 	pos      ringPosition
 	complete atomic.Bool // True when no more frames will be added
 	aborted  atomic.Bool // True when the group ended early; set before complete
+	// abortCode is what a subscriber's stream of an aborted group is reset
+	// with: upstream's code, or Internal for the relay's own limit. Set before
+	// aborted.
+	abortCode atomic.Uint32
 	refCount atomic.Int32
 	evicted  atomic.Bool
 	released atomic.Bool
@@ -167,8 +171,9 @@ func (gc *groupCache) markComplete() {
 }
 
 // abort marks the group as ended early: no more frames follow, and those held
-// are not the whole group.
-func (gc *groupCache) abort() {
+// are not the whole group. Subscribers' streams of it are reset with code.
+func (gc *groupCache) abort(code moqt.GroupErrorCode) {
+	gc.abortCode.Store(uint32(code))
 	gc.aborted.Store(true)
 	gc.complete.Store(true)
 }
@@ -176,6 +181,11 @@ func (gc *groupCache) abort() {
 // isAborted returns true if the group ended early.
 func (gc *groupCache) isAborted() bool {
 	return gc.aborted.Load()
+}
+
+// abortedWith returns the code an aborted group's streams are reset with.
+func (gc *groupCache) abortedWith() moqt.GroupErrorCode {
+	return moqt.GroupErrorCode(gc.abortCode.Load())
 }
 
 func (gc *groupCache) incrRef() {
@@ -308,6 +318,7 @@ func (ring *groupRing) reserve(seq moqt.GroupSequence) *groupCache {
 	cache.seq = seq
 	cache.complete.Store(false)
 	cache.aborted.Store(false)
+	cache.abortCode.Store(0)
 	cache.bytes = 0
 	cache.refCount.Store(1) // 1 reference for the in-flight filler
 	cache.evicted.Store(false)
@@ -372,7 +383,7 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 		if err != nil {
 			slog.Debug("group ended early upstream", "seq", cache.seq, "frames", frameCount, "error", err)
 			metricGroupsAbortedTotal.WithLabelValues(abortUpstream).Inc()
-			cache.abort()
+			cache.abort(upstreamResetCode(err))
 			break
 		}
 		if !ring.charge(cache, buf) {
@@ -380,7 +391,7 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 				"seq", cache.seq, "frames", frameCount, "group_bytes", cache.bytes, "max_group_bytes", ring.maxGroupBytes)
 			metricGroupsAbortedTotal.WithLabelValues(abortLimit).Inc()
 			group.CancelRead(moqt.InternalGroupErrorCode)
-			cache.abort()
+			cache.abort(moqt.InternalGroupErrorCode)
 			break
 		}
 		frameCount++
@@ -399,6 +410,16 @@ func (ring *groupRing) fill(group frameSource, cache *groupCache, onFrame func(n
 	if onFrame != nil {
 		onFrame(0) // signals group completion; no new bytes
 	}
+}
+
+// upstreamResetCode returns the code upstream reset a group with, so
+// subscribers get the publisher's reason. A group cut off another way, such as
+// by its session ending, is Internal.
+func upstreamResetCode(err error) moqt.GroupErrorCode {
+	if ge, ok := errors.AsType[*moqt.GroupError](err); ok {
+		return ge.GroupErrorCode()
+	}
+	return moqt.InternalGroupErrorCode
 }
 
 // charge counts f against the limit of cache's group. It returns false when f

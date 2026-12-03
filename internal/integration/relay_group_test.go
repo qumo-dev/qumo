@@ -22,10 +22,11 @@ func TestRelay_Groups(t *testing.T) {
 		frames    int
 		reset     bool // the publisher resets the group after its frames
 		wantWhole bool
+		wantCode  moqt.GroupErrorCode // what the subscriber's stream is reset with
 	}{
 		"more frames than one cache block":  {frames: 600, wantWhole: true},
-		"reset by the publisher":            {frames: 5, reset: true},
-		"past the relay's limit on a group": {frames: 25_000},
+		"reset by the publisher":            {frames: 5, reset: true, wantCode: moqt.PublishAbortedErrorCode},
+		"past the relay's limit on a group": {frames: 25_000, wantCode: moqt.InternalGroupErrorCode},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -53,7 +54,7 @@ func TestRelay_Groups(t *testing.T) {
 					}
 				}
 				if tt.reset {
-					gw.CancelWrite(moqt.InternalGroupErrorCode)
+					gw.CancelWrite(moqt.PublishAbortedErrorCode)
 				} else if err := gw.Close(); err != nil && tt.wantWhole {
 					return
 				}
@@ -84,6 +85,10 @@ func TestRelay_Groups(t *testing.T) {
 				assert.ErrorIs(t, err, io.EOF)
 			} else {
 				assert.NotErrorIs(t, err, io.EOF, "a group that ended early must not look whole")
+				ge, ok := errors.AsType[*moqt.GroupError](err)
+				if assert.True(t, ok, "reset, not %v", err) {
+					assert.Equal(t, tt.wantCode, ge.GroupErrorCode())
+				}
 			}
 
 			// The track goes on either way.

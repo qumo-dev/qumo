@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
+	"github.com/qumo-dev/gomoqt/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -255,6 +256,7 @@ func TestGroupRing_Fill_Limit(t *testing.T) {
 			assert.True(t, cache.isComplete(), "readers must not wait for more")
 			assert.Equal(t, tt.wantAbort, cache.isAborted())
 			assert.Equal(t, tt.wantAbort, src.cancelled, "upstream told to stop")
+			assert.Equal(t, moqt.InternalGroupErrorCode, cache.abortedWith(), "the relay's own limit")
 		})
 	}
 }
@@ -278,15 +280,27 @@ func TestGroupRing_Fill_LimitAfterReuse(t *testing.T) {
 	}
 }
 
-// A group reset upstream is not taken for one that ended.
+// A group reset upstream is not taken for one that ended, and subscribers get
+// upstream's reason for the reset.
 func TestGroupRing_Fill_UpstreamReset(t *testing.T) {
 	tests := map[string]struct {
 		err       error
 		wantAbort bool
+		wantCode  moqt.GroupErrorCode
 	}{
 		"clean end": {err: io.EOF},
-		"cut off":   {err: io.ErrUnexpectedEOF, wantAbort: true},
-		"reset":     {err: errors.New("stream reset"), wantAbort: true},
+		"cut off":   {err: io.ErrUnexpectedEOF, wantAbort: true, wantCode: moqt.InternalGroupErrorCode},
+		"reset by the publisher": {
+			err:       &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.PublishAbortedErrorCode), Remote: true}},
+			wantAbort: true,
+			wantCode:  moqt.PublishAbortedErrorCode,
+		},
+		"reset by the publisher, wrapped": {
+			err:       fmt.Errorf("read: %w", &moqt.GroupError{StreamError: &transport.StreamError{ErrorCode: transport.StreamErrorCode(moqt.ExpiredGroupErrorCode), Remote: true}}),
+			wantAbort: true,
+			wantCode:  moqt.ExpiredGroupErrorCode,
+		},
+		"not a group reset": {err: errors.New("session closed"), wantAbort: true, wantCode: moqt.InternalGroupErrorCode},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -297,6 +311,7 @@ func TestGroupRing_Fill_UpstreamReset(t *testing.T) {
 
 			assert.True(t, cache.isComplete())
 			assert.Equal(t, tt.wantAbort, cache.isAborted())
+			assert.Equal(t, tt.wantCode, cache.abortedWith())
 		})
 	}
 }

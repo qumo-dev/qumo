@@ -1024,7 +1024,7 @@ func (d *trackDistributor) deliverGroup(ctx context.Context, tw *moqt.TrackWrite
 		return deliveryStopped
 	}
 	if cache.isAborted() {
-		gw.CancelWrite(moqt.InternalGroupErrorCode)
+		gw.CancelWrite(cache.abortedWith())
 		return groupAborted
 	}
 
