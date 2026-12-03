@@ -112,3 +112,30 @@ func TestSpan_Nothing(t *testing.T) {
 	require.NoError(t, r.Flush(t.Context()))
 	assert.Empty(t, sink.received())
 }
+
+// Resuming a span that serves already keeps its start, pausing one that
+// doesn't changes nothing, and a span resumed after End counts nothing more.
+func TestSpan_ResumePauseEdges(t *testing.T) {
+	sink := &fakeSink{}
+	r := newTestReporter(t, sink)
+	var s *Span
+	synctest.Test(t, func(t *testing.T) {
+		s = r.StartSpan("/acme/cam", usage.ABRTranscodeSeconds, keyOf("k1"))
+		s.Pause() // not serving: nothing to stop
+		s.Resume()
+		time.Sleep(2 * time.Second)
+		s.Resume() // serving already: the start stays
+		time.Sleep(time.Second)
+		s.Pause()
+		s.Pause()
+		s.End()
+		s.Resume() // after End: ignored
+		time.Sleep(time.Minute)
+	})
+	require.NoError(t, r.Flush(t.Context()))
+
+	batches := sink.received()
+	require.Len(t, batches, 1)
+	require.Len(t, batches[0], 2)
+	assert.Equal(t, map[string]int64{usage.ABRTranscodeSeconds: 3}, batches[0][1].Metrics)
+}

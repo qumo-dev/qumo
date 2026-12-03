@@ -767,3 +767,14 @@ func TestVerifier_OptInKey(t *testing.T) {
 		})
 	}
 }
+
+// Before its key set has loaded, as a URL source without a cache is at
+// start, a verifier names no key for any opt-in.
+func TestVerifier_OptInKey_NotLoaded(t *testing.T) {
+	v := &Verifier{now: time.Now}
+
+	kid, ok := v.OptInKey("/acme/live/cam", token.OptInABR)
+
+	assert.False(t, ok)
+	assert.Empty(t, kid)
+}
