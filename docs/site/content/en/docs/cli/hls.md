@@ -125,6 +125,20 @@ T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
   `HLS_TOKEN_PARAM` to the query parameter its tokens travel in: the
   manifests then carry that parameter, and the egress checks nothing itself.
 
+## Usage reports
+
+With `QUMO_USAGE_URL` (and `QUMO_AUTH_KEYS`), the egress reports what it
+delivers: the seconds it packaged each broadcast (`hls.package_seconds`), as a session of
+its own per broadcast, as a relay reports a publishing session ([usage reports]({{< relref "../configuration#usage-reports" >}})):
+a `session_open`, a `usage` record every 30 s and a `session_close`. The
+records name the `broadcast` and the egress's `run`, and go under the key the
+key set names as holding the broadcast's HLS opt-in (the longest prefix
+that covers it, then the lowest kid), since the egress verifies no token of
+the broadcast's own. A key set that loads, or learns the key, after the
+broadcast arrived loses nothing: the key is looked up every 30 s until found,
+and the session then carries every second since the broadcast began. It counts from when the broadcast's tracks are packaged until its opt-in ends. Two egresses serving one broadcast each report
+it; the `broadcast` and `run` tell their records apart.
+
 ## Storage: S3 object storage or filesystem
 
 By default the egress stores groups in a local filesystem directory (`./ledger`). For production deployments (e.g. multi-node egress with Cloudflare R2 or Amazon S3), configure `LEDGER_URI`:
@@ -224,7 +238,8 @@ All configuration is via environment variables:
 | `RELAY_SIGNING_KEY` | _unset_ | A signing key file (`qumo auth keygen`) the relay's key set trusts. The egress signs a fresh `subscribe`-only credential on every connect, in place of any `?jwt=` in `RELAY_URL`, and renews it on the session before it expires. The key must cover the whole namespace (no `-prefix`). Not with `RELAY_CERT_FILE`. |
 | `RELAY_CERT_FILE`, `RELAY_KEY_FILE` | _unset_ | A peer certificate and key (PEM) for the egress, from the private CA the relay trusts as `CA_FILE`, with the peering name. It must be the egress's own, not the relay's. The relay serves the egress as a relay peer: no credential, no expiry, nothing checked. Not with `RELAY_SIGNING_KEY` or `?jwt=`. Set both or neither; they need a `moqt://` `RELAY_URL`. |
 | `QUMO_AUTH_KEYS` | _unset_ | The key set viewers' tokens are verified against, as the relay reads it (a file or URL): every request needs a token that may `subscribe` to its broadcast. Unset lets every viewer in. See [Viewers](#viewers). |
-| `QUMO_AUTH_KEYS_CACHE` / `QUMO_RELAY_TOKEN` | _unset_ | A file a downloaded key set is kept in, and the bearer token sent to a key-set URL. |
+| `QUMO_AUTH_KEYS_CACHE` / `QUMO_RELAY_TOKEN` | _unset_ | A file a downloaded key set is kept in, and the bearer token sent to a key-set URL and to `QUMO_USAGE_URL`. |
+| `QUMO_USAGE_URL` | _unset_ | Where the seconds each broadcast is packaged are reported ([usage reports](#usage-reports)). Needs `QUMO_AUTH_KEYS`. |
 | `HLS_TOKEN_PARAM` | `jwt` with `QUMO_AUTH_KEYS`, else _unset_ | The query parameter a viewer's token travels in, carried by the manifests onto every URL they name: letters, digits, `-` and `_`. Set it alone for a CDN that checks its own tokens. |
 | `CORS_ALLOWED_ORIGINS` | _unset_ | Comma-separated origins allowed to fetch manifests and segments, or `*` for any. Unset disables CORS. Required when the player is served from another origin (e.g. `http://localhost:5173` for the playground). |
 

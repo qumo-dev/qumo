@@ -65,8 +65,8 @@ type pipeline struct {
 
 // run runs the pipeline for src, opted in as optIn, until ctx ends or the
 // source broadcast ends, publishing the output broadcast at dst on mux while
-// it runs.
-func run(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src, dst moqt.BroadcastPath, cfg Config) error {
+// it runs. It calls published, when set, as it publishes it.
+func run(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src, dst moqt.BroadcastPath, cfg Config, published func()) error {
 	out, err := newOutputBroadcast()
 	if err != nil {
 		return err
@@ -85,6 +85,9 @@ func run(ctx context.Context, sess *moqt.Session, mux *moqt.TrackMux, optIn, src
 	}
 	defer catalog.Close() // not actionable: the pipeline is ending
 	mux.Publish(ctx, dst, out)
+	if published != nil {
+		published()
+	}
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return p.followCatalog(ctx, g, catalog) })

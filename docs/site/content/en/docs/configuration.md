@@ -253,10 +253,10 @@ A token's `exp`, `nbf` and `iat` are checked when a session starts, and its **gr
 With `QUMO_USAGE_URL` set, the relay POSTs a JSON array of records to it every 10 s. Go's [`github.com/qumo-dev/qumo/usage`](https://pkg.go.dev/github.com/qumo-dev/qumo/usage) is the format, `usage.Record`, for a receiver to decode and check (`Record.Validate`):
 
 ```json
-[{"type": "session_open", "session_id": "…", "kid": "…", "ts": "…"},
- {"type": "usage", "session_id": "…", "kid": "…",
+[{"type": "session_open", "session_id": "…", "run": "…", "kid": "…", "ts": "…"},
+ {"type": "usage", "session_id": "…", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 10162, "gateway.egress_bytes": 9223}, "ts": "…"},
- {"type": "session_close", "session_id": "…", "kid": "…",
+ {"type": "session_close", "session_id": "…", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 10438, "gateway.egress_bytes": 9165}, "reason": "closed", "ts": "…"},
  {"type": "viewers", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 120, "gateway.egress_bytes": 880412}, "ts": "…"}]
@@ -267,6 +267,8 @@ Byte counts are cumulative and from the relay's point of view (what it received 
 **Sessions that publish a broadcast are reported one by one,** as the first three records: an open, usage every 30 s, and a close. A session publishes when its token has a `publish` pattern, or from when it is granted a ticket that has one: its open comes then, and what it moved as a viewer up to its last 30 s check stays in its key's viewer total, the rest counting as its usage.
 
 **Every other session is a viewer, and viewers are reported together.** Viewers outnumber publishers by orders of magnitude, and a record per viewer would make the receiver's load grow with the audience. Their bytes are added up per key into one running total since the relay started, sent as a `viewers` record naming the key and the relay's `run`. The `run` is new each time the relay starts, so a restart begins new totals rather than lowering old ones. There is no open or close for viewers, and a total is sent only when it has changed.
+
+**[`qumo hls`](../cli/hls/#usage-reports) and [`qumo abr`](../cli/abr/#usage-reports) send the same session records for each broadcast they serve,** naming its `broadcast` and the egress's `run`: the seconds they packaged it (`hls.package_seconds`) or transcoded it (`abr.transcode_seconds`), under the key that holds its opt-in. Two egresses serving one broadcast both report it, told apart by `run`. **Every record names the `run` of the server that sent it,** the relay's and an ingest's session records too: a receiver that checks records with an older `usage.Record.Validate` refuses them, so update it before the servers.
 
 Records go out in batches of at most 500. A failed send, a 401, 403, 408, 413 or 429 included, keeps the records and retries them (logged once, then again when it recovers); only a batch the receiver can't read (400 or 422) is dropped. When the relay shuts down, it waits up to 5 s for its last sessions to record their end before the final send.
 

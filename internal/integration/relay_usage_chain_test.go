@@ -115,4 +115,5 @@ func TestRelay_UsageAcrossAChain(t *testing.T) {
 		"a reports the publisher alone: b's subscription over the link is not a viewer")
 	assert.Equal(t, map[usage.Type]int{usage.Viewers: 1}, typesOf(bRecords),
 		"b reports the viewer alone: a's broadcast over the link is not a publisher")
+	assert.NotEqual(t, aRecords[0].Run, bRecords[0].Run, "each relay names its own run")
 }

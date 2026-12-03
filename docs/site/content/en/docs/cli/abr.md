@@ -147,6 +147,20 @@ held up by the encoder.
 - `ABR_CODEC` must be an H.264 encoder, so browsers decode every rendition
   with the same decoder.
 
+## Usage reports
+
+With `QUMO_USAGE_URL` (and `QUMO_AUTH_KEYS`), the egress reports what it
+delivers: the seconds it transcoded each broadcast (`abr.transcode_seconds`), as a session of
+its own per broadcast, as a relay reports a publishing session ([usage reports]({{< relref "../configuration#usage-reports" >}})):
+a `session_open`, a `usage` record every 30 s and a `session_close`. The
+records name the `broadcast` and the egress's `run`, and go under the key the
+key set names as holding the broadcast's ABR opt-in (the longest prefix
+that covers it, then the lowest kid), since the egress verifies no token of
+the broadcast's own. A key set that loads, or learns the key, after the
+broadcast arrived loses nothing: the key is looked up every 30 s until found,
+and the session then carries every second since the broadcast began. It counts while a pipeline publishes the ABR broadcast, from when the source is reached, not while the transcoder retries a broadcast it can't reach. Two egresses serving one broadcast each report
+it; the `broadcast` and `run` tell their records apart.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -161,3 +175,5 @@ held up by the encoder.
 | `ABR_CODEC` | `libx264` | The ffmpeg H.264 encoder, e.g. `h264_nvenc` or `h264_vaapi` for hardware encoding. |
 | `ABR_PRESET` | `veryfast` | The encoder's `-preset`; set it to one the encoder knows (e.g. `p1` for `h264_nvenc`), or empty for none. |
 | `QUIC_*` | | QUIC transport settings of the session to the relay; see [Configuration]({{< relref "../configuration" >}}). |
+| `QUMO_USAGE_URL` | (unset) | Where the seconds each broadcast is transcoded are reported ([usage reports](#usage-reports)). Needs `QUMO_AUTH_KEYS`. |
+| `QUMO_AUTH_KEYS` | (unset) | The key set that names the key holding a broadcast's ABR opt-in, as the relay reads it (a file or URL); with `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as the relay reads them. Read only with `QUMO_USAGE_URL`. |

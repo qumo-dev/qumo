@@ -114,24 +114,13 @@ func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string, newServer func
 	if err != nil {
 		return err
 	}
-	m, err := meterFromEnv(name)
+	m, err := meter.FromEnv(name)
 	if err != nil {
 		return err
 	}
-	// The meter sends what is left once more when meterCtx ends, after the
-	// server has shut down and every stream has recorded its close.
-	meterCtx, stopMeter := context.WithCancel(context.Background())
-	meterDone := make(chan struct{})
-	go func() {
-		defer close(meterDone)
-		if m != nil {
-			m.Run(meterCtx)
-		}
-	}()
-	defer func() {
-		stopMeter()
-		<-meterDone
-	}()
+	// The meter sends what is left once more after the server has shut down
+	// and every stream has recorded its close.
+	defer m.Start()()
 	trackMux := moqt.NewTrackMux(0)
 	srv := newServer(pushConfig{addr: ingestAddr, mux: trackMux, authorize: authorize, optIns: out.optIns, meter: m})
 
@@ -297,25 +286,6 @@ func publishAuthorizerFromEnv(ctx context.Context, name, beneath string) (Publis
 	}
 	go v.Run(ctx)
 	return publishAuthorizer(v, beneath), v.Source(), nil
-}
-
-// meterFromEnv returns the meter that reports the usage of the ingest
-// command name's streams to QUMO_USAGE_URL, or nil when it is unset. Usage
-// is reported under the key of each publisher's token, so it needs a key set
-// (QUMO_AUTH_KEYS).
-func meterFromEnv(name string) (*meter.Reporter, error) {
-	usageURL := os.Getenv("QUMO_USAGE_URL")
-	if usageURL == "" {
-		return nil, nil
-	}
-	if os.Getenv("QUMO_AUTH_KEYS") == "" {
-		return nil, fmt.Errorf("%s: QUMO_USAGE_URL needs QUMO_AUTH_KEYS: a stream's usage is reported under the key of its publisher's token", name)
-	}
-	m, err := meter.New(meter.Config{Name: name, URL: usageURL, Token: os.Getenv("QUMO_RELAY_TOKEN")})
-	if err != nil {
-		return nil, fmt.Errorf("%s: QUMO_USAGE_URL: %w", name, err)
-	}
-	return m, nil
 }
 
 // errOutsidePublish refuses a push the relay would not take from the ingest

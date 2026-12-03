@@ -65,7 +65,7 @@ func TestRun_AnnexBSourceSizedAtFirstKeyframe(t *testing.T) {
 	out := moqt.NewTrackMux(0)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, sess, out, "/.abr/live/cam", "/live/cam", "/live/cam.abr", Config{Ladder: []Rung{{Height: 720, Bitrate: 2_500_000}}})
+		done <- run(ctx, sess, out, "/.abr/live/cam", "/live/cam", "/live/cam.abr", Config{Ladder: []Rung{{Height: 720, Bitrate: 2_500_000}}}, nil)
 	}()
 	sourceRendition := func() (msf.Track, bool) {
 		_, h := out.TrackHandler("/live/cam.abr")

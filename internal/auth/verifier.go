@@ -78,6 +78,20 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 // Source names the key set's source, for the startup banner.
 func (v *Verifier) Source() string { return v.source.String() }
 
+// OptInKey returns the kid of the key that holds the opt-in o for
+// broadcast, a broadcast's own path (/acme/live/cam): the key an egress bills
+// its work on the broadcast to, as it verifies no token of the broadcast's
+// own. It reports false when no key in the set holds it, or before the set
+// is loaded. Of several, the one of the longest prefix wins, then the lowest
+// kid.
+func (v *Verifier) OptInKey(broadcast moqt.BroadcastPath, o token.OptIn) (string, bool) {
+	set, _ := v.store.current(v.now())
+	if set == nil {
+		return "", false
+	}
+	return set.optInKey(string(broadcast), o)
+}
+
 // Run refreshes the key set until ctx ends.
 func (v *Verifier) Run(ctx context.Context) {
 	runKeySource(ctx, v.source, &v.store, v.now)
