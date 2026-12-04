@@ -3,22 +3,10 @@ title: "Ingesting RTMP and RTSP"
 description: "Bring OBS, ffmpeg and IP cameras into MoQ with qumo rtmp, qumo rtsp-push and qumo rtsp, published through a relay."
 ---
 
-import Sequence from "../../components/Sequence.astro";
-
 Three commands turn RTMP and RTSP into MoQ broadcasts: `qumo rtmp` and `qumo rtsp-push` take
 streams that encoders push, and `qumo rtsp` pulls one from a camera. Each serves its
 broadcasts on a MoQ listener of its own, or, with `RELAY_URL`, publishes them through a relay
 as a client. None of them joins the relay mesh as a peer.
-
-<Sequence
-  caption="OBS pushes RTMP; qumo rtmp publishes it through the relay, which serves viewers."
-  participants={["OBS", "qumo rtmp", "qumo relay", "Viewers"]}
-  steps={[
-    { from: 0, to: 1, label: "rtmp://host:1935/live/cam" },
-    { from: 1, to: 2, label: "publish /live/cam" },
-    { from: 3, to: 2, label: "subscribe /live/cam" },
-  ]}
-/>
 
 ## RTMP
 
@@ -26,15 +14,11 @@ as a client. None of them joins the relay mesh as a peer.
 qumo rtmp
 ```
 
-```text
-	Ingest  : :1935
-	Serve   : :4433
-```
-
-Encoders push to `rtmp://<host>:1935/<app>/<stream key>`, and the broadcast is
-`/<app>/<stream key>`; a `?query` on the stream key is not part of the path. In OBS, the
-server is `rtmp://host:1935/live` and the stream key `cam`. `RTMP_INGEST_ADDR` and
-`RTMP_SERVE_ADDR` move the two listeners.
+It takes RTMP on `:1935` and serves MoQ on `:4433`. Encoders push to
+`rtmp://<host>:1935/<app>/<stream key>`, and the broadcast is `/<app>/<stream key>`; a
+`?query` on the stream key is not part of the path. In OBS, the server is
+`rtmp://host:1935/live` and the stream key `cam`. `RTMP_INGEST_ADDR` and `RTMP_SERVE_ADDR`
+move the two listeners.
 
 ## RTSP push
 
@@ -42,13 +26,8 @@ server is `rtmp://host:1935/live` and the stream key `cam`. `RTMP_INGEST_ADDR` a
 qumo rtsp-push
 ```
 
-```text
-	Ingest  : :8554
-	Serve   : :4433
-```
-
-Encoders `ANNOUNCE` and `RECORD` to `rtsp://<host>:8554/<path>`, and the broadcast has the
-same path:
+It takes RTSP on `:8554` and serves MoQ on `:4433`. Encoders `ANNOUNCE` and `RECORD` to
+`rtsp://<host>:8554/<path>`, and the broadcast has the same path:
 
 ```sh
 ffmpeg -re -i in.mp4 -c copy -f rtsp rtsp://host:8554/live/cam
@@ -113,7 +92,7 @@ the ones it offers (`hls`, `abr`; none by default).
 - **Auth off:** every stream is opted into each of them.
 - **Auth on:** a stream is opted in only when it presents a second token, signed by the same
   key as the first, that may publish the opt-in's path. The key holds the opt-in only while its
-  key-set entry lists it ([paying for the opt-in](/abr/#paying-for-the-opt-in)). A refused
+  key-set entry lists it ([opting in with auth on](/hls/#opting-in-with-auth-on)). A refused
   opt-in token leaves the stream on air without it, and the opt-in ends when its token expires.
 
 ```sh

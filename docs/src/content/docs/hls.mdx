@@ -26,10 +26,6 @@ the egress is a client of the relay like any viewer.
 RELAY_URL=https://relay.example.com:4433 qumo hls
 ```
 
-```text
-INFO hls: serving addr=:8080 store=file:ledger announce_prefix=/.hls/
-```
-
 A publisher opts a broadcast in by announcing it a second time, beneath `/.hls/`
 (`/.hls/live/cam1` for `/live/cam1`); the opt-in carries no media. The egress reads the
 broadcast's catalog, packages its video tracks, and serves:
@@ -74,7 +70,7 @@ Against a relay with auth on, the egress connects in one of two ways:
   namespace (no `-prefix`); the egress refuses a confined one. The relay reports the egress's
   usage under that key.
 - **As a relay peer** (`RELAY_CERT_FILE`, `RELAY_KEY_FILE`), with a peer certificate of its own
-  from the relay CA ([Peer certificates](/tls/#peer-certificates)). The relay checks nothing
+  from the relay CA ([Peer certificates](/peers/#peer-certificates)). The relay checks nothing
   and reports no usage for it, and a peer may subscribe to anything: use this only where the
   egress runs under the same control as the relays. It needs a `moqt://` `RELAY_URL`, and the
   certificate is re-read on every reconnect.

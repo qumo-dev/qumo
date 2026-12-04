@@ -11,14 +11,8 @@ nothing to configure.
 qumo playground
 ```
 
-```text
-INFO dev certificate ready cert=…/qumo/playground/server.crt hash=fc3f2696d19e8be0…
-INFO playground ready url=http://127.0.0.1:8080 relay_addr=127.0.0.1:4433
-http://127.0.0.1:8080
-```
-
-Open the URL. The **Webcam** tab publishes your camera, your screen or a test pattern, and
-subscribes back to it through the relay. Safari and every browser on iOS reach the relay over
+Open the URL it prints, `http://127.0.0.1:8080`. The **Webcam** tab publishes your camera,
+your screen or a test pattern, and subscribes back to it through the relay. Safari and every browser on iOS reach the relay over
 WebSocket, the others over WebTransport; `?transport=websocket` in the address tries either
 on any browser.
 
@@ -51,8 +45,3 @@ qumo playground --relay-addr 0.0.0.0:4433
 
 The page then dials `https://example.com:4433`. The certificate is pinned by its hash, not
 its host name, so the one made for localhost works there too.
-
-## Next
-
-When you want a relay of your own, with its own certificate and settings:
-[Running a relay](/relay/).

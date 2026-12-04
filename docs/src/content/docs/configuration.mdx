@@ -28,7 +28,7 @@ starting point.
 |---|---|---|
 | `PEERS` | unset | Relays to dial, comma-separated: `ip:port`, `host:port` (every address), or an SRV name without a port; names re-resolved every 30 s ([Connecting relays](/peers/#how-peers-entries-resolve)). Needs the three below. |
 | `CA_FILE` | unset | The relay CA. A native-QUIC session whose client certificate it verifies, with the peering name, is a peer: no credential, no checks. |
-| `PEER_CERT_FILE`, `PEER_KEY_FILE` | unset | This relay's peer identity, issued by `CA_FILE` for `peer.qumo.internal`; set together, only with `CA_FILE` ([Peer certificates](/tls/#peer-certificates)). |
+| `PEER_CERT_FILE`, `PEER_KEY_FILE` | unset | This relay's peer identity, issued by `CA_FILE` for `peer.qumo.internal`; set together, only with `CA_FILE` ([Peer certificates](/peers/#peer-certificates)). |
 
 ## Session auth
 

@@ -113,21 +113,6 @@ deploy it.
 RELAY_GOGC=800 MAX_CLIENT_SESSIONS=5000 qumo doctor
 ```
 
-```text
-qumo doctor — effective runtime configuration
-
-GC target (garbage collector)
-  Inputs:
-    GOGC        = (unset)
-    RELAY_GOGC  = 800
-    GOMEMLIMIT  = (unset)
-  Effective:    800%  (source: RELAY_GOGC)
-  …
-
-Capacity (when the relay is full, and when it refuses)
-  …
-```
-
 It reports which of `GOGC` and `RELAY_GOGC` won (or the runtime default), and for each
 capacity watermark where the relay becomes full, where it has room again, where it refuses,
 or that a value would stop it from starting. `GOMEMLIMIT` is shown and warned about, never

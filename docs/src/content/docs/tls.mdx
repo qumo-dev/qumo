@@ -1,12 +1,13 @@
 ---
 title: "Certificates"
-description: "The relay's public certificate, the peer certificates relays authenticate each other with, renewing both without a restart, and how clients verify the relay."
+description: "The relay's public certificate, renewing it and the peer certificates without a restart, and how clients verify the relay."
 ---
 
 A relay holds two kinds of certificate. Its **public certificate** (`CERT_FILE`, `KEY_FILE`)
 is what browsers and other clients verify, from Let's Encrypt or any CA they trust. Its
 **peer certificate** (`PEER_CERT_FILE`, `PEER_KEY_FILE`) is what other relays verify, issued
-by a CA you run, the **relay CA** (`CA_FILE`). The two never stand in for each other.
+by a CA you run, the **relay CA** (`CA_FILE`), as [Connecting relays](/peers/#peer-certificates)
+describes. The two never stand in for each other.
 
 ## Public certificate
 
@@ -15,57 +16,6 @@ relay exits at startup without them. QUIC uses TLS 1.3. For local work, see
 [Running a relay](/relay/#start-it) for an mkcert one; `qumo playground` makes its own.
 `qumo rtmp`, `rtsp`, `rtsp-push` and the funnel's own MoQ listener read the same two
 variables.
-
-## Peer certificates
-
-Relays authenticate each other with mutual TLS under the relay CA:
-
-- **Dialing**, a relay presents its peer certificate, asks for the server name
-  `peer.qumo.internal`, and verifies the answer against `CA_FILE` only. The dialed relay
-  answers that name with its peer certificate, not its public one, so `PEERS` may name a peer
-  by any address: an IP, a Consul name.
-- **Dialed**, a relay treats a native-QUIC session as a peer when its client certificate
-  verifies against `CA_FILE` and carries the peering name `peer.qumo.internal`. A certificate
-  from the CA without the name grants nothing: that session needs a credential like any
-  client. A browser is never asked for a certificate.
-
-Issue one certificate per relay from the relay CA, with:
-
-- a DNS subject alternative name `peer.qumo.internal`;
-- a common name naming the relay (its node name, say), which the relay logs and never
-  interprets;
-- extended key usages for both client and server authentication, since a relay both dials and
-  is dialed.
-
-With OpenSSL:
-
-```sh
-# The relay CA, once.
-openssl ecparam -genkey -name prime256v1 -noout -out relay-ca.key
-openssl req -x509 -new -key relay-ca.key -sha256 -days 3650 \
-  -subj "/CN=relay CA" -out relay-ca.crt
-
-# One peer certificate per relay (here relay-1).
-openssl ecparam -genkey -name prime256v1 -noout -out relay-1.key
-openssl req -new -key relay-1.key -subj "/CN=relay-1" -out relay-1.csr
-printf 'subjectAltName=DNS:peer.qumo.internal\nextendedKeyUsage=clientAuth,serverAuth\n' > relay-1.ext
-openssl x509 -req -in relay-1.csr -CA relay-ca.crt -CAkey relay-ca.key -CAcreateserial \
-  -days 365 -sha256 -extfile relay-1.ext -out relay-1.crt
-```
-
-Then on that relay: `CA_FILE=relay-ca.crt`, `PEER_CERT_FILE=relay-1.crt`,
-`PEER_KEY_FILE=relay-1.key`. step-ca, Vault PKI or any other CA works the same way. From a
-checkout, `PEER_NAMES=a,b mage cert` writes a development relay CA and peer certificates.
-
-- **One certificate per holder.** A relay recognizes itself by its own certificate, so two
-  relays sharing one never peer, and an HLS egress given the relay's own is dropped as the
-  relay itself.
-- **A chain is fine.** With an intermediate CA, put the intermediate after the leaf in
-  `PEER_CERT_FILE` and the root in `CA_FILE`.
-- **Revocation lists are not checked.** A compromised certificate stays valid until it
-  expires or the CA is replaced, so keep them short-lived.
-- **The ECDSA peer key also signs** the relay's requests to a key-set URL and to
-  `QUMO_USAGE_URL` ([request signing](/usage/#request-signing)).
 
 ## Certificate renewal
 

@@ -29,14 +29,6 @@ RELAY_URL=moqt://relay:4433 RELAY_SIGNING_KEY=funnel-key.jwk RELAY_PUBLISH=/room
 LEDGER_URI=file:///var/lib/qumo QUMO_AUTH_KEYS=keys.json qumo funnel
 ```
 
-```text
-	Ingest  : :8090
-	Relay   : moqt://relay:4433
-	Serve   : none
-	Ledger  : file:///var/lib/qumo
-	Auth    : keys.json
-```
-
 Without `LEDGER_URI`, records live in memory until the process exits; without
 `QUMO_AUTH_KEYS`, every request is accepted; without `RELAY_URL`, the funnel serves
 subscribers itself on `:4433`.

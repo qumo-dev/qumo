@@ -1,6 +1,6 @@
 ---
 title: "Connecting relays"
-description: "Peer qumo relays with PEERS and mutual TLS, how they find each other through DNS, how they choose a route, and a worked example on Nomad."
+description: "Peer qumo relays: issue peer certificates, name peers in PEERS, how they find each other through DNS, how they choose a route, and a worked example on Nomad."
 ---
 
 import Sequence from "../../components/Sequence.astro";
@@ -21,11 +21,62 @@ resolved through DNS, again every 30 seconds.
   ]}
 />
 
+## Peer certificates
+
+Every relay that peers needs three files besides its public certificate: the certificate of a
+CA you run, the **relay CA** (`CA_FILE`), and a peer certificate and key of its own issued by
+that CA (`PEER_CERT_FILE`, `PEER_KEY_FILE`). Relays authenticate each other with mutual TLS
+under it:
+
+- **Dialing**, a relay presents its peer certificate, asks for the server name
+  `peer.qumo.internal`, and verifies the answer against `CA_FILE` only. The dialed relay
+  answers that name with its peer certificate, not its public one, so `PEERS` may name a peer
+  by any address: an IP, a Consul name.
+- **Dialed**, a relay treats a native-QUIC session as a peer when its client certificate
+  verifies against `CA_FILE` and carries the peering name `peer.qumo.internal`. A certificate
+  from the CA without the name grants nothing: that session needs a credential like any
+  client. A browser is never asked for a certificate.
+
+Issue one certificate per relay from the relay CA, with:
+
+- a DNS subject alternative name `peer.qumo.internal`;
+- a common name naming the relay (its node name, say), which the relay logs and never
+  interprets;
+- extended key usages for both client and server authentication, since a relay both dials and
+  is dialed.
+
+With OpenSSL:
+
+```sh
+# The relay CA, once.
+openssl ecparam -genkey -name prime256v1 -noout -out relay-ca.key
+openssl req -x509 -new -key relay-ca.key -sha256 -days 3650 \
+  -subj "/CN=relay CA" -out relay-ca.crt
+
+# One peer certificate per relay (here relay-a).
+openssl ecparam -genkey -name prime256v1 -noout -out relay-a.key
+openssl req -new -key relay-a.key -subj "/CN=relay-a" -out relay-a.csr
+printf 'subjectAltName=DNS:peer.qumo.internal\nextendedKeyUsage=clientAuth,serverAuth\n' > relay-a.ext
+openssl x509 -req -in relay-a.csr -CA relay-ca.crt -CAkey relay-ca.key -CAcreateserial \
+  -days 365 -sha256 -extfile relay-a.ext -out relay-a.crt
+```
+
+step-ca, Vault PKI or any other CA works the same way. From a checkout, `PEER_NAMES=a,b mage cert` writes a development relay CA and peer certificates.
+
+- **One certificate per holder.** A relay recognizes itself by its own certificate, so two
+  relays sharing one never peer, and an HLS egress given the relay's own is dropped as the
+  relay itself.
+- **A chain is fine.** With an intermediate CA, put the intermediate after the leaf in
+  `PEER_CERT_FILE` and the root in `CA_FILE`.
+- **Revocation lists are not checked.** A compromised certificate stays valid until it
+  expires or the CA is replaced, so keep them short-lived; renewed ones are picked up without
+  a restart ([Certificate renewal](/tls/#certificate-renewal)).
+- **The ECDSA peer key also signs** the relay's requests to a key-set URL and to
+  `QUMO_USAGE_URL` ([request signing](/usage/#request-signing)).
+
 ## Peer two relays
 
-Every relay that peers needs three files besides its public certificate: the relay CA's
-certificate and a peer certificate and key of its own, issued by that CA
-([issuing them](/tls/#peer-certificates)). Then name the other relay in `PEERS`:
+With those three files on each relay, name the other relay in `PEERS`:
 
 ```sh
 # relay-a

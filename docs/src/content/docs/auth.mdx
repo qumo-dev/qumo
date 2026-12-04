@@ -3,23 +3,10 @@ title: "Securing a relay"
 description: "Turn on session auth: a signing key for your app, a key set for the relay, tokens per client, and what the relay does with them."
 ---
 
-import Sequence from "../../components/Sequence.astro";
-
 With a key set, the relay admits only sessions that present a token your app signed, and
 lets each do only what its token grants. The relay verifies tokens itself, against the public
 keys in the key set; no other service is involved. Your app keeps the one decision that is
 really yours: **who may publish or watch what**, which it states by what it signs.
-
-<Sequence
-  caption="Your server signs per client; the relay checks against the key set."
-  participants={["Your server", "Client", "qumo relay"]}
-  steps={[
-    { note: "once: qumo auth keygen → signing-key.jwk, keys.json" },
-    { from: 0, to: 1, label: "token.Sign(key, grant)" },
-    { from: 1, to: 2, label: "https://relay:4433/?jwt=…" },
-    { from: 2, to: 1, label: "admitted, as granted" },
-  ]}
-/>
 
 ## 1. Make a signing key
 
@@ -36,7 +23,7 @@ with it; on a terminal it asks before writing, and `-yes` skips the question.
   rooted at or beneath it, so one tenant's key grants nothing of another's. Unset, the key
   covers everything.
 - **`-opt-ins hls,abr`** lets a confined key also sign for its prefix's mirror under `/.hls/`
-  and `/.abr/`, the opt-ins of [HLS](/hls/#opting-in-with-auth-on) and [ABR](/abr/#paying-for-the-opt-in).
+  and `/.abr/`, the opt-ins of [HLS](/hls/#opting-in-with-auth-on) and [ABR](/abr/#opting-in).
 - `-out` and `-keys` choose the two files' paths.
 
 ## 2. Give the relay the key set
@@ -59,7 +46,8 @@ several apps' keys serves them as one set, written with Go's `token.MarshalKeySe
   so a relay that restarts while the URL is unreachable still has its keys. Its age counts
   toward the 6 hours.
 - **`QUMO_RELAY_TOKEN`** is sent as a bearer token to the key-set URL (and to
-  `QUMO_USAGE_URL`).
+  `QUMO_USAGE_URL`, where the relay reports each verified session's traffic: see
+  [Usage reports](/usage/)).
 
 Besides the standard JWK members, the relay reads three on each key:
 
@@ -153,11 +141,6 @@ across any number of short-lived tokens without reconnecting.
   when given a signing key (`RELAY_SIGNING_KEY`); a token fixed in their `RELAY_URL` grants
   for its hour alone.
 - **CAT's `moqt-reval` is refused**: the relay takes fresh tokens on the Auth Stream instead.
-
-## Usage reports
-
-With `QUMO_USAGE_URL`, the relay reports each verified session's traffic under its key: see
-[Usage reports](/usage/).
 
 ## Metrics
 

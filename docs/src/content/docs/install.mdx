@@ -5,7 +5,7 @@ description: "Install qumo with the install script, go install, a release archiv
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-qumo is a single static binary. Pick one way to install it.
+qumo is a single static binary.
 
 <Tabs>
 <TabItem label="Linux / macOS">
@@ -82,15 +82,9 @@ committed. `mage build` also rebuilds that UI first and stamps the version; it n
 qumo version
 ```
 
-```text
-qumo 0.22.261204
-  commit: …
-  built:  …
-  go:     go1.27.4
-```
-
-`qumo --version` and `qumo -v` do the same. A binary built from a checkout without version
-stamping reports `dev`, `none` and `unknown`.
+It prints the version, commit, build date and Go version; `qumo --version` and `qumo -v` do the
+same. A binary built from a checkout without version stamping reports `dev`, `none` and
+`unknown`.
 
 ## Updating
 
@@ -107,7 +101,3 @@ against the release's `checksums.txt`, and swaps the binary in place.
 - A `dev` build has no version to compare, so it declines (`dev build — skipping update
   check`). Install a release to get updates.
 - Docker users pull a new image instead.
-
-## Next
-
-[Try the playground](/playground/), or [run a relay](/relay/).

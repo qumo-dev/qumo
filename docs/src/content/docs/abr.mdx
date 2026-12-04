@@ -29,12 +29,6 @@ Needs `ffmpeg` on the host (or `ABR_FFMPEG`).
 RELAY_URL=https://relay:4433 ABR_LADDER=720:2500,360:800 qumo abr
 ```
 
-```text
-INFO abr: starting relay=https://relay:4433 opt_in=/.abr/ suffix=.abr ladder=720:2500,360:800 codec=libx264
-INFO abr: connected to the relay
-INFO abr: transcoding opt_in=/.abr/live/cam1 source=/live/cam1 abr=/live/cam1.abr
-```
-
 A 1080p source at `/live/cam1`, opted in at `/.abr/live/cam1`, then has `/live/cam1.abr` beside
 it, whose catalog lists:
 
@@ -56,21 +50,9 @@ their own name. Withdrawing the opt-in withdraws the ABR broadcast; the source p
 RTMP and RTSP streams are opted in by the ingest, with `INGEST_OPT_IN=abr`
 ([Ingesting RTMP and RTSP](/ingest/#opting-streams-into-hls-and-abr)).
 
-### Paying for the opt-in
-
-Transcoding costs the operator, so on a relay with auth on, the opt-in is something a tenant's
-key holds, not something every key has. A key confined to a prefix signs for its mirror under
-`/.abr/` only while its key-set entry lists the opt-in:
-
-```json
-{ "kid": "…", "prefix": "/acme/", "optIns": ["hls", "abr"] }
-```
-
-A control plane that sells ABR adds `abr` when the tenant pays and removes it when it stops: a
-new opt-in is refused within 30 s, and one on air ends at the next check of live sessions. The
-tenant's app needs no new key; it signs the opt-in (`/.abr/acme/live/cam1`) with the
-broadcast's key and presents it as a ticket on the publisher's session.
-`qumo auth keygen -opt-ins hls,abr` writes the member for a key set kept by hand.
+On a relay with auth on, the opt-in works as [HLS's does](/hls/#opting-in-with-auth-on), rooted
+under `/.abr/` (`/.abr/acme/live/cam1`) and signed by a key whose key-set entry lists `"abr"`
+(`qumo auth keygen -opt-ins abr`, or a control plane while the tenant pays for transcoding).
 
 ## What a player receives
 

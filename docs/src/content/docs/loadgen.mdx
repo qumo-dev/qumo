@@ -3,21 +3,9 @@ title: "Load testing a relay"
 description: "Find a relay's session ceiling with qumo loadgen: one trickle publisher, N subscribers, and the relay's own cost per session."
 ---
 
-import Sequence from "../../components/Sequence.astro";
-
 `qumo loadgen` measures how many sessions a relay holds and what each one costs it. It is only
 a client: it dials a relay running elsewhere and never starts one, because load clients in the
 relay's process spend the CPU on their own QUIC handshakes and measure themselves instead.
-
-<Sequence
-  caption="A trickle publisher, then N subscribers; the relay's /metrics before and after give its cost per session."
-  participants={["loadgen publish", "qumo relay", "loadgen subscribe"]}
-  steps={[
-    { from: 0, to: 1, label: "/bench/carry, 0.5 groups/s" },
-    { from: 2, to: 1, label: "N sessions, hold 30 s" },
-    { from: 1, to: 2, label: "/metrics before and after" },
-  ]}
-/>
 
 ## Run it
 

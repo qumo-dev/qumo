@@ -3,22 +3,9 @@ title: "Running a relay"
 description: "Start qumo relay with a certificate, check it, configure it through environment variables, and run it in a container."
 ---
 
-import Sequence from "../../components/Sequence.astro";
-
 `qumo relay` accepts publishers and subscribers over WebTransport, WebSocket and native QUIC
 on one port, and forwards each broadcast from its publisher to every subscriber. A relay
 subscribes to a track once, however many subscribers want it.
-
-<Sequence
-  caption="One relay: publishers announce, subscribers subscribe, the relay fans out."
-  participants={["Publisher", "qumo relay", "Subscribers"]}
-  steps={[
-    { note: "qumo relay" },
-    { from: 0, to: 1, label: "publish /live/cam" },
-    { from: 2, to: 1, label: "subscribe /live/cam" },
-    { from: 1, to: 2, label: "media to each", stream: true },
-  ]}
-/>
 
 ## Start it
 
@@ -48,10 +35,6 @@ Clients connect to `https://localhost:4433/` (WebTransport or WebSocket) or
 
 ```sh
 curl http://localhost:4433/health
-```
-
-```json
-{"live":true,"ready":true,"timestamp":"2026-08-09T11:28:33.9277972+09:00","uptime":"3.1378795s"}
 ```
 
 In production, use a certificate for the relay's public name (Let's Encrypt, your CA). The

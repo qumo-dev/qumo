@@ -2,20 +2,8 @@
 // The overview page's body, in the home page's style since the page is a map,
 // not a reference. The commands are drawn as a tree under `qumo`, one line
 // each, so what the binary does reads at a glance.
-import { Code, Icon, Tabs, TabItem } from "@astrojs/starlight/components";
+import { Icon } from "@astrojs/starlight/components";
 import { url } from "./url";
-
-const site = (path: string) => new URL(url(path), Astro.site).href;
-const installs = [
-  { label: "Linux / macOS", lang: "sh", code: `curl -fsSL ${site("/install.sh")} | sh` },
-  {
-    label: "Windows",
-    lang: "powershell",
-    code: `powershell -ExecutionPolicy ByPass -c "irm ${site("/install.ps1")} | iex"`,
-  },
-  { label: "Go", lang: "sh", code: "go install github.com/qumo-dev/qumo@latest" },
-  { label: "Docker", lang: "sh", code: "docker pull ghcr.io/qumo-dev/qumo:latest" },
-];
 
 const groups = [
   {
@@ -64,32 +52,18 @@ const starts = [
     egress servers around it. Today it is based on{" "}
     <a href="https://www.ietf.org/archive/id/draft-lcurley-moq-lite-06.html">MoQ Lite</a>.
     Publishers and subscribers connect to a relay; relays connect to each other and relay
-    one another's broadcasts.
+    one another's broadcasts. It is one static binary for Linux, macOS and Windows:{" "}
+    <a href={url("/install/")}>install it</a>.
   </p>
-
-  <section class="group">
-    <div class="group-head">
-      <h2>Install</h2>
-      <p>
-        One static binary for Linux, macOS and Windows. Details:{" "}
-        <a href={url("/install/")}>Install</a>.
-      </p>
-    </div>
-    <Tabs>
-      {
-        installs.map((i) => (
-          <TabItem label={i.label}>
-            <Code code={i.code} lang={i.lang} />
-          </TabItem>
-        ))
-      }
-    </Tabs>
-  </section>
 
   <section class="group" id="commands">
     <div class="group-head">
       <h2>Commands</h2>
-      <p>Every command is configured through environment variables; <code>qumo</code> alone lists them.</p>
+      <p>
+        The servers are configured through environment variables (<a
+          href={url("/configuration/")}>Configuration</a>); <code>qumo</code> alone lists the
+        commands.
+      </p>
     </div>
     <div class="tree">
       <div class="root">qumo</div>
