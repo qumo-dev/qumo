@@ -149,6 +149,11 @@ const features = [
     gap: 2.5rem;
     align-items: center;
   }
+  /* Grid items default to min-width: auto, so a long code line would widen
+     the column past a phone's screen instead of scrolling inside its block. */
+  .hero > * {
+    min-width: 0;
+  }
   @media (min-width: 64rem) {
     .hero {
       grid-template-columns: 1.1fr 1fr;
