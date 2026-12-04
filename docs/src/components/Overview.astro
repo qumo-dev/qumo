@@ -1,7 +1,7 @@
 ---
 // The overview page's body, in the home page's style since the page is a map,
-// not a reference. The commands are drawn as a tree under `qumo`, one line
-// each, so what the binary does reads at a glance.
+// not a reference. The commands are grouped in
+// columns, each a link with one line on what it does.
 import { Icon } from "@astrojs/starlight/components";
 import { url } from "./url";
 
@@ -9,30 +9,30 @@ const groups = [
   {
     title: "Relay",
     commands: [
-      { branch: "├─", name: "relay", body: "The MoQ relay: clients over WebTransport, WebSocket or QUIC, and peer relays.", href: "/relay/" },
-      { branch: "├─", name: "auth", body: "Signing keys and test tokens for a relay that checks credentials.", href: "/auth/" },
-      { branch: "├─", name: "dns", body: "Authoritative GeoDNS: one hostname, the nearest region's relays.", href: "/dns/" },
-      { branch: "├─", name: "doctor", body: "Explains the effective GC target and capacity limits; read-only.", href: "/observability/#qumo-doctor" },
-      { branch: "├─", name: "loadgen", body: "Drives subscriber and publisher load against a running relay.", href: "/loadgen/" },
+      { name: "relay", body: "The MoQ relay: clients over WebTransport, WebSocket or QUIC, and peer relays.", href: "/relay/" },
+      { name: "auth", body: "Signing keys and test tokens for a relay that checks credentials.", href: "/auth/" },
+      { name: "dns", body: "Authoritative GeoDNS: one hostname, the nearest region's relays.", href: "/dns/" },
+      { name: "doctor", body: "Explains the effective GC target and capacity limits; read-only.", href: "/observability/#qumo-doctor" },
+      { name: "loadgen", body: "Drives subscriber and publisher load against a running relay.", href: "/loadgen/" },
     ],
   },
   {
     title: "Media in and out",
     commands: [
-      { branch: "├─", name: "rtmp", body: "RTMP ingest, for OBS and other encoders.", href: "/ingest/" },
-      { branch: "├─", name: "rtsp-push", body: "RTSP push ingest (ANNOUNCE/RECORD).", href: "/ingest/#rtsp-push" },
-      { branch: "├─", name: "rtsp", body: "Pulls an RTSP source, such as an IP camera.", href: "/ingest/#rtsp-pull" },
-      { branch: "├─", name: "hls", body: "Serves broadcasts as HLS and DASH.", href: "/hls/" },
-      { branch: "├─", name: "abr", body: "Transcodes broadcasts into an adaptive-bitrate ladder (ffmpeg).", href: "/abr/" },
-      { branch: "├─", name: "funnel", body: "Gathers many HTTP senders into one MoQ track: chat, reactions.", href: "/funnel/" },
+      { name: "rtmp", body: "RTMP ingest, for OBS and other encoders.", href: "/ingest/" },
+      { name: "rtsp-push", body: "RTSP push ingest (ANNOUNCE/RECORD).", href: "/ingest/#rtsp-push" },
+      { name: "rtsp", body: "Pulls an RTSP source, such as an IP camera.", href: "/ingest/#rtsp-pull" },
+      { name: "hls", body: "Serves broadcasts as HLS and DASH.", href: "/hls/" },
+      { name: "abr", body: "Transcodes broadcasts into an adaptive-bitrate ladder (ffmpeg).", href: "/abr/" },
+      { name: "funnel", body: "Gathers many HTTP senders into one MoQ track: chat, reactions.", href: "/funnel/" },
     ],
   },
   {
     title: "Everything else",
     commands: [
-      { branch: "├─", name: "playground", body: "A local relay and web UI at http://127.0.0.1:8080.", href: "/playground/" },
-      { branch: "├─", name: "update", body: "Replaces the binary with the latest release.", href: "/install/#updating" },
-      { branch: "└─", name: "version", body: "Prints the version, commit and build date.", href: "/install/#verify" },
+      { name: "playground", body: "A local relay and web UI at http://127.0.0.1:8080.", href: "/playground/" },
+      { name: "update", body: "Replaces the binary with the latest release.", href: "/install/#updating" },
+      { name: "version", body: "Prints the version, commit and build date.", href: "/install/#verify" },
     ],
   },
 ];
@@ -65,22 +65,18 @@ const starts = [
         commands.
       </p>
     </div>
-    <div class="tree">
-      <div class="root">qumo</div>
+    <div class="cmd-groups">
       {
         groups.map((g) => (
-          <>
+          <div class="cmd-group">
             <div class="subhead">{g.title}</div>
             {g.commands.map((c) => (
-              <div class="row">
-                <span class="node-name">
-                  <span class="branch" aria-hidden="true">{c.branch} </span>
-                  <a class="name" href={url(c.href)}>{c.name}</a>
-                </span>
+              <a class="cmd" href={url(c.href)}>
+                <code class="name">qumo {c.name}</code>
                 <span class="desc">{c.body}</span>
-              </div>
+              </a>
             ))}
-          </>
+          </div>
         ))
       }
     </div>
@@ -191,68 +187,46 @@ const starts = [
     font-size: var(--sl-text-sm);
     line-height: 1.6;
   }
-  .tree {
-    margin-top: 1rem;
-    padding: 1rem 1.25rem;
-    border: 1px solid var(--sl-color-gray-6);
-    border-radius: 1rem;
-  }
-  .root {
-    font-family: var(--sl-font-mono);
-    font-size: var(--sl-text-sm);
-    color: var(--sl-color-gray-3);
-    margin-bottom: 0.5rem;
-  }
-  .row {
+  .cmd-groups {
     display: grid;
-    grid-template-columns: 9rem 1fr;
-    gap: 0.75rem;
-    align-items: baseline;
-    padding: 0.4rem 0;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 1.5rem;
+    margin-top: 1rem;
   }
-  .subhead + .row {
-    border-top: none;
-  }
-  .row + .row {
-    border-top: 1px dashed var(--sl-color-gray-6);
-  }
-  .branch {
-    font-family: var(--sl-font-mono);
-    white-space: pre;
-    color: var(--sl-color-gray-4);
-  }
-  .node-name {
-    white-space: pre;
-  }
-  .name {
-    font-family: var(--sl-font-mono);
-    font-size: 0.95em;
-    color: var(--sl-color-white);
-    font-weight: 600;
-    text-decoration: none;
-  }
-  .name:hover {
-    color: var(--sl-color-accent);
+  .cmd-group {
+    display: grid;
+    align-content: start;
+    gap: 0.25rem;
   }
   .subhead {
-    margin-top: 0.75rem;
+    margin-bottom: 0.25rem;
     font-size: var(--sl-text-xs);
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--sl-color-gray-4);
   }
+  .cmd {
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: 0.5rem;
+    text-decoration: none;
+  }
+  .cmd:hover {
+    background: var(--sl-color-gray-6);
+  }
+  .name {
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .cmd:hover .name {
+    color: var(--sl-color-accent);
+  }
   .desc {
     color: var(--sl-color-gray-3);
     font-size: var(--sl-text-sm);
-    line-height: 1.6;
-  }
-  .uses {
-    color: var(--sl-color-gray-4);
-  }
-  @media (max-width: 40rem) {
-    .row {
-      grid-template-columns: 1fr;
-    }
+    line-height: 1.5;
   }
   .links {
     display: flex;
