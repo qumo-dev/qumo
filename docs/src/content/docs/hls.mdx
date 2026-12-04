@@ -3,22 +3,14 @@ title: "Serving HLS"
 description: "qumo hls: serve opted-in MoQ broadcasts as HLS and DASH, with viewer tokens, a CDN in front, and S3 or file storage."
 ---
 
-import Sequence from "../../components/Sequence.astro";
+import HlsFigure from "../../components/figures/HlsFigure.astro";
 
 `qumo hls` serves MoQ broadcasts to HLS and DASH players. It subscribes to the broadcasts that
 opt in through a relay, stores each group as it arrives, and packages a stored group into a
 CMAF (fMP4) segment when a player asks for it. The publisher sends its media once, over MoQ;
 the egress is a client of the relay like any viewer.
 
-<Sequence
-  caption="The publisher opts in beside its broadcast; the egress subscribes and serves players over HTTP."
-  participants={["Publisher", "qumo relay", "qumo hls", "Player"]}
-  steps={[
-    { from: 0, to: 1, label: "/live/cam1 + /.hls/live/cam1" },
-    { from: 2, to: 1, label: "subscribe /live/cam1" },
-    { from: 3, to: 2, label: "GET /live/cam1/master.m3u8" },
-  ]}
-/>
+<HlsFigure />
 
 ## Serve a broadcast
 

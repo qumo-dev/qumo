@@ -1,0 +1,48 @@
+---
+// qumo hls at a glance: each MoQ group of a track becomes one CMAF segment,
+// listed in a playlist any HLS or DASH player reads over HTTP.
+const groups = [41, 42, 43];
+---
+
+<figure class="fig not-content">
+  <div class="cols">
+    <div class="col">
+      <div class="head">MoQ track <code>video</code></div>
+      {groups.map((g) => <div class="box">group {g}</div>)}
+    </div>
+    <div class="map" aria-hidden="true">{groups.map(() => <span>→</span>)}</div>
+    <div class="col">
+      <div class="head"><code>video/playlist.m3u8</code></div>
+      {groups.map((g) => <div class="box seg">segment {g}.m4s</div>)}
+    </div>
+    <div class="player">
+      <div class="box out">any HLS / DASH player</div>
+      <span>GET over HTTP, behind a CDN</span>
+    </div>
+  </div>
+  <figcaption>The publisher sends once over MoQ; the egress packages a stored group when a player asks.</figcaption>
+</figure>
+
+<style>
+  .fig { margin: 1.25rem auto; max-width: 38rem; }
+  .cols { display: grid; grid-template-columns: 1fr auto 1fr 1fr; gap: 0.75rem; align-items: center; }
+  .col { display: grid; gap: 0.35rem; }
+  .head { font-size: var(--sl-text-xs); color: var(--sl-color-gray-3); }
+  code { color: var(--sl-color-white); }
+  .box {
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.45rem;
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-white);
+  }
+  .seg { border-color: var(--sl-color-accent); background: var(--sl-color-accent-low); }
+  .map { display: grid; gap: 0.35rem; padding-top: 1.1rem; color: var(--sl-color-gray-3); }
+  .map span { line-height: 1.9rem; }
+  .player { display: grid; gap: 0.35rem; }
+  .player span { font-size: var(--sl-text-xs); color: var(--sl-color-gray-3); }
+  .out { text-align: center; }
+  figcaption { margin-top: 0.5rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+  @media (max-width: 40rem) { .cols { grid-template-columns: 1fr; } .map { display: none; } }
+</style>

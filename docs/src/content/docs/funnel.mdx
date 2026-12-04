@@ -3,7 +3,7 @@ title: "Funneling HTTP messages"
 description: "qumo funnel: many senders POST small messages, such as chat or reactions, and subscribers receive them as one MoQ track, with history."
 ---
 
-import Sequence from "../../components/Sequence.astro";
+import FunnelFigure from "../../components/figures/FunnelFigure.astro";
 
 `qumo funnel` gathers many HTTP senders into one MoQ track. Senders POST messages to a track's
 URL; the funnel orders them, one group each, names each one's sender from its credential,
@@ -12,15 +12,7 @@ track through a relay. Subscribers receive every sender on one subscription, and
 back through the history over HTTP. It suits small, frequent messages: chat, reactions,
 presence.
 
-<Sequence
-  caption="The app creates the track; senders post; subscribers on the relay receive each record."
-  participants={["Your app", "Senders", "qumo funnel", "Subscribers"]}
-  steps={[
-    { from: 0, to: 2, label: "PUT /tracks/room/123/chat" },
-    { from: 1, to: 2, label: "POST /tracks/room/123/chat" },
-    { from: 2, to: 3, label: "one group per record", stream: true },
-  ]}
-/>
+<FunnelFigure />
 
 ## Run it
 

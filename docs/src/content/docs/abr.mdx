@@ -3,7 +3,7 @@ title: "Transcoding to ABR"
 description: "qumo abr: transcode opted-in broadcasts into an adaptive-bitrate ladder with ffmpeg and publish it beside the source."
 ---
 
-import Sequence from "../../components/Sequence.astro";
+import AbrFigure from "../../components/figures/AbrFigure.astro";
 
 `qumo abr` transcodes broadcasts into an adaptive-bitrate (ABR) ladder. For every broadcast that
 opts in, it publishes an ABR broadcast beside it, at the same path plus `ABR_SUFFIX`
@@ -11,15 +11,7 @@ opts in, it publishes an ABR broadcast beside it, at the same path plus `ABR_SUF
 rung of the ladder shorter than the source, encoded by [ffmpeg](https://ffmpeg.org/). It is an
 ordinary client of the relay; the relay itself never decodes media.
 
-<Sequence
-  caption="The publisher opts in; qumo abr subscribes to the source and publishes the ladder beside it."
-  participants={["Publisher", "qumo relay", "qumo abr"]}
-  steps={[
-    { from: 0, to: 1, label: "/live/cam1 + /.abr/live/cam1" },
-    { from: 2, to: 1, label: "subscribe /live/cam1" },
-    { from: 2, to: 1, label: "publish /live/cam1.abr" },
-  ]}
-/>
+<AbrFigure />
 
 ## Run it
 
