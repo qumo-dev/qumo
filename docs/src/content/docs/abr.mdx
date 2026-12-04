@@ -1,0 +1,128 @@
+---
+title: "Transcoding to ABR"
+description: "qumo abr: transcode opted-in broadcasts into an adaptive-bitrate ladder with ffmpeg and publish it beside the source."
+---
+
+import Sequence from "../../components/Sequence.astro";
+
+`qumo abr` transcodes broadcasts into an adaptive-bitrate (ABR) ladder. For every broadcast that
+opts in, it publishes an ABR broadcast beside it, at the same path plus `ABR_SUFFIX`
+(`/live/cam1.abr` for `/live/cam1`): the source's tracks as they are, plus one rendition per
+rung of the ladder shorter than the source, encoded by [ffmpeg](https://ffmpeg.org/). It is an
+ordinary client of the relay; the relay itself never decodes media.
+
+<Sequence
+  caption="The publisher opts in; qumo abr subscribes to the source and publishes the ladder beside it."
+  participants={["Publisher", "qumo relay", "qumo abr"]}
+  steps={[
+    { from: 0, to: 1, label: "/live/cam1 + /.abr/live/cam1" },
+    { from: 2, to: 1, label: "subscribe /live/cam1" },
+    { from: 2, to: 1, label: "publish /live/cam1.abr" },
+  ]}
+/>
+
+## Run it
+
+Needs `ffmpeg` on the host (or `ABR_FFMPEG`).
+
+```sh
+RELAY_URL=https://relay:4433 ABR_LADDER=720:2500,360:800 qumo abr
+```
+
+```text
+INFO abr: starting relay=https://relay:4433 opt_in=/.abr/ suffix=.abr ladder=720:2500,360:800 codec=libx264
+INFO abr: connected to the relay
+INFO abr: transcoding opt_in=/.abr/live/cam1 source=/live/cam1 abr=/live/cam1.abr
+```
+
+A 1080p source at `/live/cam1`, opted in at `/.abr/live/cam1`, then has `/live/cam1.abr` beside
+it, whose catalog lists:
+
+| Track | Picture | Bitrate | From |
+|---|---|---|---|
+| `video` | 1080p | measured from the source's first groups | the source, as is |
+| `video-720p` | 720p | 2.5 Mbit/s | encoded |
+| `video-360p` | 360p | 800 kbit/s | encoded |
+| `audio` | — | — | the source, as is |
+
+## Opting in
+
+A publisher opts a broadcast in by announcing it again beneath `/.abr/`, as for
+[HLS](/hls/). The opt-in carries no media: it answers every subscription with a redirect to
+the broadcast. `qumo abr` follows the redirect only to the broadcast the opt-in names, and
+compares paths exactly, so no one can have another publisher's broadcast transcoded under
+their own name. Withdrawing the opt-in withdraws the ABR broadcast; the source plays on.
+
+RTMP and RTSP streams are opted in by the ingest, with `INGEST_OPT_IN=abr`
+([Ingesting RTMP and RTSP](/ingest/#opting-streams-into-hls-and-abr)).
+
+### Paying for the opt-in
+
+Transcoding costs the operator, so on a relay with auth on, the opt-in is something a tenant's
+key holds, not something every key has. A key confined to a prefix signs for its mirror under
+`/.abr/` only while its key-set entry lists the opt-in:
+
+```json
+{ "kid": "…", "prefix": "/acme/", "optIns": ["hls", "abr"] }
+```
+
+A control plane that sells ABR adds `abr` when the tenant pays and removes it when it stops: a
+new opt-in is refused within 30 s, and one on air ends at the next check of live sessions. The
+tenant's app needs no new key; it signs the opt-in (`/.abr/acme/live/cam1`) with the
+broadcast's key and presents it as a ticket on the publisher's session.
+`qumo auth keygen -opt-ins hls,abr` writes the member for a key set kept by hand.
+
+## What a player receives
+
+- **One alternate group.** Every video track has `altGroup: 1` in the MSF catalog, with its
+  `width`, `height`, `bitrate`, codec and decoder configuration (`initRef`), so a player knows
+  they are alternatives of one picture and what each costs.
+- **Aligned groups.** Every rendition numbers its groups as the source does, and group N of
+  each starts at the same frame, with a keyframe: a player can leave one track after group N
+  and join another at N+1 without a gap.
+- **The source's timestamps.** Each rendition frame carries the LOC timestamp of the source
+  frame it was encoded from.
+
+The top rendition is the source itself, with its quality and latency. The others add the
+encoder's latency, about 10 ms per frame with `libx264` `veryfast` on a modern CPU. When the
+encoder falls behind, source frames are dropped up to the next group, where it starts again
+from a keyframe; the forwarded source track never waits for it.
+
+One ffmpeg process per source decodes it once and encodes every rendition (on Windows, one
+ffmpeg per rendition, since Windows can't pass a process the extra pipes).
+
+## Requirements
+
+- The source video is one of:
+  - H.264 (`avc1`) with its decoder configuration in the catalog and length-prefixed frames,
+    as the RTMP and RTSP ingest publish it;
+  - H.264 in Annex B with its parameter sets before each keyframe, as a browser's WebCodecs
+    encoder sends in `annexb` format (the size is known only from the first keyframe);
+  - VP9 with a full codec string (`vp09.PP.LL.DD`) and its picture size in the catalog.
+
+  Another codec is forwarded without renditions. Renditions are H.264 whatever the source,
+  so `ABR_CODEC` must be an H.264 encoder.
+- **No B-frames:** LOC carries presentation timestamps only. OBS and ffmpeg in low-latency
+  settings (`-bf 0`, `-tune zerolatency`) and browser encoders in `realtime` mode qualify.
+
+## Usage reports
+
+With `QUMO_USAGE_URL` and `QUMO_AUTH_KEYS`, `qumo abr` reports the seconds it transcodes each
+broadcast (`abr.transcode_seconds`), while it publishes the ABR broadcast and not while it
+retries a source it can't reach, under the key that holds the opt-in, as
+[`qumo hls` does](/hls/#usage-reports).
+
+## Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `RELAY_URL` | `https://localhost:4433` | The relay, dialed as a client. |
+| `RELAY_SIGNING_KEY` | unset | A whole-namespace signing key: the transcoder signs and renews its own credential (subscribe anywhere, publish the ABR broadcasts). A `?jwt=` in `RELAY_URL` lapses after its hour. |
+| `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay, or skip verification (development). |
+| `ABR_LADDER` | `720:2500,360:800` | Renditions as `height:kbps`; rungs as tall as the source or taller are skipped. |
+| `ABR_SUFFIX` | `.abr` | Appended to the source's path. An opt-in for a path already ending in it is ignored. |
+| `ABR_FFMPEG` | `ffmpeg` | The ffmpeg executable. |
+| `ABR_CODEC` | `libx264` | The H.264 encoder, e.g. `h264_nvenc` or `h264_vaapi`. |
+| `ABR_PRESET` | `veryfast` | The encoder's `-preset` (e.g. `p1` for `h264_nvenc`), or empty for none. |
+| `QUMO_USAGE_URL` | unset | Where transcoding seconds are reported. |
+| `QUMO_AUTH_KEYS` | unset | The key set naming which key holds each opt-in; read only with `QUMO_USAGE_URL`. |

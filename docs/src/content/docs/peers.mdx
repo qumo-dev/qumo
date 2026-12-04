@@ -1,0 +1,141 @@
+---
+title: "Connecting relays"
+description: "Peer qumo relays with PEERS and mutual TLS, how they find each other through DNS, how they choose a route, and a worked example on Nomad."
+---
+
+import Sequence from "../../components/Sequence.astro";
+
+Relays that peer relay each other's broadcasts: a subscriber on one relay reaches a publisher
+on another. Each relay dials the relays named in its `PEERS`, and they authenticate each other
+with certificates from a CA of yours. There is no discovery service: names in `PEERS` are
+resolved through DNS, again every 30 seconds.
+
+<Sequence
+  caption="Two edges peer with a hub; a broadcast announced on one edge reaches the other."
+  participants={["Edge A", "Hub", "Edge B"]}
+  steps={[
+    { from: 0, to: 1, label: "PEERS=hub:4433" },
+    { from: 2, to: 1, label: "PEERS=hub:4433" },
+    { from: 0, to: 1, label: "announce /live/cam" },
+    { from: 1, to: 2, label: "announce /live/cam" },
+  ]}
+/>
+
+## Peer two relays
+
+Every relay that peers needs three files besides its public certificate: the relay CA's
+certificate and a peer certificate and key of its own, issued by that CA
+([issuing them](/tls/#peer-certificates)). Then name the other relay in `PEERS`:
+
+```sh
+# relay-a
+CA_FILE=relay-ca.crt PEER_CERT_FILE=relay-a.crt PEER_KEY_FILE=relay-a.key \
+qumo relay
+```
+
+```sh
+# relay-b
+CA_FILE=relay-ca.crt PEER_CERT_FILE=relay-b.crt PEER_KEY_FILE=relay-b.key \
+PEERS=relay-a.example.com:4433 qumo relay
+```
+
+The banner shows each `Peer` and the `Peering` identity, and `qumo_relay_peers_connected` on
+`/metrics` counts the sessions this relay dialed.
+
+- **One side is enough.** Announcements flow both ways over one peer session, so `relay-b`
+  naming `relay-a` lets each relay the other's broadcasts. Naming each other on both sides
+  only spares the mesh from depending on which started first.
+- **The relay refuses to start** with `PEERS` but not all three files, with only one of the
+  two peer files, with a peer identity but no `CA_FILE`, or with a peer certificate the CA
+  didn't issue, that lacks the peering name, or that has expired.
+- **`CA_FILE` and a peer identity without `PEERS`** make a relay that is dialed but dials no
+  one, such as a hub. **`CA_FILE` alone** accepts sessions holding a peer certificate (an HLS
+  egress can connect that way), but no relay can dial it.
+- **Peers are trusted.** A peer session needs no credential and is checked for nothing, so
+  issue peer certificates only to what runs under your control.
+
+Retries: an address is redialed with backoff (1 s, doubling to 30 s, ±25% jitter) for as long
+as it is in `PEERS` or its name's answer. A peer that stops cleanly is redialed at once; one
+that vanishes is noticed after the QUIC idle timeout, 60 s.
+
+## How `PEERS` entries resolve
+
+`PEERS` is a comma-separated list. Each entry is one of:
+
+- **`ip:port`**, dialed as it is.
+- **`host:port`**: every address of the host (A and AAAA) is dialed at the port. A name for a
+  group of relays, such as a Kubernetes headless service, a Docker network alias or a Consul
+  name, connects to each of them.
+- **A name without a port**: an SRV name (`_moqt._udp.hubs.example.com`, or a name a DNS
+  server answers SRV for directly), whose targets are dialed at their records' ports.
+  Priority and weight are ignored, since the relay peers with every target.
+
+Names are looked up again every 30 s: an address that joins a name's answer is dialed, one
+that leaves it is dropped, so a group can grow and shrink without restarting the relays that
+dial it.
+
+- **A failed lookup keeps the last answer**, so a DNS outage drops no peer. A name that has
+  never resolved is retried sooner, backing off from 1 s.
+- **An answer is the whole group.** A DNS server that returns only some of a name's records
+  (Route 53 multivalue answers, Consul's `a_record_limit`) makes peers come and go.
+- **A relay that finds itself** in an answer recognizes its own certificate, drops that
+  session once, and doesn't dial the address again while it stays in the answer. Two relays
+  given the same peer certificate therefore take each other for themselves and never peer:
+  issue one per relay.
+- **Name peers by addresses they listen on.** `localhost` also resolves to `::1`, and a relay
+  bound to `127.0.0.1` leaves that dial failing forever.
+
+## Route election
+
+When more than one peer can serve a broadcast, the relay keeps one route active and the
+others as alternates, promoted when the active route's announcement ends.
+
+Liveness and hop count decide outright: a live route beats a dead one, and fewer hops win.
+Bitrate and RTT are noisy, so they displace the active route only by a margin:
+
+- **Bitrate** breaks a hop-count tie: the candidate must reach at least **120%** of the
+  active route's estimated bitrate.
+- **RTT** is consulted only when the bitrates are equal or unknown: the candidate must be
+  lower by **5 ms** or reach under **80%** of the active route's RTT.
+
+Without the margins, every edge would chase whichever hub measured best a moment ago, and the
+mesh would flap. A candidate that is better but within a margin is counted as a rejection.
+`/routes` shows each broadcast's chosen route, and the `qumo_relay_route_*` metrics count
+replacements, rejections and promotions ([Monitoring a relay](/observability/)).
+
+## On Nomad
+
+A relay is a normal Nomad task. Give the relays that others dial a stable address, and put it
+in the dialers' `PEERS`:
+
+- **With Consul**, `<service>.service.consul:4433` is every instance at a fixed port, and
+  `<service>.service.consul` without a port is answered as SRV with each instance's port.
+  Hubs that register or deregister are dialed or dropped within 30 s.
+- **Without Consul**, a Docker network alias per allocation, or a static host port.
+
+Render each relay's peer certificate per allocation, never one pair for the whole job. The
+repository's
+[docker/nomad/qumo-cluster.nomad.hcl](https://github.com/qumo-dev/qumo/blob/main/docker/nomad/qumo-cluster.nomad.hcl)
+runs two hubs with network aliases and two edges that dial them
+([README](https://github.com/qumo-dev/qumo/blob/main/docker/nomad/README.md)):
+
+```hcl
+# hub task: dialed, dials no one
+config {
+  network_mode    = "qumo-net"
+  network_aliases = ["hub-${NOMAD_ALLOC_INDEX}"]
+  args            = ["relay", "--role", "hub"]
+}
+
+# edge task
+env {
+  PEERS          = "hub-0:4433,hub-1:4433"
+  CA_FILE        = "certs/peer-ca.crt"
+  PEER_CERT_FILE = "certs/peers/edge-asia-${NOMAD_ALLOC_INDEX}.crt"
+  PEER_KEY_FILE  = "certs/peers/edge-asia-${NOMAD_ALLOC_INDEX}.key"
+}
+```
+
+The hub task sets the same three files, with its own certificate, and no `PEERS`. On an edge,
+`qumo_relay_peers_connected` reaches the number of hub addresses; on a hub it stays `0`, since
+it dials no one.

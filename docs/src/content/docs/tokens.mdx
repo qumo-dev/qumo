@@ -1,0 +1,140 @@
+---
+title: "Tokens and tickets"
+description: "What a qumo token grants (root, path patterns, actions), path_auth tokens, tickets on a live session, and how a ticket renews or narrows a grant."
+---
+
+A qumo token is an EdDSA JWT your app signs with
+[`token.Sign`](https://pkg.go.dev/github.com/qumo-dev/qumo/token). The relay, the funnel and
+the HLS egress verify the same tokens against the same key set. This page is what a token
+grants; [Securing a relay](/auth/) is how to set it up.
+
+## What a token grants
+
+A token carries a **`root`**, the directory of broadcast paths it applies to, and for each
+action the **path patterns** beneath the root its bearer may act on, on every track of each
+broadcast they match. It is gomoqt's `moqt.Grant`, and the relay hands the root and the
+`publish` and `subscribe` patterns to the session as they are.
+
+```json
+{"root": "/acme/app/rooms/42/", "sub": "alice",
+ "publish": ["/alice"], "subscribe": ["/"], "post": ["/comments"],
+ "iat": 1791370000, "nbf": 1791370000, "exp": 1791370600, "jti": "…"}
+```
+
+**`root`** is written as a directory, `/acme/app/rooms/42/`, or `/` for everything. It must lie
+at or beneath the key's `prefix`, or beneath the prefix's mirror under the directory of an
+opt-in the key holds (`/.hls/acme/app/`, `/.abr/acme/app/`). Any other spelling is refused:
+without its slashes, with a doubled one, or holding `.`, `..`, `*`, `{` or `}`. The root's own
+path is not a broadcast, since no pattern reaches it: give each broadcast a path beneath a
+root, as a file lies in a directory.
+
+**Patterns** are relative to the root and match as moq-lite routes, like `http.ServeMux`
+patterns. With the root `/acme/app/rooms/42/`:
+
+| Pattern | Matches |
+|---|---|
+| `/7` | `/acme/app/rooms/42/7` and every path beneath it |
+| `/7/` | only the paths beneath `/acme/app/rooms/42/7` |
+| `/` | every path beneath the root (not the root itself) |
+| `/{user}/audio` | `/acme/app/rooms/42/x/audio`, and beneath it, for any one segment `x` |
+
+A pattern can't be limited to one exact path, so give each broadcast its own route and grant
+the narrowest one. `{name...}` and `{$}` are refused (write a trailing `/`), and so is a
+pattern holding `.` or `..`.
+
+**Actions:**
+
+- `publish`: send a broadcast's tracks through a relay. A broadcast has one publisher, so give
+  each publisher its own path.
+- `subscribe`: receive a track, live or as history (a relay's FETCH, a funnel's `GET`). Live
+  and history are one action, so grant patterns as narrow as the bearer needs.
+- `post`: send one message into a track a [funnel](/funnel/) publishes; it never publishes
+  through a relay.
+- `create`: create a track at a funnel; for your app, which decides what tracks a broadcast has.
+- `redact`: take a record out of a funnel's track; for credentials your app keeps to itself.
+
+The relay ignores `post`, `create` and `redact`. **`sub`** names the bearer, which a funnel
+records as the sender. A token with no pattern grants nothing and may leave out `root`: on
+the relay it admits a session that may do nothing until a ticket grants it. A session may list
+announcements within its grants' roots, and a credential without `publish` or `subscribe`
+patterns lists nothing.
+
+### `path_auth` tokens
+
+Tokens signed in the `@moq/token` convention, as other MoQ implementations sign them, are
+accepted and read as the grant they amount to: `root` as the directory it names, `pub` as
+`publish` and `sub` as `subscribe`, each on its path and everything beneath it. An empty
+`pub` or `sub` grants what lies beneath the root. So
+
+```json
+{"path_auth": {"root": "acme/app/rooms/42", "pub": "alice", "sub": ""}, "iat": …, "nbf": …, "exp": …}
+```
+
+grants what `{"root": "/acme/app/rooms/42/", "publish": ["/alice", "/alice/"], "subscribe": ["/"]}`
+does. A token with `path_auth` beside a `root`, a pattern or `sub` is refused.
+`token.Sign` and `qumo auth token` never write `path_auth`.
+
+## Tickets
+
+A session holds more than the credential it connected with: a client presents further tokens,
+**tickets**, on MoQ Auth Streams, and the relay adds what each grants while it is in force. An
+app can then keep one long-lived session per client, connected with no token (or one of no
+patterns), and grant each room as the client joins it.
+
+- **Same key.** A ticket must be signed by the key of the session's credential, so everything
+  a session may do is one tenant's. A session that connected with no token is bound to the key
+  of its first ticket.
+- **Until `exp`.** Every grant lasts until its token's `exp` (60 s leeway), wherever it was
+  presented. `AUTH_OK` says when it lapses, and at expiry the relay revokes it with
+  `AUTH_ERROR` ("grant expired").
+- **Revoked with its key**, or when its key's prefix and opt-ins no longer hold its root, at
+  the next 30 s check.
+- **Withdrawn** when the client closes its Auth Stream.
+- **Retry or not:** one that could not be checked just now is answered `AUTH_ERROR` with
+  `INTERNAL` (`0x1`), which the client may retry; a refused one with `UNAUTHORIZED` (`0x2`).
+- **At most 33 credentials** per session, its connection's own among them.
+- **Bearer tokens:** any session of the same tenant that holds a ticket may present it.
+- An Auth Stream carrying no token is answered with the session's own grant, for what is left
+  of it. A relay with auth off, or a peer, answers `NOT_SUPPORTED`.
+- A session granted a ticket that may publish is reported as a publisher from then on
+  ([usage](/usage/)).
+
+### Renewing and narrowing
+
+A session holds **one ticket per root**: a ticket for a root the session already holds replaces
+that credential, an earlier ticket or the connection's own token. The old one is withdrawn
+only once the new grant is in force, answered `AUTH_ERROR` with `NO_ERROR` (`0x0`), "superseded
+by a later ticket for its root". What only the old one covered ends then: announcements the
+new grant doesn't allow are ended, and subscriptions outside it are cancelled. What both cover
+carries on uninterrupted. So a renewal can **narrow** a grant: renewing a publisher with a
+ticket that only subscribes takes it off the air at once.
+
+- **Order is the relay's**, not the tokens' `iat`: of two tickets for a root, the one granted
+  last stays. Present a renewal after the ticket it replaces was granted.
+- **Narrowing holds only within the session.** A client may still present an older ticket
+  that hasn't expired and be granted it again: the hard bound is `exp`. To revoke for certain,
+  keep tickets short-lived, or remove the key.
+- **Which tickets replace which:** one with `publish` or `subscribe` patterns replaces the
+  root's ticket of such patterns (or of none). One of no patterns at all narrows the root to
+  nothing, replacing every ticket for it. One of funnel actions alone grants nothing on the
+  relay and sits beside the others.
+- **Roots are compared exactly:** `/acme/room/42/` doesn't replace `/acme/room/`. Tickets
+  for different roots add up, to 33; a renewal briefly needs a free slot too.
+- **Don't read the superseded end as a lost grant.** The new `AUTH_OK` is written before the
+  old credential is withdrawn, but on different streams, which may arrive in either order. An
+  end with `NO_ERROR` is a supersession; `UNAUTHORIZED` is a revocation or expiry.
+- The connection's own credential is retired by the first ticket granted for its root that
+  isn't funnel actions alone; an empty Auth Stream is refused from then on.
+
+`qumo_relay_tickets_total{result="superseded"}` counts granted tickets a later one replaced.
+
+### Sessions with no token
+
+A session may connect with no `jwt` at all (an empty `jwt=` is a token, and fails). It is
+admitted granted nothing. Such a session **must hold a grant**: whenever no ticket in force
+grants it something to publish or subscribe to, from the start or after its tickets lapse, it
+is closed after 10 s with `UNAUTHORIZED` ("no credential presented in time") and reported as
+`no_credential`. At most 1024 such sessions without a grant are open at once; past that the
+relay refuses more as unavailable (`503` over WebTransport), so a crowd that presents nothing
+can't fill it. Sessions that connected with a token are not counted, and not closed for
+holding nothing.

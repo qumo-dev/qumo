@@ -1,0 +1,151 @@
+---
+title: "Monitoring a relay"
+description: "The relay's health and route endpoints, its Prometheus metrics, qumo doctor, and pprof."
+---
+
+The relay serves plain HTTP on `RELAY_ADDR`'s TCP port (default `:4433`), beside QUIC on the
+UDP port:
+
+| Path | What it is |
+|---|---|
+| `/health` | Liveness and readiness, as JSON (`live`, `ready`, `uptime`). |
+| `/routes` | Each broadcast and the route the relay chose for it, as JSON. |
+| `/metrics` | Prometheus metrics, all under `qumo_relay_`. |
+| `/debug/pprof/` | Go profiling, only with `RELAY_PPROF` set ([below](#pprof)). |
+
+```sh
+curl http://localhost:4433/health
+curl http://localhost:4433/routes
+curl http://localhost:4433/metrics
+```
+
+## Routes
+
+`/routes` is a snapshot for investigating an incident: which upstream each broadcast comes
+from right now. Prometheus stays the place for history and alerts.
+
+```json
+{
+  "timestamp": "2026-09-17T00:00:12.345Z",
+  "uptime": "2h14m8.2s",
+  "live": true,
+  "ready": true,
+  "paths": [
+    {
+      "path": "/live/camera",
+      "active": true,
+      "announced_at": "2026-09-16T23:58:01.120Z",
+      "hops": 2,
+      "rtt_ms": 18,
+      "bitrate_bps": 4500000,
+      "source": "hub-a:4433",
+      "last_updated": "2026-09-17T00:00:10.901Z"
+    }
+  ]
+}
+```
+
+An empty `paths` means a healthy relay with no broadcast at the moment. The snapshot is this
+relay's alone, not the mesh's.
+
+## Metrics
+
+Per-track series are labelled with the broadcast path and track name only; subscriber IDs,
+session IDs and remote addresses are never labels, so the series don't grow with the audience.
+
+### Sessions and load
+
+| Metric | Type | Notes |
+|---|---|---|
+| `qumo_relay_sessions_active` | Gauge | Sessions open now. |
+| `qumo_relay_sessions_total{transport,class}` | Counter | Sessions served: `transport` is `webtransport`, `websocket` or `quic`; `class` is `client` or `peer` (another relay, or anything holding a peer certificate). |
+| `qumo_relay_sessions_closed_total{transport,class,reason}` | Counter | `closed`, `dropped` (connection lost), or why the relay ended it. |
+| `qumo_relay_session_bytes_total{transport,class,direction}` | Counter | Bytes `sent` and `received`, added when a session ends. Relay-to-relay traffic is `class="peer"`. |
+| `qumo_relay_full` | Gauge | 1 while a capacity watermark is reached (`MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`), until back under 90% of it. |
+| `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused at connect: `full`, at 10% above a watermark. |
+| `qumo_relay_egress_kbps` | Gauge | Media sent, peers included, over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. |
+| `qumo_relay_host_cpu_percent` | Gauge | The host's busy CPU, steal included, over the last 10 s; `NaN` when unknown (`MAX_CPU_PERCENT` unset, the first 10 s, or unreadable CPU times). |
+| `qumo_relay_session_rtt_ms{remote}`, `qumo_relay_session_rtt_seconds{remote}` | Gauge, Histogram | Smoothed RTT per session. |
+| `qumo_relay_session_estimated_bitrate_bps{remote}` | Gauge | Estimated available bandwidth per session. |
+| `qumo_relay_conn_smoothed_rtt_ms{remote}`, `qumo_relay_conn_packet_loss_rate{remote}` | Gauge | QUIC-level RTT and cumulative loss, native QUIC sessions only. |
+
+### Tracks and subscribers
+
+| Metric | Type | Notes |
+|---|---|---|
+| `qumo_relay_subscribers_active` | Gauge | Track subscribers now. |
+| `qumo_relay_track_subscriptions_active{path,track}` | Gauge | Downstream subscriptions per track. |
+| `qumo_relay_track_upstream_requests_total{path,track}` | Counter | Upstream subscriptions the relay started. Concurrent downstream requests share one, so this stays far below the subscriber count. |
+| `qumo_relay_track_distributor_reuses_total{path,track}` | Counter | Subscriptions served from a track the relay already had. |
+| `qumo_relay_track_upstream_request_errors_total{path,track}`, `qumo_relay_track_upstream_request_duration_seconds{path,track}` | Counter, Histogram | Failed upstream subscriptions, and how long they take. |
+| `qumo_relay_subscribe_errors_total{code}` | Counter | Failed subscriptions by error code. |
+| `qumo_relay_ingress_bytes_total{track}`, `qumo_relay_egress_bytes_total{track}` | Counter | Bytes from publishers, and to subscribers including fan-out. |
+| `qumo_relay_buffer_depth_groups{track}` | Gauge | Groups held in the track's cache (`GROUP_CACHE_SIZE`). |
+| `qumo_relay_group_delivery_seconds{track}` | Histogram | Time to deliver a whole group to a subscriber. |
+| `qumo_relay_group_fills_inflight` | Gauge | Group fills running across all tracks. |
+| `qumo_relay_subscriber_skips_total` | Counter | Subscribers moved forward after falling behind the cache. |
+| `qumo_relay_subscriber_drops_lost_total` | Counter | Upstream drop notices a subscriber missed because newer ones replaced them. |
+
+### Peers and routes
+
+| Metric | Type | Notes |
+|---|---|---|
+| `qumo_relay_peers_connected` | Gauge | Peer sessions this relay dialed. A relay that is only dialed shows `0`. |
+| `qumo_relay_peer_dial_attempts_total{peer,result}`, `qumo_relay_dial_retries_total{peer}` | Counter | Dials (`ok`, `error`) and retries after a failure. |
+| `qumo_relay_peer_goaway_received_total{redirect}` | Counter | GOAWAYs from peers, with or without a redirect. |
+| `qumo_relay_broadcasts_active` | Gauge | Broadcast routes now. |
+| `qumo_relay_route_replacements_total` | Counter | Routes replaced by a better candidate. |
+| `qumo_relay_route_rejections_total{reason}` | Counter | Candidates that did not displace the route, including better ones within the [election margins](/peers/#route-election). |
+| `qumo_relay_routes_retained`, `qumo_relay_route_promotions_total` | Gauge, Counter | Alternates held, and alternates promoted when the active route ended. |
+
+Certificates and auth have their own series: `qumo_relay_cert_*` on
+[Certificates](/tls/#certificate-renewal), and `qumo_relay_auth_requests_total`,
+`qumo_relay_tickets_total` and `qumo_relay_sessions_ended_total` on
+[Securing a relay](/auth/#metrics).
+
+## `qumo doctor`
+
+`qumo doctor` explains the configuration the relay would run with, and why. It reads only the
+environment: it starts nothing and connects to nothing, so it can check a setting before you
+deploy it.
+
+```sh
+RELAY_GOGC=800 MAX_CLIENT_SESSIONS=5000 qumo doctor
+```
+
+```text
+qumo doctor — effective runtime configuration
+
+GC target (garbage collector)
+  Inputs:
+    GOGC        = (unset)
+    RELAY_GOGC  = 800
+    GOMEMLIMIT  = (unset)
+  Effective:    800%  (source: RELAY_GOGC)
+  …
+
+Capacity (when the relay is full, and when it refuses)
+  …
+```
+
+It reports which of `GOGC` and `RELAY_GOGC` won (or the runtime default), and for each
+capacity watermark where the relay becomes full, where it has room again, where it refuses,
+or that a value would stop it from starting. `GOMEMLIMIT` is shown and warned about, never
+used: capping memory forces constant GC and collapses a relay's throughput.
+
+## pprof
+
+`RELAY_PPROF` serves Go's `net/http/pprof` at `/debug/pprof/` on the relay's port, with the
+block and mutex profiles recording.
+
+```sh
+RELAY_PPROF=1 qumo relay
+go tool pprof http://localhost:4433/debug/pprof/profile?seconds=30
+go tool pprof http://localhost:4433/debug/pprof/heap
+```
+
+:::danger[Any value turns it on]
+`RELAY_PPROF` is checked for being non-empty: `RELAY_PPROF=0` and `RELAY_PPROF=false` enable
+it too. To keep it off, leave it unset. pprof exposes heap contents and goroutine stacks, so
+enable it only where the port is not public.
+:::

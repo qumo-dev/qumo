@@ -1,0 +1,247 @@
+---
+// The home page: what qumo is and the first step, without a click. The hero
+// carries the install command and a minimal session (as hono.dev does); the
+// cards say why, each linking to the page that backs it.
+import { Code, Icon } from "@astrojs/starlight/components";
+import { url } from "./url";
+
+// The installer is served by this site, so the command follows the site.
+const install = `curl -fsSL ${new URL(url("/install.sh"), Astro.site).href} | sh`;
+
+const sample = `# Try it: a relay and a web UI to publish and watch
+qumo playground
+
+# Run it: every setting is an environment variable
+CERT_FILE=server.crt KEY_FILE=server.key qumo relay
+
+# Bring in OBS: rtmp://localhost:1935/live, published as MoQ
+qumo rtmp`;
+
+// Each claim links to the page that backs it.
+const features = [
+  {
+    icon: "rocket",
+    title: "One binary, one command",
+    body: "qumo playground starts a relay and a web UI to publish and watch, with a dev certificate it makes and the browser pins.",
+    href: "/playground/",
+  },
+  {
+    icon: "random",
+    title: "Relays that mesh",
+    body: "Relays find each other through DNS alone and elect one route per broadcast, with margins that keep the mesh from flapping.",
+    href: "/peers/",
+  },
+  {
+    icon: "laptop",
+    title: "Every browser",
+    body: "WebTransport where it works, and MoQ over WebSocket on the same port for Safari and iOS.",
+    href: "/relay/#websocket-fallback",
+  },
+  {
+    icon: "approve-check",
+    title: "Access control built in",
+    body: "The relay verifies your app's Ed25519 tokens itself, against a key set: no auth service in the path.",
+    href: "/auth/",
+  },
+  {
+    icon: "seti:video",
+    title: "Bring your encoders",
+    body: "OBS over RTMP and IP cameras over RTSP, pushed or pulled, published through the relay as MoQ.",
+    href: "/ingest/",
+  },
+  {
+    icon: "list-format",
+    title: "HLS and ABR out",
+    body: "Serve broadcasts as HLS and DASH to any player, and transcode an adaptive-bitrate ladder with ffmpeg.",
+    href: "/hls/",
+  },
+];
+---
+
+<div class="home not-content">
+  <div class="hero">
+    <div>
+      <a class="badge" href="https://github.com/qumo-dev/qumo">
+        <span class="dot"></span>Free, open source<span aria-hidden="true">→</span>
+      </a>
+      <h1 class="headline">A MoQ relay<br />built to fan out</h1>
+      <p class="subtitle">
+        Media over QUIC relay with peer-based<br />content discovery, for real-time streaming.
+      </p>
+      <div class="install"><Code code={install} lang="sh" /></div>
+      <div class="actions">
+        <a class="button primary" href={url("/install/")}>Get Started</a>
+        <a class="button secondary github" href="https://github.com/qumo-dev/qumo">
+          <Icon name="github" size="1.1rem" />GitHub
+        </a>
+      </div>
+    </div>
+    <div class="sample"><Code code={sample} lang="sh" title="Terminal" frame="terminal" /></div>
+  </div>
+
+  <div class="grid">
+    {
+      features.map((f) => (
+        <a class="card" href={url(f.href)}>
+          <span class="icon"><Icon name={f.icon} size="1.25rem" /></span>
+          <h3>{f.title}</h3>
+          <p>{f.body}</p>
+        </a>
+      ))
+    }
+  </div>
+  <p class="more">
+    Built on <a href="https://github.com/qumo-dev/gomoqt">gomoqt</a> · Prometheus metrics ·
+    certificates renewed without a restart · GeoDNS · an HTTP funnel for chat · usage reports · a
+    load generator · Apache 2.0 licensed
+  </p>
+</div>
+
+<style>
+  .home {
+    padding-block: 2rem 4rem;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 999px;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+  }
+  .badge:hover {
+    border-color: var(--sl-color-accent);
+  }
+  .dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+    background: var(--sl-color-accent);
+  }
+  .headline {
+    margin-top: 1.5rem;
+    font-size: clamp(2.5rem, 7vw, 4rem);
+    font-weight: 800;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    background: linear-gradient(180deg, var(--sl-color-white) 30%, var(--sl-color-gray-3));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .subtitle {
+    margin-top: 1.5rem;
+    font-size: var(--sl-text-xl);
+    color: var(--sl-color-gray-3);
+    line-height: 1.5;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+  .hero {
+    display: grid;
+    gap: 2.5rem;
+    align-items: center;
+  }
+  @media (min-width: 64rem) {
+    .hero {
+      grid-template-columns: 1.1fr 1fr;
+    }
+  }
+  .install {
+    margin-top: 2rem;
+    max-width: 34rem;
+  }
+  .more {
+    margin-top: 1.5rem;
+    text-align: center;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+  }
+  .more a {
+    color: var(--sl-color-accent);
+  }
+  .button {
+    padding: 0.75rem 1.75rem;
+    border-radius: 999px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .primary {
+    background: var(--sl-color-accent);
+    color: #fff;
+  }
+  .primary:hover {
+    background: var(--sl-color-accent-high);
+    color: var(--sl-color-black);
+  }
+  .secondary {
+    border: 1px solid var(--sl-color-gray-5);
+    color: var(--sl-color-white);
+  }
+  .github {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .secondary:hover {
+    border-color: var(--sl-color-gray-3);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    margin-top: 4rem;
+  }
+  @media (min-width: 50rem) {
+    .grid {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+  /* The splash page would otherwise print the page title above the hero. */
+  :global(.content-panel:has(> .sl-container > h1#_top)) {
+    display: none;
+  }
+  .card {
+    position: relative;
+    overflow: hidden;
+    padding: 1.5rem;
+    border: 1px solid var(--sl-color-gray-6);
+    border-radius: 1.5rem;
+    background: var(--sl-color-gray-7, var(--sl-color-black));
+  }
+  .card {
+    display: block;
+    color: inherit;
+    text-decoration: none;
+    transition: border-color 0.15s;
+  }
+  .card:hover {
+    border-color: var(--sl-color-accent);
+  }
+  .icon {
+    display: inline-flex;
+    padding: 0.5rem;
+    border-radius: 0.75rem;
+    color: var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+  }
+  .card h3 {
+    margin-top: 1rem;
+    font-size: var(--sl-text-lg);
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .card p {
+    margin-top: 0.5rem;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+    line-height: 1.6;
+  }
+</style>

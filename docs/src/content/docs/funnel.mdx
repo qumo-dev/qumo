@@ -1,0 +1,154 @@
+---
+title: "Funneling HTTP messages"
+description: "qumo funnel: many senders POST small messages, such as chat or reactions, and subscribers receive them as one MoQ track, with history."
+---
+
+import Sequence from "../../components/Sequence.astro";
+
+`qumo funnel` gathers many HTTP senders into one MoQ track. Senders POST messages to a track's
+URL; the funnel orders them, one group each, names each one's sender from its credential,
+commits it to a [qumo-ledger](https://github.com/okdaichi/qumo-ledger) store, and publishes the
+track through a relay. Subscribers receive every sender on one subscription, and can page
+back through the history over HTTP. It suits small, frequent messages: chat, reactions,
+presence.
+
+<Sequence
+  caption="The app creates the track; senders post; subscribers on the relay receive each record."
+  participants={["Your app", "Senders", "qumo funnel", "Subscribers"]}
+  steps={[
+    { from: 0, to: 2, label: "PUT /tracks/room/123/chat" },
+    { from: 1, to: 2, label: "POST /tracks/room/123/chat" },
+    { from: 2, to: 3, label: "one group per record", stream: true },
+  ]}
+/>
+
+## Run it
+
+```sh
+RELAY_URL=moqt://relay:4433 RELAY_SIGNING_KEY=funnel-key.jwk RELAY_PUBLISH=/room/ \
+LEDGER_URI=file:///var/lib/qumo QUMO_AUTH_KEYS=keys.json qumo funnel
+```
+
+```text
+	Ingest  : :8090
+	Relay   : moqt://relay:4433
+	Serve   : none
+	Ledger  : file:///var/lib/qumo
+	Auth    : keys.json
+```
+
+Without `LEDGER_URI`, records live in memory until the process exits; without
+`QUMO_AUTH_KEYS`, every request is accepted; without `RELAY_URL`, the funnel serves
+subscribers itself on `:4433`.
+
+Your app creates a track by putting to `/tracks/` plus the broadcast path and the track name,
+and senders post records into it:
+
+```sh
+curl -X PUT localhost:8090/tracks/room/123/chat -H "Authorization: Bearer $APP"
+
+curl -X POST localhost:8090/tracks/room/123/chat \
+  -H "Authorization: Bearer $ALICE" \
+  -H "Idempotency-Key: 7f9c2b" \
+  -d '{"text": "hello"}'
+# {"group":"e000001-g00000000","wallclock":1791370000000000000}
+
+curl "localhost:8090/tracks/room/123/chat?limit=50" -H "Authorization: Bearer $VIEWER"
+# {"records":[{"group":"e000001-g00000000","wallclock":1791370000000000000,"sender":"alice","payload":{"text":"hello"}}]}
+```
+
+Subscribers then subscribe to the track `chat` of the broadcast `/room/123`.
+
+## Requests
+
+The last segment of the URL is the track name; the segments before it are the broadcast path.
+
+| Request | Result |
+|---|---|
+| `PUT /tracks/{broadcast}/{track}` | Creates and publishes the track, so subscribers can wait on it: `201`, or `204` when it exists. |
+| `POST /tracks/{broadcast}/{track}` | Body: one JSON value. `201` once the record is committed; `404` when the track doesn't exist, since a record never creates its track. |
+| `GET /tracks/{broadcast}/{track}` | The newest records, oldest first, or those before `?before=<group>`; `?limit=` up to 200 (default 50). The answer's `before` is the cursor for the next older page. |
+| `DELETE /tracks/{broadcast}/{track}?group=<group>` | Redacts a record: publishes `{"redacts": "<group>"}`, then deletes the payload. `201`, or `204` if already redacted. A redacted record keeps its `group` and `wallclock`, with `"redacted": true`. |
+
+- Each record is stored and sent as `{"sender": …, "payload": …}`; one whose credential names
+  no sender has no `sender`.
+- **`Idempotency-Key`**: a retry with the same key is answered as the first was and stores
+  nothing. A track remembers its 1024 latest keys, in memory only.
+- **Rate limits:** `FUNNEL_SENDER_LIMIT` (default `1,5`: one record per second, bursts of five,
+  per sender and track) and `FUNNEL_TRACK_LIMIT` (`20,40`, all senders together). Past either,
+  `429` with `Retry-After`. `0` or `off` removes a limit.
+
+## Credentials
+
+With `QUMO_AUTH_KEYS`, every request carries a qumo token as `Authorization: Bearer`, verified
+against the relay's key set, and each action needs its own pattern
+([Tokens and tickets](/tokens/#what-a-token-grants)):
+
+- **`create`** for `PUT`. It is for your app, which decides which tracks a broadcast has; a
+  `publish` pattern creates nothing here.
+- **`post`** for `POST`. The record's sender is the token's `sub`, whatever the payload says.
+  A `post` pattern never publishes through a relay, and a `publish` one never posts, so a
+  sender's credential can't publish into the relay directly.
+- **`subscribe`** for `GET`, as for a relay's FETCH.
+- **`redact`** for `DELETE`. The redaction carries the token's `sub` and is visible to every
+  subscriber, so sign moderators' credentials without `sub` to keep them anonymous. Senders
+  can't redact with `post`: an app that lets them remove their own records checks and redacts
+  with a credential it keeps.
+
+```json
+{"root": "/room/", "sub": "alice",
+ "post": ["/123/comments"], "subscribe": ["/"],
+ "iat": 1791370000, "nbf": 1791370000, "exp": 1791370600}
+```
+
+posts as `alice` into the tracks of `/room/123/comments` and reads every broadcast beneath
+`/room/`; `"post": ["/{room}/comments"]` would post into every room's comments. A token is
+checked on every request, so it stops working when it expires or its key leaves the set. A
+key paused for publishing creates no track, and its tokens still post, read and redact. A
+missing or invalid token gets `401`, one that doesn't cover the broadcast `403`.
+
+## Publishing through a relay
+
+With `RELAY_URL`, the funnel dials the relay as a client and announces its broadcasts; the
+relay subscribes when its subscribers do. With `RELAY_SIGNING_KEY` and `RELAY_PUBLISH`
+(`/room/`), it signs a credential for every session granting `publish` beneath
+`RELAY_PUBLISH`, from a key the relay's key set trusts (ideally confined with `-prefix`), and
+renews it on the session. Tracks can then be created only beneath `RELAY_PUBLISH`: a `PUT`
+elsewhere, or at `RELAY_PUBLISH` itself, gets `403`. A `?jwt=` in `RELAY_URL` can't be
+renewed, so the session publishes nothing after its hour.
+
+When a session ends, the funnel dials again after two seconds and announces anew.
+
+## What a subscriber receives
+
+Each record is one group holding one frame, sent after it is committed, in commit order. A new
+subscriber starts at the latest record. A track is reachable once created, by a `PUT` or its
+first record; any other track name of the broadcast is refused as not found. At startup the
+funnel publishes every track it recorded before, with its latest record, so subscribers reach
+them across a restart.
+
+## Limits
+
+- **Plain HTTP.** The HTTP listener doesn't terminate TLS; put it behind something that does,
+  since credentials travel in its requests.
+- **Memory is not bounded** without `LEDGER_URI`: use that only for development.
+- **One process per track.** Two funnels recording into the same track are not coordinated.
+- **Idempotency keys don't survive a restart.**
+- **A quiet track answers late:** a subscription to a track with no record yet is answered
+  when the first record arrives.
+- **Not for HLS:** records carry no duration, which [`qumo hls`](/hls/) needs.
+
+## Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `FUNNEL_ADDR` | `:8090` | HTTP listener for records and history. |
+| `FUNNEL_SENDER_LIMIT`, `FUNNEL_TRACK_LIMIT` | `1,5`, `20,40` | `RATE,BURST`; `0` or `off` for none. |
+| `RELAY_URL` | unset | The relay to publish through (`https://…` or `moqt://…`). |
+| `RELAY_SIGNING_KEY`, `RELAY_PUBLISH` | unset | Set together: sign and renew a credential publishing beneath `RELAY_PUBLISH`. |
+| `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay, or skip verification (development). |
+| `FUNNEL_SERVE_ADDR` | `:4433` without `RELAY_URL`, none with it | MoQ listener for subscribers that dial the funnel directly. |
+| `LEDGER_URI` | memory | `file:///var/lib/qumo` (or `file:ledger`, relative); `postgres://user@host:26257/qumo` (table `ledger_objects`, or `?table=`), PostgreSQL or CockroachDB; `s3://bucket/prefix?region=…`, with `&endpoint=http://host:9000` for S3-compatible services and credentials from `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`. A bare path is an error. |
+| `CERT_FILE`, `KEY_FILE` | `certs/server.crt`, `certs/server.key` | Certificate of the funnel's own MoQ listener. |
+| `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to call the HTTP API from a browser and open WebTransport. |
+| `QUMO_AUTH_KEYS` | unset | Key set for every request; unset accepts all, with no sender. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
