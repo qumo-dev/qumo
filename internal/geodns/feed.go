@@ -26,7 +26,7 @@ const maxFeedBytes = 1 << 20
 // since it would take every relay out of DNS on the word of one response.
 var errNoRegion = errors.New("geodns: the feed names no region with a usable address")
 
-// feedBody is the feed's wire form ("The feed" in docs/site/content/en/docs/cli/dns.md):
+// feedBody is the feed's wire form ("The feed" in docs/src/content/docs/dns.mdx):
 //
 //	{"regions": [{"region": "a", "lat": 35.7, "lon": 139.7, "addrs": ["192.0.2.1"]}],
 //	 "published_at": "2026-01-01T00:00:00Z"}

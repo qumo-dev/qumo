@@ -6,7 +6,7 @@ frame pool.
 
 This file covers the package internals. For production configuration (env vars,
 TLS, peer/mTLS), see [`relay-config.example.env`](../../relay-config.example.env)
-and [docs/site/content/en/docs/deployment/tls.md](../../docs/site/content/en/docs/deployment/tls.md).
+and [docs/src/content/docs/tls.mdx](../../docs/src/content/docs/tls.mdx) and [peers.mdx](../../docs/src/content/docs/peers.mdx).
 For the top-level feature list, see [`README.md`](../../README.md).
 
 ## Core Components

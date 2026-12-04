@@ -85,8 +85,8 @@ Configuration is via environment variables; see `relay-config.example.env`.
 
 ## Documentation & where to look
 
-- **TLS & client verification** — [docs/site/content/en/docs/deployment/tls.md](docs/site/content/en/docs/deployment/tls.md); in short, servers present TLS from `CERT_FILE`/`KEY_FILE`, clients verify by default, and `qumo hls` verifies against the system roots (trust a specific cert with `RELAY_CA_FILE`, or use `RELAY_TLS_INSECURE=true` for a self-signed dev relay).
-- **Relay peers / mutual TLS** — same [deployment/tls.md](docs/site/content/en/docs/deployment/tls.md) doc; relays authenticate via a relay CA (`CA_FILE`, `PEER_CERT_FILE`, `PEER_KEY_FILE`), separate from the public certificate they serve browsers.
+- **TLS & client verification** — [docs/src/content/docs/tls.mdx](docs/src/content/docs/tls.mdx); in short, servers present TLS from `CERT_FILE`/`KEY_FILE`, clients verify by default, and `qumo hls` verifies against the system roots (trust a specific cert with `RELAY_CA_FILE`, or use `RELAY_TLS_INSECURE=true` for a self-signed dev relay).
+- **Relay peers / mutual TLS** — [docs/src/content/docs/peers.mdx](docs/src/content/docs/peers.mdx#peer-certificates); relays authenticate via a relay CA (`CA_FILE`, `PEER_CERT_FILE`, `PEER_KEY_FILE`), separate from the public certificate they serve browsers.
 - **Docker** — [docker/README.md](docker/README.md).
 - **Relay implementation** — [internal/relay/README.md](internal/relay/README.md).
 - **Build system (Mage)** — [magefiles/README.md](magefiles/README.md).

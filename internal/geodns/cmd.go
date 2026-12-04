@@ -91,7 +91,7 @@ type config struct {
 //	QUMO_DNS_ZONE           - the zone this server is authoritative for, e.g. "geo.example.com" (required)
 //	QUMO_DNS_NAME           - the name answered with addresses, in the zone (default: the zone itself)
 //	QUMO_DNS_NAMESERVERS    - the zone's name servers, comma-separated host names, as delegated (required)
-//	QUMO_DNS_FEED_URL       - where the regions and their addresses are read (required; the feed in docs/site/content/en/docs/cli/dns.md)
+//	QUMO_DNS_FEED_URL       - where the regions and their addresses are read (required; the feed in docs/src/content/docs/dns.mdx)
 //	QUMO_DNS_FEED_TOKEN     - bearer token sent to the feed (default: none)
 //	PEER_CERT_FILE, PEER_KEY_FILE - the node relay's peer certificate and key, to sign each feed request with, re-read every minute (both or neither; default: none, unsigned)
 //	QUMO_DNS_FEED_INTERVAL  - how often the feed is read (default: "15s")

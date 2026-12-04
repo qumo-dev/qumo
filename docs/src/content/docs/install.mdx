@@ -3,16 +3,18 @@ title: "Install"
 description: "Install qumo with the install script, go install, a release archive or Docker, and keep it up to date."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
+import { Code, Tabs, TabItem } from "@astrojs/starlight/components";
+import { url as siteUrl } from "../../components/url";
+
+{/* The installers are served by this site, so the commands follow the site's URL. */}
+export const served = (path) => new URL(siteUrl(path), import.meta.env.SITE).href;
 
 qumo is a single static binary.
 
 <Tabs>
 <TabItem label="Linux / macOS">
 
-```sh
-curl -fsSL https://qumo-dev.github.io/qumo/install.sh | sh
-```
+<Code code={`curl -fsSL ${served("/install.sh")} | sh`} lang="sh" />
 
 The script picks the archive for your OS and CPU, checks its SHA-256 against the release's
 `checksums.txt`, installs to `~/.qumo/bin`, and tells you how to add that to your `PATH`. The
@@ -21,9 +23,7 @@ same script is at `https://raw.githubusercontent.com/qumo-dev/qumo/main/install.
 </TabItem>
 <TabItem label="Windows">
 
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://qumo-dev.github.io/qumo/install.ps1 | iex"
-```
+<Code code={`powershell -ExecutionPolicy ByPass -c "irm ${served("/install.ps1")} | iex"`} lang="powershell" />
 
 Downloads the binary for x64 or ARM64, checks its SHA-256, installs it to `~/.qumo/bin` and
 adds that to your user `PATH`. The same script is at
