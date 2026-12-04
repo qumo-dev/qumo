@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.23.261204] - 2026-12-04
+
 ### Added
 
 - **Relay-wide latency and packet-loss gauges (`internal/relay`).** Added unlabelled `qumo_relay_session_rtt_p95_seconds` and `qumo_relay_conn_packet_loss_ratio` gauges (`NaN` while no active session or native-QUIC connection reports a sample), so fleet telemetry can track relay RTT and packet loss without per-address `remote` series.
