@@ -1,0 +1,52 @@
+---
+title: "Load testing a relay"
+description: "Find a relay's session ceiling with qumo loadgen: one trickle publisher, N subscribers, and the relay's own cost per session."
+---
+
+`qumo loadgen` measures how many sessions a relay holds and what each one costs it. It is only
+a client: it dials a relay running elsewhere and never starts one, because load clients in the
+relay's process spend the CPU on their own QUIC handshakes and measure themselves instead.
+
+## Run it
+
+Start the publisher, and leave it running:
+
+```sh
+qumo loadgen publish --relay 127.0.0.1:4433 --ca certs/server.crt
+```
+
+Then, in another shell, offer N subscriber sessions:
+
+```sh
+qumo loadgen subscribe --relay 127.0.0.1:4433 --ca certs/server.crt --hold 5s 50
+```
+
+```text
+loadgen subscribe → relay 127.0.0.1:4433 (path /bench/carry)
+  offered sessions : 50
+  connected        : 50
+  receiving        : 50
+  relay Δgoroutines: 384 (7.7/session)
+  relay ΔRSS       : 13.1 MB (267.8 KB/session)
+  relay sessions   : 51 active (relay-reported)
+  e2e latency      : p50 1.1ms  p95 2.3ms  p99 2.6ms  (100 samples)
+  verdict          : HOLDS
+```
+
+`HOLDS` means the relay carried every offered session for the whole hold. Raise N until it
+doesn't to find the ceiling. The per-session figures come from the relay's own `/metrics`,
+scraped before and after.
+
+- **Trust:** `--ca` is the relay's certificate or CA, or `--insecure` for a self-signed dev
+  relay; one of the two is required.
+- **Auth on:** give `--relay` a URL with a credential, `moqt://host:4433/?jwt=…`. Only the
+  host and port are logged.
+- **Sweeps:** `subscribe --results <dir>` appends a JSON line per run, for scripting a series
+  of runs at rising N.
+- `--path`, `--track`, `--gps` and `--size` shape the published track, and `--keepalive` and
+  `--idle-timeout` the QUIC sessions; on the command line they win over the `QUIC_*`
+  variables. `qumo loadgen <subcommand> -h` lists every flag.
+
+The relay's [metrics](/observability/#metrics) and [`qumo doctor`](/observability/#qumo-doctor)
+help read the result; `RELAY_GOGC` is the usual lever once the ceiling is GC
+([Configuration](/configuration/#capacity)).

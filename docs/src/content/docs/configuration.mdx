@@ -1,0 +1,84 @@
+---
+title: "Configuration"
+description: "Every environment variable qumo relay reads, with defaults and caveats, plus the QUIC settings shared by every command."
+---
+
+`qumo relay` is configured by environment variables, apart from the `--role` label; there is
+no config file. This page lists them with what their names don't say. The ingest, egress and
+other commands have their tables on their own pages: [ingest](/ingest/#configuration),
+[hls](/hls/#configuration), [abr](/abr/#configuration), [funnel](/funnel/#configuration),
+[dns](/dns/#configuration). `relay-config.example.env` in the repository is a commented
+starting point.
+
+## Server
+
+| Variable | Default | Notes |
+|---|---|---|
+| `RELAY_ADDR` | `:4433` | UDP for QUIC and WebTransport, TCP for WebSocket and the HTTP endpoints. Binds IPv4 and IPv6, so `localhost` works where it resolves to `::1`. |
+| `CERT_FILE`, `KEY_FILE` | `certs/server.crt`, `certs/server.key` | Required; re-read about once a minute ([renewal](/tls/#certificate-renewal)). |
+| `RELAY_NAME` | `relay-<hostname>` | The node's name in logs and the banner. |
+| `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to open WebTransport and WebSocket sessions, comma-separated; `*` for any, `same-host` for any port on the request's host. Unset: same-origin and clients that send no `Origin`. |
+| `GOAWAY_REDIRECT_URI` | unset | At shutdown, tells clients and peers a successor relay. |
+| `WS_PORT` | `RELAY_ADDR`'s port | TCP port for WebSocket with TLS; `0` for plain HTTP behind a TLS proxy ([WebSocket fallback](/relay/#websocket-fallback)). |
+| `WS_ENABLE` | `1` | `0` takes no WebSocket upgrades. |
+
+## Peers
+
+| Variable | Default | Notes |
+|---|---|---|
+| `PEERS` | unset | Relays to dial, comma-separated: `ip:port`, `host:port` (every address), or an SRV name without a port; names re-resolved every 30 s ([Connecting relays](/peers/#how-peers-entries-resolve)). Needs the three below. |
+| `CA_FILE` | unset | The relay CA. A native-QUIC session whose client certificate it verifies, with the peering name, is a peer: no credential, no checks. |
+| `PEER_CERT_FILE`, `PEER_KEY_FILE` | unset | This relay's peer identity, issued by `CA_FILE` for `peer.qumo.internal`; set together, only with `CA_FILE` ([Peer certificates](/peers/#peer-certificates)). |
+
+## Session auth
+
+| Variable | Default | Notes |
+|---|---|---|
+| `QUMO_AUTH_KEYS` | unset: auth off | The key set: a file, or an `https://` URL refreshed every 30 s ([Securing a relay](/auth/)). |
+| `QUMO_AUTH_KEYS_CACHE` | unset | File keeping the last downloaded key set, loaded at startup. |
+| `QUMO_RELAY_TOKEN` | unset | Bearer token for the key-set URL and `QUMO_USAGE_URL`. |
+| `QUMO_USAGE_URL` | unset | Where usage is reported; needs a key set ([Usage reports](/usage/)). |
+
+`QUMO_AUTH_URL`, the earlier external auth service, is no longer supported: the relay refuses
+to start while it is set.
+
+## Capacity
+
+| Variable | Default | Notes |
+|---|---|---|
+| `MAX_CLIENT_SESSIONS` | `0` (no limit) | Client sessions at which the relay is full (`qumo_relay_full`), so a control plane that reads it offers the relay last. From 10% above (rounded up) it refuses new client sessions at connect. Peers are never refused. |
+| `MAX_EGRESS_KBPS` | `0` (no limit) | The same for media sent, in kbit/s over 10 s, peers included since they share the line. Set a hub's below an edge's, so a hub busy feeding its edges sends new clients to them. |
+| `MAX_CPU_PERCENT` | `0` (no limit) | The same for the host's busy CPU over 10 s, at most `90`. It bounds what egress doesn't: many small streams (audio) fill the CPU first. It counts the whole host, steal included, and in a container the machine's CPU, not the container's share. Linux only: elsewhere a relay with it set doesn't start. |
+| `GROUP_CACHE_SIZE` | `8` | Completed groups kept per track for late subscribers; more absorbs slower starts at the cost of memory per track. |
+| `MAX_GROUP_BYTES` | `67108864` (64 MiB) | A group past it is aborted and its streams reset (`qumo_relay_groups_aborted_total{reason="limit"}`). Each frame counts at least `FRAME_CAPACITY`. |
+| `FRAME_CAPACITY` | `1500` | Frame buffer size in bytes, about one MTU. |
+| `RELAY_UDP_RCVBUF` | `262144` | `SO_RCVBUF` of the QUIC socket. Raise past about 15,000 sessions arriving in bursts; `0` keeps the OS default. |
+| `RELAY_GOGC` | unset (Go's 100) | GC target. A fan-out relay's goroutine stacks dominate its memory, so GC CPU grows with sessions: `600` to `1600` reached 18,000–20,000 sessions on an 8-core host. `GOGC` wins if set. Don't use `GOMEMLIMIT`: it forces constant GC. |
+
+`qumo doctor` shows what these resolve to ([Monitoring a relay](/observability/#qumo-doctor)).
+
+## QUIC transport
+
+`relay`, `funnel`, `hls`, `abr`, `rtmp`, `rtsp`, `rtsp-push` and `loadgen` read these, for the
+sessions they accept and those they dial (`moqt://` and `https://` alike). Unset, each keeps
+the default shown. A value outside the range described stops the command at startup, naming
+the variable, and each command logs the `QUIC_*` values it found.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `QUIC_INITIAL_PACKET_SIZE` | `1280` | UDP payload a connection starts with, `1200`–`1452`. A `1280`-byte payload is a 1308-byte packet sent unfragmented, which doesn't pass a path with an MTU of 1280 (Tailscale and other tunnels, a minimal IPv6 link): the handshake never completes. Set `1200` there. |
+| `QUIC_PMTUD` | `on` | `off` keeps packets at the initial size for the connection's life. |
+| `QUIC_KEEPALIVE` | `10s` in the relay; none elsewhere | At most half of `QUIC_IDLE_TIMEOUT`; `0` sends none. Also pings WebSocket sessions, which a proxy might otherwise close while idle. |
+| `QUIC_IDLE_TIMEOUT` | `60s` in the relay; `30s` elsewhere | A silent connection is closed. `0` is refused; a peer may announce a shorter one. |
+| `QUIC_HANDSHAKE_IDLE_TIMEOUT` | `5s` | |
+| `QUIC_STREAM_RECEIVE_WINDOW`, `QUIC_MAX_STREAM_RECEIVE_WINDOW` | `524288`, `6291456` | Per-stream flow-control window, initial and maximum, in bytes. |
+| `QUIC_CONNECTION_RECEIVE_WINDOW`, `QUIC_MAX_CONNECTION_RECEIVE_WINDOW` | `786432`, `15728640` | Per-connection window, initial and maximum. |
+
+`loadgen`'s `--keepalive` and `--idle-timeout` flags win over the variables. The number of
+streams a peer may open is deliberately not a setting: the relay relies on it as backpressure.
+
+## Profiling
+
+| Variable | Default | Notes |
+|---|---|---|
+| `RELAY_PPROF` | unset | Any non-empty value, `0` included, serves `/debug/pprof/` ([pprof](/observability/#pprof)). |

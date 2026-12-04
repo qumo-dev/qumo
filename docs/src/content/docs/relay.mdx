@@ -1,0 +1,147 @@
+---
+title: "Running a relay"
+description: "Start qumo relay with a certificate, check it, configure it through environment variables, and run it in a container."
+---
+
+`qumo relay` accepts publishers and subscribers over WebTransport, WebSocket and native QUIC
+on one port, and forwards each broadcast from its publisher to every subscriber. A relay
+subscribes to a track once, however many subscribers want it.
+
+## Start it
+
+The relay needs a TLS certificate before it binds: `CERT_FILE` and `KEY_FILE`, by default
+`certs/server.crt` and `certs/server.key`. For local work,
+[mkcert](https://github.com/FiloSottile/mkcert) makes one your browser trusts:
+
+```sh
+mkcert -install
+mkcert -cert-file certs/server.crt -key-file certs/server.key localhost 127.0.0.1 ::1
+qumo relay
+```
+
+```text
+	Host    : :4433
+	Node ID : relay-myhost
+	/       : WebTransport endpoint
+	/       : WebSocket (QMux) endpoint, with TLS on the same TCP port
+	/health : health probe
+	/metrics: Prometheus metrics
+	Peering : off (no CA_FILE)
+	Auth    : off (no QUMO_AUTH_KEYS): every session is admitted unchecked
+```
+
+Clients connect to `https://localhost:4433/` (WebTransport or WebSocket) or
+`moqt://localhost:4433/` (native QUIC). Check it over plain HTTP on the same port:
+
+```sh
+curl http://localhost:4433/health
+```
+
+In production, use a certificate for the relay's public name (Let's Encrypt, your CA). The
+relay re-reads it about once a minute, so a renewed one needs no restart
+([Certificate renewal](/tls/#certificate-renewal)).
+
+:::caution[Auth is off until you turn it on]
+Without `QUMO_AUTH_KEYS` the relay admits every session, as the banner says: right for
+local work, wrong for a public relay. See [Securing a relay](/auth/).
+:::
+
+## Configure it
+
+Apart from `--role`, the relay is configured entirely by environment variables; there is no
+config file. Set them inline, from an env file, with systemd's `EnvironmentFile=`, or with
+Docker's `--env-file`:
+
+```sh
+RELAY_NAME=relay-tokyo RELAY_ADDR=:4433 qumo relay
+set -a && . ./relay.env && set +a && qumo relay
+```
+
+[Configuration](/configuration/) lists every variable. `--role hub` or `--role edge` only
+labels the node in its logs; it changes nothing about what the relay does or dials.
+
+**Open the port for UDP and TCP.** `RELAY_ADDR`'s UDP port carries QUIC and WebTransport. Its
+TCP port carries the WebSocket fallback (TLS) and `/health`, `/routes` and `/metrics` (plain
+HTTP), told apart by each connection's first byte.
+
+**Browser pages on another origin** need `CORS_ALLOWED_ORIGINS`: the relay accepts
+WebTransport and WebSocket sessions only from its own origin and from clients that send no
+`Origin` until you list them (`*` for any, `same-host` for any port on the relay's host).
+
+## WebSocket fallback
+
+WebTransport stalls on WebKit after about 7,600 streams or 16 MB
+([WebKit bug 319818](https://bugs.webkit.org/show_bug.cgi?id=319818)), and every browser on
+iOS is WebKit. So the relay also takes WebSocket upgrades on `/` and serves them as MoQ
+sessions over [QMux](https://www.ietf.org/archive/id/draft-ietf-quic-qmux-02.html), on by
+default. The application chooses the transport; `@qumo/moq` does not switch by itself:
+
+```ts
+import { connect, isWebKit } from "@qumo/moq";
+
+const transport = isWebKit(navigator.userAgent) ? "websocket" : "webtransport";
+const session = await connect("https://relay.example.com:4433/…", { transport });
+```
+
+`https://relay.example.com:4433/…` is then dialed as `wss://relay.example.com:4433/…`.
+
+- **Admitted the same.** A WebSocket session takes the same paths, the same `?jwt=`
+  credential, the same grant and the same checks as a WebTransport one, and sessions on every
+  transport share tracks.
+- **A refusal comes in the session.** Browsers hide a failed handshake's HTTP status, so the
+  relay completes the upgrade and closes the session at once with MoQ `Unauthorized` and the
+  reason `refused` (credential not accepted) or `unavailable` (could not be checked just now).
+- **Its own port, or none.** `WS_PORT` moves the TLS side to another TCP port; tell clients
+  with `@qumo/moq`'s `webSocketURL` option, or they find nothing at the relay's address.
+  `WS_PORT=0` serves upgrades in plain HTTP only, for a proxy that terminates TLS; the relay
+  reads no forwarding header, so it then sees the proxy's address for every such session.
+  `WS_ENABLE=0` turns WebSocket off.
+- **One TCP connection.** A lost segment delays every stream behind it, and there are no
+  datagrams; groups that carry several frames cost less than one group per audio frame.
+- `CORS_ALLOWED_ORIGINS` is the only origin check WebSocket gets: browsers don't apply CORS
+  to it.
+
+## In a container
+
+Multi-arch images are published to `ghcr.io/qumo-dev/qumo`; the binary is the entrypoint and
+the working directory is `/app`, so the default certificate paths are `/app/certs/…`:
+
+```sh
+docker run -d --name qumo-relay \
+  -p 4433:4433/udp -p 4433:4433/tcp \
+  -v "$PWD/certs:/app/certs:ro" \
+  -e RELAY_NAME=relay-1 \
+  ghcr.io/qumo-dev/qumo:latest relay
+```
+
+```yaml title="docker-compose.yml"
+services:
+  relay:
+    image: ghcr.io/qumo-dev/qumo:latest
+    command: ["relay"]
+    ports:
+      - "4433:4433/udp"
+      - "4433:4433/tcp"
+    environment:
+      RELAY_NAME: relay-1
+    volumes:
+      - ./certs:/app/certs:ro
+```
+
+For several relays that peer, every service runs the same image with its own `RELAY_NAME`,
+`PEERS` and peer certificate: see [Connecting relays](/peers/).
+
+## Capacity
+
+A relay can say it is **full** before it is overloaded, so that whatever places clients
+offers it last: set `MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS` or `MAX_CPU_PERCENT`. At the
+value the relay reports `qumo_relay_full`; from 10% above it, it refuses new client sessions
+at connect. Peers are never refused. On a big host past about 15,000 sessions, raise
+`RELAY_GOGC`. [Configuration](/configuration/#capacity) has the details, and
+[`qumo doctor`](/observability/#qumo-doctor) shows what a setting resolves to.
+
+## Stopping
+
+On SIGINT or SIGTERM the relay closes its sessions and shuts down. Peer relays dial it again
+as soon as it returns; clients reconnect on their own. `GOAWAY_REDIRECT_URI` additionally
+tells clients and peers a successor relay to move to as it shuts down.

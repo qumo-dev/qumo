@@ -1,0 +1,153 @@
+---
+title: "Securing a relay"
+description: "Turn on session auth: a signing key for your app, a key set for the relay, tokens per client, and what the relay does with them."
+---
+
+With a key set, the relay admits only sessions that present a token your app signed, and
+lets each do only what its token grants. The relay verifies tokens itself, against the public
+keys in the key set; no other service is involved. Your app keeps the one decision that is
+really yours: **who may publish or watch what**, which it states by what it signs.
+
+## 1. Make a signing key
+
+```sh
+qumo auth keygen
+```
+
+This writes the private key, `signing-key.jwk` (an Ed25519 JWK, for your app's server only),
+and the public key set, `keys.json` (for the relay). It prints the key's `kid` and the roots
+it may sign. It never overwrites a file, since replacing a key invalidates every token signed
+with it; on a terminal it asks before writing, and `-yes` skips the question.
+
+- **`-prefix /acme/app/`** confines the key to a directory: every token it signs must be
+  rooted at or beneath it, so one tenant's key grants nothing of another's. Unset, the key
+  covers everything.
+- **`-opt-ins hls,abr`** lets a confined key also sign for its prefix's mirror under `/.hls/`
+  and `/.abr/`, the opt-ins of [HLS](/hls/#opting-in-with-auth-on) and [ABR](/abr/#opting-in).
+- `-out` and `-keys` choose the two files' paths.
+
+## 2. Give the relay the key set
+
+```sh
+QUMO_AUTH_KEYS=keys.json qumo relay
+```
+
+`QUMO_AUTH_KEYS` is a file path (re-read when it changes) or an `https://` URL, downloaded
+about every 30 s with `If-None-Match` (`http://` only on a loopback host). A server that keeps
+several apps' keys serves them as one set, written with Go's `token.MarshalKeySet`.
+
+- **Removing a key cuts its sessions off.** Live sessions are re-checked every 30 s, and a
+  session whose key has left the set ends with MoQ `Unauthorized`: within about a minute at
+  worst.
+- **A set that can't be refreshed** is kept and logged; after 6 hours without a refresh the
+  relay admits no new sessions, while live ones continue. Before its first load it admits
+  nothing, and an unreadable key set *file* stops it at startup.
+- **`QUMO_AUTH_KEYS_CACHE`** keeps the last downloaded set in a file and loads it at startup,
+  so a relay that restarts while the URL is unreachable still has its keys. Its age counts
+  toward the 6 hours.
+- **`QUMO_RELAY_TOKEN`** is sent as a bearer token to the key-set URL (and to
+  `QUMO_USAGE_URL`, where the relay reports each verified session's traffic: see
+  [Usage reports](/usage/)).
+
+Besides the standard JWK members, the relay reads three on each key:
+
+```json
+{"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…",
+           "prefix": "/acme/app/", "optIns": ["hls"], "pause": ["publish"]}]}
+```
+
+- **`prefix`** and **`optIns`** are what `-prefix` and `-opt-ins` wrote. A control plane that
+  sells HLS or ABR adds the opt-in while the tenant pays and removes it when it stops; the
+  relay refuses new opt-in tokens within 30 s and ends those on air at the next check.
+- **`"pause": ["publish"]`** stops new publishers under the key, for example while its owner
+  is over a limit: no new session or ticket that may publish, and no funnel track created.
+  Viewers still connect and live sessions continue, including publishers that renew. To end
+  live sessions, remove the key. `publish` is the only thing a key can pause, and any other
+  entry makes the set invalid, so a misspelled entry can't leave a key unpaused. A misspelled
+  member *name* (`"paused"`) is ignored, as JWK prescribes, and pauses nothing. The earlier
+  `"publish": false` is no longer read.
+
+## 3. Sign a token per client
+
+In your app, after it has decided what this user may do, sign with
+[`github.com/qumo-dev/qumo/token`](https://pkg.go.dev/github.com/qumo-dev/qumo/token):
+
+```go
+key, err := token.LoadSigningKey("signing-key.jwk") // once, at start
+
+// per client:
+tok, err := token.Sign(key, token.Grant{
+    Root:    "/acme/app/rooms/42/", // at or beneath the key's prefix
+    Subject: "alice",
+    // publish every track of the broadcast /acme/app/rooms/42/alice
+    Publish: []string{"/alice"},
+    // watch every broadcast in the room
+    Subscribe: []string{"/"},
+}, time.Hour)
+```
+
+A token lives an hour at most. Its `root` and patterns are explained in
+[Tokens and tickets](/tokens/); `token.Sign` refuses what the relay would refuse.
+
+While testing, sign one by hand. The token alone goes to stdout, so it can be captured; what
+it grants goes to stderr:
+
+```sh
+T=$(qumo auth token -root /acme/app/rooms/42/ -sub alice -publish /alice -subscribe /)
+```
+
+`-publish`, `-subscribe`, `-create`, `-post` and `-redact` may each be repeated; `-ttl` is at
+most `1h`; `-key` defaults to `signing-key.jwk`.
+
+## 4. Connect with it
+
+The client puts the token in the relay URL, `https://relay:4433/…?jwt=<token>` over
+WebTransport or WebSocket, or `moqt://relay:4433/…?jwt=<token>` over native QUIC. Or it
+connects with none and presents tokens on the session's Auth Stream as
+[tickets](/tokens/#tickets).
+
+The relay admits a session when the token is EdDSA-signed by a key in the set, carries no
+`crit` header, holds a `root` with patterns (or a [`path_auth`](/tokens/#path_auth-tokens)),
+lies at or beneath its key's `prefix`, and is within its times (60 s leeway, a lifetime of an
+hour at most). A claim the relay doesn't know refuses the token, so a misspelled action never
+passes as granting less.
+
+## What a session may do
+
+- **Announcements** are routed only when a `publish` pattern of a grant in force matches the
+  broadcast; others are dropped.
+- **Subscriptions, track info and fetches** are served only when a `subscribe` pattern
+  matches; others are answered `UNAUTHORIZED`.
+- **Listing announcements** is allowed within the root of a grant in force; another prefix's
+  announce stream is reset with `UNAUTHORIZED`.
+- **Refusals at connect:** a WebTransport client gets `401` for a credential that can't be
+  accepted, `403` for a valid one that may not do what it asks, `503` while the relay has no
+  usable key set. A native-QUIC session is closed with `Unauthorized`; a WebSocket session,
+  [in the session](/relay/#websocket-fallback).
+- **Relay peers** carry no credential and are never checked.
+
+## Tokens expire, sessions don't
+
+A token is checked when it is presented, and **its grant lasts until its `exp`**. The session
+outlives the grant: once it lapses the session may do nothing more until a fresh token
+presented on its Auth Stream grants it again. So a client keeps its session, and its audio,
+across any number of short-lived tokens without reconnecting.
+
+- **Your app ends access** by not issuing the next token.
+- **The key set ends sessions**: a key that leaves the set ends every session it admitted at
+  the next re-check.
+- **A long-lived publisher renews**: it presents a fresh token before the one in force
+  expires. qumo's funnel, HLS egress, ABR transcoder and ingest commands do this themselves
+  when given a signing key (`RELAY_SIGNING_KEY`); a token fixed in their `RELAY_URL` grants
+  for its hour alone.
+- **CAT's `moqt-reval` is refused**: the relay takes fresh tokens on the Auth Stream instead.
+
+## Metrics
+
+- `qumo_relay_auth_requests_total{event,result}`: `event` is `connect`, `revalidate` or `end`;
+  `result` is `admitted`, `refused`, `error`, `busy` (an anonymous session over the limit of
+  1024) or `unchecked` (auth off), and `ok` or `error` for an `end`.
+- `qumo_relay_tickets_total{result}`: `granted`, `refused`, `revoked`, `expired`,
+  `superseded`, `error`, `not_supported`.
+- `qumo_relay_sessions_ended_total{reason}`: `refused` (its key left the set) and
+  `no_credential` (an anonymous session that held no grant for 10 s).

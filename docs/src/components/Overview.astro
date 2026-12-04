@@ -1,0 +1,290 @@
+---
+// The overview page's body, in the home page's style since the page is a map,
+// not a reference. The commands are grouped in
+// columns, each a link with one line on what it does.
+import { Icon } from "@astrojs/starlight/components";
+import { url } from "./url";
+
+const groups = [
+  {
+    title: "Relay",
+    commands: [
+      { name: "relay", body: "The MoQ relay: clients over WebTransport, WebSocket or QUIC, and peer relays.", href: "/relay/" },
+      { name: "auth", body: "Signing keys and test tokens for a relay that checks credentials.", href: "/auth/" },
+      { name: "dns", body: "Authoritative GeoDNS: one hostname, the nearest region's relays.", href: "/dns/" },
+      { name: "doctor", body: "Explains the effective GC target and capacity limits; read-only.", href: "/observability/#qumo-doctor" },
+      { name: "loadgen", body: "Drives subscriber and publisher load against a running relay.", href: "/loadgen/" },
+    ],
+  },
+  {
+    title: "Media in and out",
+    commands: [
+      { name: "rtmp", body: "RTMP ingest, for OBS and other encoders.", href: "/ingest/" },
+      { name: "rtsp-push", body: "RTSP push ingest (ANNOUNCE/RECORD).", href: "/ingest/#rtsp-push" },
+      { name: "rtsp", body: "Pulls an RTSP source, such as an IP camera.", href: "/ingest/#rtsp-pull" },
+      { name: "hls", body: "Serves broadcasts as HLS and DASH.", href: "/hls/" },
+      { name: "abr", body: "Transcodes broadcasts into an adaptive-bitrate ladder (ffmpeg).", href: "/abr/" },
+      { name: "funnel", body: "Gathers many HTTP senders into one MoQ track: chat, reactions.", href: "/funnel/" },
+    ],
+  },
+  {
+    title: "Everything else",
+    commands: [
+      { name: "playground", body: "A local relay and web UI at http://127.0.0.1:8080.", href: "/playground/" },
+      { name: "update", body: "Replaces the binary with the latest release.", href: "/install/#updating" },
+      { name: "version", body: "Prints the version, commit and build date.", href: "/install/#verify" },
+    ],
+  },
+];
+
+const starts = [
+  { icon: "rocket", title: "See it work", body: "Publish from a browser tab and watch in another.", href: "/playground/" },
+  { icon: "seti:config", title: "Run a relay", body: "A certificate, a few variables, and qumo relay.", href: "/relay/" },
+  { icon: "random", title: "Build a mesh", body: "Relays that dial each other and share broadcasts.", href: "/peers/" },
+  { icon: "approve-check", title: "Lock it down", body: "Tokens your app signs, verified by the relay.", href: "/auth/" },
+];
+---
+
+<div class="overview not-content">
+  <p class="lead">
+    <code>qumo</code> is a Media over QUIC (MoQ) relay built on{" "}
+    <a href="https://github.com/qumo-dev/gomoqt">gomoqt</a>, in one binary with the ingest and
+    egress servers around it. Today it is based on{" "}
+    <a href="https://www.ietf.org/archive/id/draft-lcurley-moq-lite-06.html">MoQ Lite</a>.
+    Publishers and subscribers connect to a relay; relays connect to each other and relay
+    one another's broadcasts. It is one static binary for Linux, macOS and Windows:{" "}
+    <a href={url("/install/")}>install it</a>.
+  </p>
+
+  <section class="group" id="commands">
+    <div class="group-head">
+      <h2>Commands</h2>
+      <p>
+        The servers are configured through environment variables (<a
+          href={url("/configuration/")}>Configuration</a>); <code>qumo</code> alone lists the
+        commands.
+      </p>
+    </div>
+    <div class="cmd-groups">
+      {
+        groups.map((g) => (
+          <div class="cmd-group">
+            <div class="subhead">{g.title}</div>
+            {g.commands.map((c) => (
+              <a class="cmd" href={url(c.href)}>
+                <code class="name">qumo {c.name}</code>
+                <span class="desc">{c.body}</span>
+              </a>
+            ))}
+          </div>
+        ))
+      }
+    </div>
+  </section>
+
+  <section class="group">
+    <div class="group-head">
+      <h2>How it fits</h2>
+    </div>
+    <div class="flow">
+      <div class="node">
+        <strong>Publisher</strong><span>browser, OBS</span>
+      </div>
+      <div class="edge">MoQ, RTMP</div>
+      <div class="node accent">
+        <strong>qumo relay</strong><span>edge</span>
+      </div>
+      <div class="edge">peers</div>
+      <div class="node accent">
+        <strong>qumo relay</strong><span>peer</span>
+      </div>
+      <div class="edge">MoQ · HLS</div>
+      <div class="node">
+        <strong>Subscribers</strong><span>browsers, players</span>
+      </div>
+    </div>
+    <p class="note">
+      A relay subscribes upstream once per track and fans it out to every subscriber. RTMP and RTSP
+      reach it through <code>qumo rtmp</code> and <code>qumo rtsp</code>, which publish as MoQ;
+      HLS players are served by <code>qumo hls</code>, which subscribes like any client.
+    </p>
+  </section>
+
+  <section class="group">
+    <div class="group-head">
+      <h2>Where to start</h2>
+    </div>
+    <div class="cards">
+      {
+        starts.map((s) => (
+          <a class="card start" href={url(s.href)}>
+            <span class="icon"><Icon name={s.icon} size="1.25rem" /></span>
+            <h3>{s.title}</h3>
+            <p>{s.body}</p>
+          </a>
+        ))
+      }
+    </div>
+  </section>
+</div>
+
+<style>
+  .lead {
+    font-size: var(--sl-text-xl);
+    line-height: 1.6;
+    color: var(--sl-color-gray-2);
+  }
+  .lead a,
+  .group-head a,
+  .note a {
+    color: var(--sl-color-accent);
+  }
+  code {
+    font-size: 0.9em;
+  }
+  .group {
+    margin-top: 3.5rem;
+  }
+  .group-head h2 {
+    font-size: var(--sl-text-2xl);
+    font-weight: 700;
+    color: var(--sl-color-white);
+  }
+  .group-head p {
+    margin-top: 0.25rem;
+    margin-bottom: 1rem;
+    color: var(--sl-color-gray-3);
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: 1rem;
+    margin-top: 1rem;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    padding: 1.25rem;
+    border: 1px solid var(--sl-color-gray-6);
+    border-radius: 1rem;
+    color: inherit;
+    text-decoration: none;
+    transition: border-color 0.15s;
+  }
+  .card:hover {
+    border-color: var(--sl-color-accent);
+  }
+  .card h3 {
+    margin: 0;
+    font-size: var(--sl-text-lg);
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .card p {
+    margin-top: 0.5rem;
+    flex: 1;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+    line-height: 1.6;
+  }
+  .cmd-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 1.5rem;
+    margin-top: 1rem;
+  }
+  .cmd-group {
+    display: grid;
+    align-content: start;
+    gap: 0.25rem;
+  }
+  .subhead {
+    margin-bottom: 0.25rem;
+    font-size: var(--sl-text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--sl-color-gray-4);
+  }
+  .cmd {
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: 0.5rem;
+    text-decoration: none;
+  }
+  .cmd:hover {
+    background: var(--sl-color-gray-6);
+  }
+  .name {
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .cmd:hover .name {
+    color: var(--sl-color-accent);
+  }
+  .desc {
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+    line-height: 1.5;
+  }
+  .links {
+    display: flex;
+    gap: 1rem;
+    font-size: var(--sl-text-sm);
+    white-space: nowrap;
+  }
+  .links a {
+    color: var(--sl-color-accent);
+    text-decoration: none;
+  }
+  .start h3 {
+    margin-top: 0.75rem;
+  }
+  .icon {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 0.5rem;
+    border-radius: 0.75rem;
+    color: var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+  }
+  .flow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  .node {
+    display: flex;
+    flex-direction: column;
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.75rem;
+  }
+  .node.accent {
+    border-color: var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+  }
+  .node strong {
+    color: var(--sl-color-white);
+  }
+  .node span {
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+  }
+  .edge {
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+  }
+  .edge::before {
+    content: "⟷ ";
+  }
+  .note {
+    margin-top: 1.25rem;
+    color: var(--sl-color-gray-3);
+    line-height: 1.7;
+  }
+</style>

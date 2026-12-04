@@ -1,11 +1,15 @@
-# Build and deploy the Hugo docs site (docs/site) to GitHub Pages.
+# Build and deploy the Starlight docs site (docs/) to GitHub Pages, under /qumo/.
 name: Deploy docs site to Pages
 
 on:
   push:
     branches: ["main"]
     paths:
-      - "docs/site/**"
+      - "docs/astro.config.mjs"
+      - "docs/package.json"
+      - "docs/package-lock.json"
+      - "docs/public/**"
+      - "docs/src/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -25,43 +29,35 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      HUGO_VERSION: 0.148.2
     steps:
       - name: Checkout
         # SHA: actions/checkout@v6
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup Node
+        # SHA: actions/setup-node@v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          fetch-depth: 0 # fetch all history for .GitInfo and .Lastmod
-      - name: Setup Go
-        # SHA: actions/setup-go@v6
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: "1.27.0"
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
       - name: Setup Pages
         id: pages
         # SHA: actions/configure-pages@v6
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
         with:
           enablement: true # auto-enable Pages in repo settings if not already on
-      - name: Setup Hugo
+      - name: Build with Astro
+        # The site's base defaults to /qumo (astro.config.mjs); the build fails on
+        # a broken internal link or anchor.
         run: |
-          wget -O "${{ runner.temp }}/hugo.deb" "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb" \
-          && sudo dpkg -i "${{ runner.temp }}/hugo.deb"
-      - name: Build with Hugo
-        env:
-          HUGO_ENVIRONMENT: production
-          HUGO_ENV: production
-        run: |
-          cd docs/site
-          hugo \
-            --gc --minify \
-            --baseURL "https://${{ github.repository_owner }}.github.io/qumo/"
+          cd docs
+          npm ci
+          npm run build
       - name: Upload artifact
         # SHA: actions/upload-pages-artifact@v5
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:
-          path: docs/site/public
+          path: docs/dist
 
   deploy:
     environment:

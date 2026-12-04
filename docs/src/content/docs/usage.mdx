@@ -1,0 +1,75 @@
+---
+title: "Usage reports"
+description: "What the relay, ingest and egress servers report to QUMO_USAGE_URL, per key, and how their requests to a control plane are signed."
+---
+
+With `QUMO_USAGE_URL` set (and a key set, `QUMO_AUTH_KEYS`), the relay POSTs a JSON array of
+records to it every 10 s, attributing traffic to the key that admitted it: what a control
+plane bills by. [`github.com/qumo-dev/qumo/usage`](https://pkg.go.dev/github.com/qumo-dev/qumo/usage)
+defines the format, `usage.Record`, for a receiver to decode and check (`Record.Validate`).
+
+```json
+[{"type": "session_open", "session_id": "…", "run": "…", "kid": "…", "ts": "…"},
+ {"type": "usage", "session_id": "…", "run": "…", "kid": "…",
+  "metrics": {"gateway.ingress_bytes": 10162, "gateway.egress_bytes": 9223}, "ts": "…"},
+ {"type": "session_close", "session_id": "…", "run": "…", "kid": "…",
+  "metrics": {"gateway.ingress_bytes": 10438, "gateway.egress_bytes": 9165}, "reason": "closed", "ts": "…"},
+ {"type": "viewers", "run": "…", "kid": "…",
+  "metrics": {"gateway.ingress_bytes": 120, "gateway.egress_bytes": 880412}, "ts": "…"}]
+```
+
+Byte counts are cumulative and from the relay's side (what it received is ingress), so a
+receiver can take a resent record without counting it twice. `run` is new each time a server
+starts, so a restart begins new totals rather than lowering old ones.
+
+## Publishers and viewers
+
+- **A session that publishes is reported on its own:** a `session_open`, a `usage` record
+  every 30 s, and a `session_close` with its `reason`. A session publishes when its token has
+  a `publish` pattern, or from when a ticket with one is granted.
+- **Every other session is a viewer, and viewers are summed** per key into one running total
+  since the relay started, sent as a `viewers` record when it changes. A record per viewer
+  would make the receiver's load grow with the audience.
+
+A session's `reason` is `closed` (ended normally), `dropped` (connection lost), `refused` (its
+key left the set), `upgrade_failed` (a WebTransport session admitted whose upgrade then
+failed), or `no_credential` (connected with no token and held no grant for 10 s).
+
+## Other servers
+
+They report the same session records, with their own `run`:
+
+- **[Ingest](/ingest/#usage)** (`qumo rtmp`, `rtsp-push`): each pushed stream, under the key of
+  the publisher's token, with `ingest.media_bytes`. The relay sees the ingest's own session,
+  under the ingest's key, so bill the stream from the ingest's record.
+- **[HLS](/hls/#usage-reports)** and **[ABR](/abr/#usage-reports)**: each broadcast served,
+  with `hls.package_seconds` or `abr.transcode_seconds` and its `broadcast`, under the key
+  that holds the broadcast's opt-in. Two egresses serving one broadcast both report it.
+
+**Every record names its server's `run`.** A receiver checking with an older
+`usage.Record.Validate` refuses records that carry it, so update the receiver before the
+servers.
+
+## Delivery
+
+Records go in batches of at most 500. A failed send, including `401`, `403`, `408`, `413` and
+`429`, keeps the records and retries them (logged once, then again on recovery); only a batch
+the receiver can't read (`400` or `422`) is dropped. At shutdown the relay waits up to 5 s for
+its last sessions to record their end before the final send.
+
+## Request signing
+
+The relay's requests to a key-set URL and to `QUMO_USAGE_URL`, and `qumo dns`'s feed reads,
+carry `QUMO_RELAY_TOKEN` (`QUMO_DNS_FEED_TOKEN` for dns) as a bearer token. With a peer
+identity (`PEER_CERT_FILE`, an ECDSA key) they are also signed, so a control plane can tell
+which relay is asking:
+
+| Header | Value |
+|---|---|
+| `X-Relay-Certificate` | base64 of the peer certificate's PEM |
+| `X-Relay-Timestamp` | unix seconds |
+| `X-Relay-Signature` | the key's ECDSA signature (ASN.1, base64) over SHA-256 of these lines: `qumo-relay-request`, the method, the request URI (path and query), the timestamp, and the hex SHA-256 of the body |
+
+A retry is signed again, and a renewed peer certificate signs from the next request on. A
+receiver refuses a signature more than a few minutes off its clock, so a `401` is logged with
+the server's `Date` beside the local time.

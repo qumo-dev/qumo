@@ -1,0 +1,158 @@
+---
+title: "Serving HLS"
+description: "qumo hls: serve opted-in MoQ broadcasts as HLS and DASH, with viewer tokens, a CDN in front, and S3 or file storage."
+---
+
+import HlsFigure from "../../components/figures/HlsFigure.astro";
+
+`qumo hls` serves MoQ broadcasts to HLS and DASH players. It subscribes to the broadcasts that
+opt in through a relay, stores each group as it arrives, and packages a stored group into a
+CMAF (fMP4) segment when a player asks for it. The publisher sends its media once, over MoQ;
+the egress is a client of the relay like any viewer.
+
+<HlsFigure />
+
+## Serve a broadcast
+
+```sh
+RELAY_URL=https://relay.example.com:4433 qumo hls
+```
+
+A publisher opts a broadcast in by announcing it a second time, beneath `/.hls/`
+(`/.hls/live/cam1` for `/live/cam1`); the opt-in carries no media. The egress reads the
+broadcast's catalog, packages its video tracks, and serves:
+
+| URL | What it is |
+|---|---|
+| `/live/cam1/master.m3u8` | Master playlist of every track; `playlist.m3u8` is an alias. |
+| `/live/cam1/video/playlist.m3u8` | One track's media playlist. |
+| `/live/cam1/manifest.mpd` | DASH, redirecting to the default track's MPD (`video`, else any). |
+| `/live/cam1/video/<group>.m4s`, `/live/cam1/video/init.m4s` | Segments, one per group and shared by both formats, and the init segment. |
+
+Point a player at `http://egress:8080/live/cam1/playlist.m3u8`. With one broadcast active,
+`/playlist.m3u8` at the root redirects to it.
+
+- **Video only for now:** audio tracks are not packaged yet.
+- **Live window:** `HLS_WINDOW` segments (default 12) are listed, which is also how far back a
+  viewer can seek; `0` lists the whole track, a recording rather than a live stream.
+- **Publisher gone:** after `HLS_LIVE_TIMEOUT_S` (10) seconds of silence, manifests answer
+  `503` and the egress resubscribes.
+- **Players on another origin** need `CORS_ALLOWED_ORIGINS`; unset, CORS is off.
+- An opt-in path with a `.` or `..` segment is ignored.
+
+## Storage
+
+Groups are stored in a [qumo-ledger](https://github.com/okdaichi/qumo-ledger) store, a local
+`./ledger` directory by default. Several egress nodes share S3-compatible storage:
+
+```sh
+LEDGER_URI="s3://my-bucket/hls?region=auto&endpoint=https://<account>.r2.cloudflarestorage.com" qumo hls
+LEDGER_URI="file:///var/lib/qumo/ledger" qumo hls
+```
+
+`LEDGER_URI` also takes `postgres://…` and `mem:`.
+
+## Connecting to a relay with auth on
+
+Against a relay with auth on, the egress connects in one of two ways:
+
+- **With a signing key** (`RELAY_SIGNING_KEY`), like any client: it signs itself a fresh
+  `subscribe`-only credential on every connect and renews it on the session. It reads
+  announcements under `/.hls/` and the broadcasts they name, so the key must cover the whole
+  namespace (no `-prefix`); the egress refuses a confined one. The relay reports the egress's
+  usage under that key.
+- **As a relay peer** (`RELAY_CERT_FILE`, `RELAY_KEY_FILE`), with a peer certificate of its own
+  from the relay CA ([Peer certificates](/peers/#peer-certificates)). The relay checks nothing
+  and reports no usage for it, and a peer may subscribe to anything: use this only where the
+  egress runs under the same control as the relays. It needs a `moqt://` `RELAY_URL`, and the
+  certificate is re-read on every reconnect.
+
+```sh
+# a signing key
+RELAY_URL=https://relay.example.com:4433 RELAY_SIGNING_KEY=/secrets/egress-key.jwk qumo hls
+
+# or a peer certificate
+RELAY_URL=moqt://relay.example.com:4433 \
+RELAY_CERT_FILE=/secrets/egress.crt RELAY_KEY_FILE=/secrets/egress.key \
+RELAY_CA_FILE=/secrets/relay-ca.crt qumo hls
+```
+
+The egress refuses to start with both, with a certificate beside a `?jwt=` in `RELAY_URL`, or
+with a certificate lacking the peering name. A `?jwt=` alone works for trying things out, and
+stops granting after its hour.
+
+### Opting in with auth on
+
+The opt-in serves the broadcast over HTTP to anyone who reaches the egress, unless
+[viewers are checked](#viewers), so on a relay with auth on it is a grant your app issues on
+purpose:
+
+- **Rooted under `/.hls/`.** Announcing `/.hls/acme/room/42/cam` is publishing there, which a
+  token rooted at `/acme/room/42/` doesn't cover; the opt-in is a token rooted at
+  `/.hls/acme/room/42/` with `publish` `/cam`, presented as a ticket on the publisher's session.
+- **Signed by the app's own key once the key holds HLS:** its key-set entry lists
+  `"optIns": ["hls"]` (`qumo auth keygen -opt-ins hls`, or a control plane while the tenant
+  pays). A key without it can't sign the opt-in.
+- **The app decides.** Neither the relay nor the egress checks that the opt-in's bearer
+  publishes the broadcast itself.
+
+```sh
+qumo auth token -key signing-key.jwk -root /.hls/acme/room/42/ -publish /cam
+```
+
+RTMP and RTSP streams are opted in by the ingest, with `INGEST_OPT_IN=hls`
+([Ingesting RTMP and RTSP](/ingest/#opting-streams-into-hls-and-abr)).
+
+## Viewers
+
+By default every opted-in broadcast is served to anyone. With `QUMO_AUTH_KEYS`, the relay's key
+set, every request needs a token that may `subscribe` to its broadcast, as `?jwt=` on the
+playlist or MPD URL; the token a viewer would present to the relay works here too.
+
+```sh
+QUMO_AUTH_KEYS=keys.json qumo hls
+T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
+# the player opens http://egress:8080/acme/room/42/cam/master.m3u8?jwt=$T
+```
+
+- **The token rides along.** Playlists declare it with `EXT-X-DEFINE:QUERYPARAM` (HLS version
+  11) and MPDs with `UrlQueryInfo` (MPEG-DASH Annex I), so the player repeats it on every
+  request, and the manifests are the same for every viewer. hls.js and dash.js support this;
+  ffmpeg, for one, does not, and is refused.
+- **Checked on every request:** `401` for a missing or invalid token, `403` for one that may not
+  watch the broadcast, `503` until the key set is loaded. Playback stops when the token
+  expires; the player reopens the URL with a fresh one.
+- **Behind a CDN**, checked responses are `Cache-Control: private` and so are not cached. To
+  cache, let the CDN check tokens at its edge (its own scheme, CTA-5007 Common Access Token, or
+  RFC 9246 URI signing), and set only `HLS_TOKEN_PARAM` to the query parameter its tokens
+  travel in: the manifests carry it, and the egress checks nothing itself.
+
+## Usage reports
+
+With `QUMO_USAGE_URL` and `QUMO_AUTH_KEYS`, the egress reports the seconds it packages each
+broadcast (`hls.package_seconds`), from when its tracks are packaged until its opt-in ends, as
+a session per broadcast under the key that holds the opt-in (the longest prefix covering it,
+then the lowest `kid`). A key that appears in the set only later loses nothing: it is looked up
+every 30 s, and the session then carries every second since the broadcast began
+([Usage reports](/usage/)).
+
+## Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `HLS_ADDR` | `:8080` | HTTP listener. |
+| `RELAY_URL` | `https://localhost:4433` | The relay to subscribe through; `moqt://…` with `RELAY_CERT_FILE`. |
+| `LEDGER_URI` | `file:ledger` | Where groups are stored ([Storage](#storage)). |
+| `HLS_WINDOW` | `12` | Segments listed; `0` for the whole track. |
+| `HLS_LIVE_TIMEOUT_S` | `10` | Seconds of silence before the publisher counts as gone. |
+| `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay instead of the system roots, or skip verification (development). |
+| `RELAY_SIGNING_KEY` | unset | A whole-namespace signing key; not with `RELAY_CERT_FILE`. |
+| `RELAY_CERT_FILE`, `RELAY_KEY_FILE` | unset | The egress's own peer certificate and key; set both or neither. |
+| `QUMO_AUTH_KEYS` | unset | Key set for viewers' tokens; unset lets every viewer in. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
+| `QUMO_USAGE_URL` | unset | Where packaging seconds are reported. Needs `QUMO_AUTH_KEYS`. |
+| `HLS_TOKEN_PARAM` | `jwt` with `QUMO_AUTH_KEYS`, else unset | The query parameter tokens travel in (letters, digits, `-`, `_`). Alone, for a CDN that checks its own tokens. |
+| `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to fetch manifests and segments, or `*`. |
+
+For local work, `go run ./cmd/seed-moq` in a checkout publishes a test broadcast at
+`/live/cam1`, opted in, on a self-signed certificate: `RELAY_TLS_INSECURE=true qumo hls` then
+serves it at `/live/cam1/master.m3u8`.

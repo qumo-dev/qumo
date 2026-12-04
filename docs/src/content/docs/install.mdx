@@ -1,0 +1,103 @@
+---
+title: "Install"
+description: "Install qumo with the install script, go install, a release archive or Docker, and keep it up to date."
+---
+
+import { Code, Tabs, TabItem } from "@astrojs/starlight/components";
+import { url as siteUrl } from "../../components/url";
+
+{/* The installers are served by this site, so the commands follow the site's URL. */}
+export const served = (path) => new URL(siteUrl(path), import.meta.env.SITE).href;
+
+qumo is a single static binary.
+
+<Tabs>
+<TabItem label="Linux / macOS">
+
+<Code code={`curl -fsSL ${served("/install.sh")} | sh`} lang="sh" />
+
+The script picks the archive for your OS and CPU, checks its SHA-256 against the release's
+`checksums.txt`, installs to `~/.qumo/bin`, and tells you how to add that to your `PATH`. The
+same script is at `https://raw.githubusercontent.com/qumo-dev/qumo/main/install.sh`.
+
+</TabItem>
+<TabItem label="Windows">
+
+<Code code={`powershell -ExecutionPolicy ByPass -c "irm ${served("/install.ps1")} | iex"`} lang="powershell" />
+
+Downloads the binary for x64 or ARM64, checks its SHA-256, installs it to `~/.qumo/bin` and
+adds that to your user `PATH`. The same script is at
+`https://raw.githubusercontent.com/qumo-dev/qumo/main/install.ps1`.
+
+</TabItem>
+<TabItem label="Go">
+
+```sh
+go install github.com/qumo-dev/qumo@latest
+```
+
+Needs Go 1.27 or later.
+
+</TabItem>
+<TabItem label="Release archive">
+
+Download `qumo_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) from
+[GitHub Releases](https://github.com/qumo-dev/qumo/releases) and unpack it, for example:
+
+```sh
+curl -L https://github.com/qumo-dev/qumo/releases/download/v0.22.261204/qumo_0.22.261204_linux_amd64.tar.gz | tar xz
+```
+
+</TabItem>
+<TabItem label="Docker">
+
+Multi-arch images are published to GHCR:
+
+```sh
+docker pull ghcr.io/qumo-dev/qumo:latest
+```
+
+See [Running a relay](/relay/#in-a-container) for the `docker run` and Compose setup.
+
+</TabItem>
+<TabItem label="From source">
+
+```sh
+git clone https://github.com/qumo-dev/qumo.git
+cd qumo
+go build -o qumo .
+```
+
+Go 1.27 or later is all a build needs: the playground's web UI (`playground/dist`) is
+committed. `mage build` also rebuilds that UI first and stamps the version; it needs
+[Mage](https://magefile.org/) and Deno, and is only for changing the UI (see
+`playground/README.md`).
+
+</TabItem>
+</Tabs>
+
+## Verify
+
+```sh
+qumo version
+```
+
+It prints the version, commit, build date and Go version; `qumo --version` and `qumo -v` do the
+same. A binary built from a checkout without version stamping reports `dev`, `none` and
+`unknown`.
+
+## Updating
+
+```sh
+qumo update --check   # is there a newer release?
+qumo update           # replace this binary with it
+```
+
+`qumo update` downloads the release archive for your OS and architecture, checks its SHA-256
+against the release's `checksums.txt`, and swaps the binary in place.
+
+- Releases are tagged `v<major>.<minor>.<YYMMDD>`: the last part is the release date. A stable
+  build updates only to stable releases; a pre-release build also takes pre-releases.
+- A `dev` build has no version to compare, so it declines (`dev build — skipping update
+  check`). Install a release to get updates.
+- Docker users pull a new image instead.

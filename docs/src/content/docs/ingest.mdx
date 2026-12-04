@@ -1,0 +1,133 @@
+---
+title: "Ingesting RTMP and RTSP"
+description: "Bring OBS, ffmpeg and IP cameras into MoQ with qumo rtmp, qumo rtsp-push and qumo rtsp, published through a relay."
+---
+
+Three commands turn RTMP and RTSP into MoQ broadcasts: `qumo rtmp` and `qumo rtsp-push` take
+streams that encoders push, and `qumo rtsp` pulls one from a camera. Each serves its
+broadcasts on a MoQ listener of its own, or, with `RELAY_URL`, publishes them through a relay
+as a client. None of them joins the relay mesh as a peer.
+
+## RTMP
+
+```sh
+qumo rtmp
+```
+
+It takes RTMP on `:1935` and serves MoQ on `:4433`. Encoders push to
+`rtmp://<host>:1935/<app>/<stream key>`, and the broadcast is `/<app>/<stream key>`; a
+`?query` on the stream key is not part of the path. In OBS, the server is
+`rtmp://host:1935/live` and the stream key `cam`. `RTMP_INGEST_ADDR` and `RTMP_SERVE_ADDR`
+move the two listeners.
+
+## RTSP push
+
+```sh
+qumo rtsp-push
+```
+
+It takes RTSP on `:8554` and serves MoQ on `:4433`. Encoders `ANNOUNCE` and `RECORD` to
+`rtsp://<host>:8554/<path>`, and the broadcast has the same path:
+
+```sh
+ffmpeg -re -i in.mp4 -c copy -f rtsp rtsp://host:8554/live/cam
+```
+
+`RTSP_INGEST_ADDR` and `RTSP_SERVE_ADDR` move the two listeners.
+
+## RTSP pull
+
+```sh
+qumo rtsp rtsp://user:pass@192.168.1.50/stream1 /live/camera
+```
+
+Pulls the source with `DESCRIBE`/`SETUP`/`PLAY` and publishes it at the given path (default
+`/live/camera`). When the source is unreachable or drops, it logs the failure and reconnects
+with a doubling backoff rather than exiting. `RTSP_SERVE_ADDR` moves its MoQ listener.
+
+## Publishing through a relay
+
+With `RELAY_URL`, the command publishes what it ingests through that relay, and the relay
+serves viewers and checks their credentials. The command then opens no MoQ listener unless
+its `*_SERVE_ADDR` is set; that listener checks no subscriber, so with auth on, keep viewers on
+the relay.
+
+```sh
+RELAY_URL=moqt://relay:4433 RELAY_SIGNING_KEY=ingest-key.jwk RELAY_PUBLISH=/live/ qumo rtmp
+```
+
+Against a relay with auth on, give it `RELAY_SIGNING_KEY` and `RELAY_PUBLISH` together: it
+signs a fresh credential for every dial, granting publishing beneath `RELAY_PUBLISH`, and
+renews it on the session. A push outside that directory is refused (for `qumo rtsp`, a path
+outside it stops the command). A token fixed in `RELAY_URL` as `?jwt=` stops working after
+its hour. The relay's certificate is verified against the system roots, or `RELAY_CA_FILE`
+([Certificates](/tls/#clients-verify-the-relay)).
+
+## Publisher auth
+
+With `QUMO_AUTH_KEYS` (the relay's key set, a file or URL), every push presents a token that
+may `publish` its broadcast, as `?jwt=`:
+
+- **RTMP:** on the stream key (OBS: stream key `cam?jwt=TOKEN`) or on the server URL
+  (`rtmp://host:1935/live?jwt=TOKEN`). A refusal is `NetStream.Publish.Denied`.
+- **RTSP push:** on the URL, `rtsp://host:8554/live/cam?jwt=TOKEN`. A refusal is
+  `401 Unauthorized` to the `ANNOUNCE`.
+
+```sh
+QUMO_AUTH_KEYS=keys.json qumo rtmp
+# OBS stream key:
+#   cam?jwt=$(qumo auth token -root /live/ -publish /cam)
+```
+
+A missing, invalid or paused-key token is refused, and a push is cut when its token expires,
+an hour on at most: the encoder reconnects with a fresh one.
+
+## Opting streams into HLS and ABR
+
+An MoQ publisher opts its broadcast into [`qumo hls`](/hls/) or [`qumo abr`](/abr/) by
+announcing it again under `/.hls/` or `/.abr/`. A pushed or pulled stream can't, so the ingest
+announces the opt-in on its behalf: `/.abr/live/cam` beside `/live/cam`. `INGEST_OPT_IN` lists
+the ones it offers (`hls`, `abr`; none by default).
+
+- **Auth off:** every stream is opted into each of them.
+- **Auth on:** a stream is opted in only when it presents a second token, signed by the same
+  key as the first, that may publish the opt-in's path. The key holds the opt-in only while its
+  key-set entry lists it ([opting in with auth on](/hls/#opting-in-with-auth-on)). A refused
+  opt-in token leaves the stream on air without it, and the opt-in ends when its token expires.
+
+```sh
+QUMO_AUTH_KEYS=keys.json INGEST_OPT_IN=abr qumo rtsp-push
+ffmpeg -re -i in.mp4 -c copy -f rtsp \
+  "rtsp://host:8554/live/cam?jwt=$(qumo auth token -root /live/ -publish /cam)&jwt=$(qumo auth token -root /.abr/live/ -publish /cam)"
+```
+
+`qumo rtsp` opts its one broadcast in for as long as the pull runs. Through a relay with
+`RELAY_SIGNING_KEY`, the ingest also presents the relay a ticket per opt-in, which the relay
+grants when the signing key holds the opt-in (as a key for the whole namespace does). A push
+to an opt-in's own path (`/.abr/live/cam`) is refused.
+
+## Usage
+
+With `QUMO_USAGE_URL` and `QUMO_AUTH_KEYS`, `qumo rtmp` and `qumo rtsp-push` report each pushed
+stream under the key of the token that granted it: a `session_open`, a `usage` record every
+30 s and a `session_close`, carrying `ingest.media_bytes` (the payload of every frame). The
+relay only sees the ingest's own session, under the ingest's key, so this is the record that
+bills the stream's publisher ([Usage reports](/usage/)).
+
+## Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `RTMP_INGEST_ADDR` | `:1935` | `rtmp`: the RTMP listener. |
+| `RTSP_INGEST_ADDR` | `:8554` | `rtsp-push`: the RTSP listener. |
+| `RTMP_SERVE_ADDR`, `RTSP_SERVE_ADDR` | `:4433`; none with `RELAY_URL` | The MoQ listener viewers dial directly; it checks no viewer. `RTSP_SERVE_ADDR` is for both RTSP commands. |
+| `RELAY_URL` | unset | The relay to publish through (`https://…` or `moqt://…`). |
+| `RELAY_SIGNING_KEY`, `RELAY_PUBLISH` | unset | Set together: sign and renew a relay credential that publishes beneath `RELAY_PUBLISH`. |
+| `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay, or skip verification (development). |
+| `QUMO_AUTH_KEYS` | unset | Key set for publishers' tokens. Unset accepts every push. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
+| `QUMO_USAGE_URL` | unset | Where pushed streams are reported. Needs `QUMO_AUTH_KEYS`. |
+| `INGEST_OPT_IN` | unset | `hls`, `abr`: opt-ins announced on publishers' behalf. |
+| `CERT_FILE`, `KEY_FILE` | `certs/server.crt`, `certs/server.key` | Certificate of the MoQ listener. |
+| `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to open WebTransport to the listener. |
+
+The `QUIC_*` variables apply too ([Configuration](/configuration/#quic-transport)).

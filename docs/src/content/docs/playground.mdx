@@ -1,0 +1,47 @@
+---
+title: "Trying the playground"
+description: "qumo playground: a relay and a web UI to publish and watch, with no configuration."
+---
+
+`qumo playground` starts a relay in-process and serves a web UI to publish and watch through
+it. It makes its own development certificate, which the page pins by its hash, so there is
+nothing to configure.
+
+```sh
+qumo playground
+```
+
+Open the URL it prints, `http://127.0.0.1:8080`. The **Webcam** tab publishes your camera,
+your screen or a test pattern, and subscribes back to it through the relay. Safari and every browser on iOS reach the relay over
+WebSocket, the others over WebTransport; `?transport=websocket` in the address tries either
+on any browser.
+
+- The certificate lives 14 days at most, the limit Chrome sets for a pinned certificate. It is
+  cached in your user cache directory (`QUMO_PLAYGROUND_CERT_DIR` moves it) and made anew
+  when it nears expiry.
+- The relay runs alone: `PEERS` is cleared, so a value in your environment can't pull it into
+  a mesh.
+- `--ui-addr` (default `127.0.0.1:8080`) and `--relay-addr` (default `127.0.0.1:4433`) move
+  the UI and the relay. The page finds the relay at the host it was opened from, so there is
+  no host setting.
+
+The other tabs need more running beside it. **RTMP**, **RTSP Push** and **IP Camera**
+subscribe to an ingest server of their own (`qumo rtmp`, `qumo rtsp-push`, `qumo rtsp`) on
+ports 4443 and 4543; from a checkout, `mage demo:up` starts them. **HLS** plays through
+`qumo hls`, which the page looks for at port 8081 of its host. The repository's
+[playground/README.md](https://github.com/qumo-dev/qumo/blob/main/playground/README.md) has
+the details.
+
+## On a public host
+
+A page has to be served over HTTPS to use WebTransport (`localhost` is the exception), so put
+a TLS-terminating proxy in front of the UI and let UDP reach the relay directly:
+
+```sh
+qumo playground --relay-addr 0.0.0.0:4433
+# proxy https://example.com -> 127.0.0.1:8080, forwarding X-Forwarded-Host
+# open UDP/4433 in the firewall
+```
+
+The page then dials `https://example.com:4433`. The certificate is pinned by its hash, not
+its host name, so the one made for localhost works there too.
