@@ -223,17 +223,15 @@ func (s *statsSampler) sample() {
 	if s == nil {
 		return
 	}
-	var lossSum float64
-	var lossCount int
+	var totalSent, totalLost uint64
 	s.conns.Range(func(k, v any) bool {
-		if loss, ok := sampleConnStats(v.(connStatsProvider), k.(string)); ok {
-			lossSum += loss
-			lossCount++
-		}
+		sent, lost := sampleConnStats(v.(connStatsProvider), k.(string))
+		totalSent += sent
+		totalLost += lost
 		return true
 	})
-	if lossCount > 0 {
-		metricConnPacketLossRatio.Set(lossSum / float64(lossCount))
+	if totalSent > 0 {
+		metricConnPacketLossRatio.Set(float64(totalLost) / float64(totalSent))
 	} else {
 		metricConnPacketLossRatio.Set(math.NaN())
 	}
@@ -260,18 +258,18 @@ func (s *statsSampler) sample() {
 }
 
 // sampleConnStats writes one snapshot of a native-QUIC connection's stats to the
-// per-addr gauges and returns its loss ratio when PacketsSent > 0.
-func sampleConnStats(p connStatsProvider, addr string) (lossRate float64, ok bool) {
+// per-addr gauges and returns its sent and lost packet counts when PacketsSent > 0.
+func sampleConnStats(p connStatsProvider, addr string) (sent, lost uint64) {
 	stats := p.ConnectionStats()
 	if stats.SmoothedRTT > 0 {
 		metricConnSmoothedRTT.WithLabelValues(addr).Set(float64(stats.SmoothedRTT.Milliseconds()))
 	}
 	if stats.PacketsSent > 0 {
-		lossRate = float64(stats.PacketsLost) / float64(stats.PacketsSent)
+		lossRate := float64(stats.PacketsLost) / float64(stats.PacketsSent)
 		metricConnPacketLossRate.WithLabelValues(addr).Set(lossRate)
-		return lossRate, true
+		return stats.PacketsSent, stats.PacketsLost
 	}
-	return 0, false
+	return 0, 0
 }
 
 // sampleSessionStats writes one snapshot of a MoQT session's stats (RTT and

@@ -497,13 +497,14 @@ var (
 		Help:      "95th-percentile RTT in seconds across active MoQT sessions over the last stats sweep. NaN while no active session reports a positive RTT.",
 	})
 
-	// metricConnPacketLossRatio reports the mean cumulative packet loss ratio
-	// (PacketsLost / PacketsSent) across active inbound native-QUIC connections
-	// over the last stats sweep. NaN when none report PacketsSent > 0.
+	// metricConnPacketLossRatio reports the packet-weighted cumulative packet
+	// loss ratio (sum(PacketsLost) / sum(PacketsSent)) across active inbound
+	// native-QUIC connections over the last stats sweep. NaN when total
+	// PacketsSent is 0.
 	metricConnPacketLossRatio = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "conn_packet_loss_ratio",
-		Help:      "Mean cumulative packet loss ratio across active native-QUIC connections over the last stats sweep. NaN while none report sent packets.",
+		Help:      "Packet-weighted cumulative packet loss ratio across active native-QUIC connections over the last stats sweep. NaN while total sent packets is zero.",
 	})
 )

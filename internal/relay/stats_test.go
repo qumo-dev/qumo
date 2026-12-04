@@ -219,22 +219,22 @@ func TestStatsSampler_ConcurrentSampleAndDeregister(t *testing.T) {
 
 func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
 	tests := map[string]struct {
-		conns      []transport.ConnectionStats
-		sessions   []moqt.SessionStats
-		wantLoss   float64
-		wantLossNa bool
-		wantRTT    float64
-		wantRTTNa  bool
+		conns       []transport.ConnectionStats
+		sessions    []moqt.SessionStats
+		wantLoss    float64
+		wantLossNaN bool
+		wantRTT     float64
+		wantRTTNaN  bool
 	}{
 		"empty registries yield NaN": {
-			wantLossNa: true,
-			wantRTTNa:  true,
+			wantLossNaN: true,
+			wantRTTNaN:  true,
 		},
 		"zero packets and zero RTT are ignored": {
-			conns:      []transport.ConnectionStats{{PacketsSent: 0, PacketsLost: 5}},
-			sessions:   []moqt.SessionStats{{RTT: 0}},
-			wantLossNa: true,
-			wantRTTNa:  true,
+			conns:       []transport.ConnectionStats{{PacketsSent: 0, PacketsLost: 5}},
+			sessions:    []moqt.SessionStats{{RTT: 0}},
+			wantLossNaN: true,
+			wantRTTNaN:  true,
 		},
 		"single conn and session": {
 			conns:    []transport.ConnectionStats{{PacketsSent: 200, PacketsLost: 6}},
@@ -242,10 +242,11 @@ func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
 			wantLoss: 0.03,
 			wantRTT:  0.025,
 		},
-		"multiple conns mean loss and 20 sessions nearest-rank p95": {
+		"packet-weighted loss and 20 sessions nearest-rank p95": {
 			conns: []transport.ConnectionStats{
+				// Unweighted mean would be (0.01 + 11/300)/2 = 0.0233; weighted is 12/400 = 0.03.
 				{PacketsSent: 100, PacketsLost: 1},
-				{PacketsSent: 100, PacketsLost: 3},
+				{PacketsSent: 300, PacketsLost: 11},
 				{PacketsSent: 0, PacketsLost: 99},
 			},
 			sessions: func() []moqt.SessionStats {
@@ -258,7 +259,7 @@ func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
 				out = append(out, moqt.SessionStats{RTT: 0})
 				return out
 			}(),
-			wantLoss: 0.02,
+			wantLoss: 0.03,
 			wantRTT:  0.19,
 		},
 	}
@@ -291,14 +292,14 @@ func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
 			s.sample()
 
 			gotLoss := testutil.ToFloat64(metricConnPacketLossRatio)
-			if tt.wantLossNa {
+			if tt.wantLossNaN {
 				assert.True(t, math.IsNaN(gotLoss), "expected NaN loss ratio, got %v", gotLoss)
 			} else {
 				assert.InDelta(t, tt.wantLoss, gotLoss, 1e-9)
 			}
 
 			gotRTT := testutil.ToFloat64(metricSessionRTTP95Seconds)
-			if tt.wantRTTNa {
+			if tt.wantRTTNaN {
 				assert.True(t, math.IsNaN(gotRTT), "expected NaN p95 RTT, got %v", gotRTT)
 			} else {
 				assert.InDelta(t, tt.wantRTT, gotRTT, 1e-9)
@@ -306,9 +307,18 @@ func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
 		})
 	}
 
-	// Clearing all registered connections and sessions resets both summary gauges to NaN.
-	empty := &statsSampler{}
-	empty.sample()
+	// Verify explicit non-NaN -> NaN transition once active entities depart.
+	s := &statsSampler{}
+	s.addConn("198.51.100.20:4000", &fakeConnStatsProvider{stats: transport.ConnectionStats{PacketsSent: 50, PacketsLost: 1}})
+	s.addSession("198.51.100.21:4001", &fakeSessionStatsProvider{stats: moqt.SessionStats{RTT: 15 * time.Millisecond}})
+	s.sample()
+	assert.False(t, math.IsNaN(testutil.ToFloat64(metricConnPacketLossRatio)))
+	assert.False(t, math.IsNaN(testutil.ToFloat64(metricSessionRTTP95Seconds)))
+
+	s.removeConn("198.51.100.20:4000")
+	s.removeSession("198.51.100.21:4001")
+	s.sample()
+	s.reapDeleted()
 	assert.True(t, math.IsNaN(testutil.ToFloat64(metricConnPacketLossRatio)))
 	assert.True(t, math.IsNaN(testutil.ToFloat64(metricSessionRTTP95Seconds)))
 }
