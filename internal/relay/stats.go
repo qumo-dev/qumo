@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -9,6 +11,13 @@ import (
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/transport"
 )
+
+func init() {
+	// Start unknown rather than 0 so an idle or newly started relay does not
+	// report 0 ms RTT or 0 packet loss before the first stats sweep.
+	metricSessionRTTP95Seconds.Set(math.NaN())
+	metricConnPacketLossRatio.Set(math.NaN())
+}
 
 // statsSamplerInterval is the period at which the server-wide sampler refreshes
 // every connection, session, and track-depth gauge. It matches the shortest of
@@ -214,14 +223,34 @@ func (s *statsSampler) sample() {
 	if s == nil {
 		return
 	}
+	var totalSent, totalLost uint64
 	s.conns.Range(func(k, v any) bool {
-		sampleConnStats(v.(connStatsProvider), k.(string))
+		sent, lost := sampleConnStats(v.(connStatsProvider), k.(string))
+		totalSent += sent
+		totalLost += lost
 		return true
 	})
+	if totalSent > 0 {
+		metricConnPacketLossRatio.Set(float64(totalLost) / float64(totalSent))
+	} else {
+		metricConnPacketLossRatio.Set(math.NaN())
+	}
+
+	var rtts []float64
 	s.sessions.Range(func(k, v any) bool {
-		sampleSessionStats(v.(sessionStatsProvider), k.(string))
+		if rttSec, ok := sampleSessionStats(v.(sessionStatsProvider), k.(string)); ok {
+			rtts = append(rtts, rttSec)
+		}
 		return true
 	})
+	if len(rtts) > 0 {
+		slices.Sort(rtts)
+		idx := max(0, int(math.Ceil(0.95*float64(len(rtts))))-1)
+		metricSessionRTTP95Seconds.Set(rtts[idx])
+	} else {
+		metricSessionRTTP95Seconds.Set(math.NaN())
+	}
+
 	s.tracks.Range(func(k, v any) bool {
 		v.(*trackDistributor).sampleCacheDepth()
 		return true
@@ -229,8 +258,8 @@ func (s *statsSampler) sample() {
 }
 
 // sampleConnStats writes one snapshot of a native-QUIC connection's stats to the
-// per-addr gauges. It is the unit of work the sampler performs per conn.
-func sampleConnStats(p connStatsProvider, addr string) {
+// per-addr gauges and returns its sent and lost packet counts when PacketsSent > 0.
+func sampleConnStats(p connStatsProvider, addr string) (sent, lost uint64) {
 	stats := p.ConnectionStats()
 	if stats.SmoothedRTT > 0 {
 		metricConnSmoothedRTT.WithLabelValues(addr).Set(float64(stats.SmoothedRTT.Milliseconds()))
@@ -238,18 +267,24 @@ func sampleConnStats(p connStatsProvider, addr string) {
 	if stats.PacketsSent > 0 {
 		lossRate := float64(stats.PacketsLost) / float64(stats.PacketsSent)
 		metricConnPacketLossRate.WithLabelValues(addr).Set(lossRate)
+		return stats.PacketsSent, stats.PacketsLost
 	}
+	return 0, 0
 }
 
 // sampleSessionStats writes one snapshot of a MoQT session's stats (RTT and
-// estimated bitrate) to the per-addr gauges and RTT histogram.
-func sampleSessionStats(p sessionStatsProvider, addr string) {
+// estimated bitrate) to the per-addr gauges and RTT histogram, returning RTT
+// in seconds when positive.
+func sampleSessionStats(p sessionStatsProvider, addr string) (rttSec float64, ok bool) {
 	stats := p.Stats()
 	if stats.RTT > 0 {
+		rttSec = stats.RTT.Seconds()
 		metricSessionRTTMilliseconds.WithLabelValues(addr).Set(float64(stats.RTT.Milliseconds()))
-		metricSessionRTTHistogram.WithLabelValues(addr).Observe(stats.RTT.Seconds())
+		metricSessionRTTHistogram.WithLabelValues(addr).Observe(rttSec)
+		ok = true
 	}
 	if stats.EstimatedBitrate > 0 {
 		metricSessionEstimatedBitrate.WithLabelValues(addr).Set(float64(stats.EstimatedBitrate))
 	}
+	return rttSec, ok
 }

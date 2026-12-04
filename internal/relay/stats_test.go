@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -214,4 +215,110 @@ func TestStatsSampler_ConcurrentSampleAndDeregister(t *testing.T) {
 		assert.False(t, metricHasLabelValue(t, metricSessionRTTMilliseconds, addr),
 			"session RTT series for %s must not survive deregistration", addr)
 	}
+}
+
+func TestStatsSampler_QoSSummaryGauges(t *testing.T) {
+	tests := map[string]struct {
+		conns       []transport.ConnectionStats
+		sessions    []moqt.SessionStats
+		wantLoss    float64
+		wantLossNaN bool
+		wantRTT     float64
+		wantRTTNaN  bool
+	}{
+		"empty registries yield NaN": {
+			wantLossNaN: true,
+			wantRTTNaN:  true,
+		},
+		"zero packets and zero RTT are ignored": {
+			conns:       []transport.ConnectionStats{{PacketsSent: 0, PacketsLost: 5}},
+			sessions:    []moqt.SessionStats{{RTT: 0}},
+			wantLossNaN: true,
+			wantRTTNaN:  true,
+		},
+		"single conn and session": {
+			conns:    []transport.ConnectionStats{{PacketsSent: 200, PacketsLost: 6}},
+			sessions: []moqt.SessionStats{{RTT: 25 * time.Millisecond}},
+			wantLoss: 0.03,
+			wantRTT:  0.025,
+		},
+		"packet-weighted loss and 20 sessions nearest-rank p95": {
+			conns: []transport.ConnectionStats{
+				// Unweighted mean would be (0.01 + 11/300)/2 = 0.0233; weighted is 12/400 = 0.03.
+				{PacketsSent: 100, PacketsLost: 1},
+				{PacketsSent: 300, PacketsLost: 11},
+				{PacketsSent: 0, PacketsLost: 99},
+			},
+			sessions: func() []moqt.SessionStats {
+				// 20 positive RTTs (10ms..200ms step 10ms) plus one 0ms session ignored.
+				// Nearest-rank p95 across 20 values: ceil(0.95*20) = 19th -> 190ms.
+				out := make([]moqt.SessionStats, 0, 21)
+				for i := 20; i >= 1; i-- {
+					out = append(out, moqt.SessionStats{RTT: time.Duration(i*10) * time.Millisecond})
+				}
+				out = append(out, moqt.SessionStats{RTT: 0})
+				return out
+			}(),
+			wantLoss: 0.03,
+			wantRTT:  0.19,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := &statsSampler{}
+			var cleanupConns, cleanupSessions []string
+			for i, cs := range tt.conns {
+				addr := fmt.Sprintf("198.51.100.10:%d", 2000+i)
+				cleanupConns = append(cleanupConns, addr)
+				s.addConn(addr, &fakeConnStatsProvider{stats: cs})
+			}
+			for i, ss := range tt.sessions {
+				addr := fmt.Sprintf("198.51.100.11:%d", 3000+i)
+				cleanupSessions = append(cleanupSessions, addr)
+				s.addSession(addr, &fakeSessionStatsProvider{stats: ss})
+			}
+			t.Cleanup(func() {
+				for _, addr := range cleanupConns {
+					s.removeConn(addr)
+				}
+				for _, addr := range cleanupSessions {
+					s.removeSession(addr)
+				}
+				s.sample()
+				s.reapDeleted()
+			})
+
+			s.sample()
+
+			gotLoss := testutil.ToFloat64(metricConnPacketLossRatio)
+			if tt.wantLossNaN {
+				assert.True(t, math.IsNaN(gotLoss), "expected NaN loss ratio, got %v", gotLoss)
+			} else {
+				assert.InDelta(t, tt.wantLoss, gotLoss, 1e-9)
+			}
+
+			gotRTT := testutil.ToFloat64(metricSessionRTTP95Seconds)
+			if tt.wantRTTNaN {
+				assert.True(t, math.IsNaN(gotRTT), "expected NaN p95 RTT, got %v", gotRTT)
+			} else {
+				assert.InDelta(t, tt.wantRTT, gotRTT, 1e-9)
+			}
+		})
+	}
+
+	// Verify explicit non-NaN -> NaN transition once active entities depart.
+	s := &statsSampler{}
+	s.addConn("198.51.100.20:4000", &fakeConnStatsProvider{stats: transport.ConnectionStats{PacketsSent: 50, PacketsLost: 1}})
+	s.addSession("198.51.100.21:4001", &fakeSessionStatsProvider{stats: moqt.SessionStats{RTT: 15 * time.Millisecond}})
+	s.sample()
+	assert.False(t, math.IsNaN(testutil.ToFloat64(metricConnPacketLossRatio)))
+	assert.False(t, math.IsNaN(testutil.ToFloat64(metricSessionRTTP95Seconds)))
+
+	s.removeConn("198.51.100.20:4000")
+	s.removeSession("198.51.100.21:4001")
+	s.sample()
+	s.reapDeleted()
+	assert.True(t, math.IsNaN(testutil.ToFloat64(metricConnPacketLossRatio)))
+	assert.True(t, math.IsNaN(testutil.ToFloat64(metricSessionRTTP95Seconds)))
 }
