@@ -94,6 +94,12 @@ Configuration is via environment variables; see `relay-config.example.env`.
 - **Performance docs, benchmarking & capacity** — [docs/perf/README.md](docs/perf/README.md).
 - **CHANGELOG** — [CHANGELOG.md](CHANGELOG.md).
 
+## Managed service & community
+
+- **Managed relays** — [qumo deploy](https://qumo-deploy.com) runs qumo as a managed MoQ relay network, operated by FOALK, Inc. (株式会社FOALK).
+- **Kyoto Mitou** — 京都未踏クリエイター採択（QUMOプロジェクト）.
+- **Community** — questions and discussion on [Discord](https://discord.gg/u25j99S9cZ).
+
 ## License
 
 [Apache 2.0](LICENSE)
