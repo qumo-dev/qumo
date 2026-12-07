@@ -23,6 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// placeAny is admit's place for a test of the check alone: every session
+// gets one.
+func placeAny(*auth.Grant) error { return nil }
+
 func TestSessionGrant(t *testing.T) {
 	g := &auth.Grant{}
 	tests := map[string]struct {
@@ -167,7 +171,7 @@ func TestServer_Admit_Metrics(t *testing.T) {
 			var err error
 
 			delta := counterDelta(t, func() {
-				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect})
+				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect}, placeAny)
 			}, counter)
 
 			assert.Equal(t, 1.0, delta)

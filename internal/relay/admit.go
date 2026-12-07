@@ -601,6 +601,9 @@ const (
 	// authBusy is an anonymous session refused while too many others hold
 	// no grant yet.
 	authBusy = "busy"
+	// authShare is a session whose credential was accepted, refused while
+	// the relay is full and its tenant holds its share (loadMonitor.reserve).
+	authShare = "share"
 )
 
 // authOutcome classifies an Authorize reply.
@@ -648,8 +651,12 @@ func (s *Server) authDeadline() time.Duration {
 	return s.AuthDeadline
 }
 
-// admit runs the connect check and records its outcome.
-func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, error) {
+// admit runs the connect check, takes the session its place (place, with
+// the grant the check gave), and records the outcome. The place is taken
+// after the check, which names the session's tenant, and before anything
+// is recorded for the session, so a session refused its place leaves
+// nothing to undo.
+func (s *Server) admit(ctx context.Context, req auth.Request, place func(*auth.Grant) error) (*auth.Grant, error) {
 	if s.Authorize == nil {
 		metricAuthRequests.WithLabelValues(auth.EventConnect, authError).Inc()
 		slog.Error("relay: session refused: Server.Authorize is nil",
@@ -658,6 +665,11 @@ func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, erro
 	}
 	g, err := s.Authorize(ctx, req)
 	outcome := authOutcome(g, err)
+	if outcome == authAdmitted || outcome == authUnchecked {
+		if err = place(g); err != nil {
+			g, outcome = nil, authShare
+		}
+	}
 	if outcome == authAdmitted && g.Anonymous() && !s.reservePending() {
 		g, err, outcome = nil, errTooManyPending, authBusy
 	}
@@ -669,6 +681,9 @@ func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, erro
 	case authBusy:
 		slog.Warn("relay: session refused: too many sessions hold no credential yet", "transport", req.Transport,
 			"remote", req.Remote, "path", req.Path, "limit", s.maxPendingAnonymous())
+	case authShare:
+		slog.Debug("relay: session refused: full, and its tenant holds its share", "transport", req.Transport,
+			"remote", req.Remote, "path", req.Path, "reason", err)
 	case authRefused:
 		slog.Info("relay: session refused", "transport", req.Transport, "remote", req.Remote,
 			"path", req.Path, "reason", err)
@@ -679,25 +694,54 @@ func (s *Server) admit(ctx context.Context, req auth.Request) (*auth.Grant, erro
 	return g, err
 }
 
-// admitClient admits a client session: it takes the session a place under
-// the relay's ceiling (loadMonitor.reserve), then runs the connect check
-// (admit). A full relay refuses before asking, which spares the key set a
-// check, and the client tries its next relay. release gives the place back:
-// the caller calls it once the session ends. On a refusal there is no place
-// to give back, and release is a no-op.
+// admitClient admits a client session: it runs the connect check (admit)
+// and takes the session a place for its tenant (loadMonitor.reserve). A
+// relay at a resource's ceiling refuses before asking, which spares the key
+// set a check, and the client tries its next relay; a full one below it
+// refuses only a tenant holding its share, once the check has named it.
+// release gives the place back: the caller calls it once the session ends.
+// On a refusal there is no place to give back, and release is a no-op.
 func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Grant, release func(), err error) {
-	release, ok := s.load.reserve()
-	if !ok {
+	if s.load.atCeiling() {
 		metricSessionsRefused.WithLabelValues(refusalFull).Inc()
 		slog.Debug("relay: session refused: at capacity", "transport", req.Transport, "remote", req.Remote, "path", req.Path)
 		return nil, func() {}, errFull
 	}
-	g, err = s.admit(ctx, req)
+	g, err = s.admit(ctx, req, func(g *auth.Grant) error {
+		var err error
+		release, err = s.load.reserve(tenantOf(g))
+		return err
+	})
 	if err != nil {
-		release()
+		if release != nil {
+			release()
+		}
+		if errors.Is(err, errFull) {
+			metricSessionsRefused.WithLabelValues(shareRefusal(err)).Inc()
+		}
 		return nil, func() {}, err
 	}
 	return g, release, nil
+}
+
+// tenantOf is whose a session is, for its share of a full relay: the kid of
+// the key that signed its credential, the unit a relay reports usage by. A
+// session with no credential (auth off, or one that has yet to present a
+// ticket) is "".
+func tenantOf(g *auth.Grant) string {
+	if g == nil {
+		return ""
+	}
+	return g.KeyID()
+}
+
+// shareRefusal is the metric reason for a session refused with err, one of
+// reserve's: full at the ceiling, share past its tenant's share.
+func shareRefusal(err error) string {
+	if errors.Is(err, errShare) {
+		return refusalShare
+	}
+	return refusalFull
 }
 
 // reportEnd records the end of a checked session admitted by req, with its
@@ -753,6 +797,10 @@ const (
 	// upgrade is refused before it happens (refuseFull); a native-QUIC
 	// session, already open, is closed with it.
 	refusalFull = "full"
+	// refusalShare is the metric reason for a full relay refusing a tenant
+	// that holds its share; the session is closed with refusalFull, which is
+	// what the client acts on.
+	refusalShare = "share"
 )
 
 // refusalReason is the close reason for a session refused with err.

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A full relay is shared between tenants, not capped (`internal/relay`).** While a watermark is reached and its ceiling is not, a new client session is admitted only if its tenant, the kid of the key that signed its credential (`""` for none), holds less than an equal share of the client sessions; the tenant holding the most is refused first, a newcomer still gets in, and a tenant alone may take the whole relay. The share is judged once the credential is checked and before anything is recorded for the session, so a refusal leaves no place and no usage session. Counted as `qumo_relay_sessions_refused_total{reason="share"}`; the client is closed with `full`, as at the ceiling, where every new session is refused before its check.
 - **`MAX_MEMORY_PERCENT`: a relay near the memory it is killed at says it is full, and refuses new client sessions (`internal/relay`, `internal/hostmem`).** The share is the relay's working set (its cgroup's `memory.current` less reclaimable `inactive_file`) against its cgroup's `memory.max`, else the host's memory, at most 90, with the same steps as the others: full from it until back down to 90%, refusing from 10% above it. Reported as `qumo_relay_memory_percent`. `qumo doctor` explains it and warns when this host can't measure a watermark set. Linux only.
 
 ## [v0.23.261204] - 2026-12-04

@@ -182,13 +182,14 @@ func cpuMonitor(t *testing.T) (*loadMonitor, *fakeHost, func(percent uint64)) {
 	}
 }
 
-// admits reports whether m gives a session a place, and gives it back.
+// admits reports whether m gives a session of a tenant alone a place, and
+// gives it back.
 func admits(m *loadMonitor) bool {
-	release, ok := m.reserve()
-	if ok {
+	release, err := m.reserve("")
+	if err == nil {
 		release()
 	}
-	return ok
+	return err == nil
 }
 
 func TestLoadMonitor_Tick_FullAndRefusingOnCPU(t *testing.T) {
