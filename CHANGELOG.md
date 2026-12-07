@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`MAX_MEMORY_PERCENT`: a relay near the memory it is killed at says it is full, and refuses new client sessions (`internal/relay`, `internal/hostmem`).** The share is the relay's working set (its cgroup's `memory.current` less reclaimable `inactive_file`) against its cgroup's `memory.max`, else the host's memory, at most 90, with the same steps as the others: full from it until back down to 90%, refusing from 10% above it. Reported as `qumo_relay_memory_percent`. `qumo doctor` explains it and warns when this host can't measure a watermark set. Linux only.
+- **`MAX_MEMORY_PERCENT`: a relay near the memory it is killed at says it is full, and refuses new client sessions (`internal/relay`, `internal/hostmem`).** The share is the relay's working set (its cgroup's `memory.current` less reclaimable `inactive_file`, less the heap Go holds free and has not yet returned, which new sessions reuse) against its cgroup's `memory.max`, else the host's memory, at most 90, with the same steps as the others: full from it until back down to 90%, refusing from 10% above it. Reported as `qumo_relay_memory_percent`. `qumo doctor` explains it and warns when this host can't measure a watermark set. Linux only.
 
 ## [v0.23.261204] - 2026-12-04
 
