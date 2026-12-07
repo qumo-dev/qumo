@@ -54,7 +54,8 @@ The relay has no session-count limit: what a session costs depends on what it ca
 watermarks are the resources that run out.
 
 While the relay is full (a watermark reached, its ceiling not yet), it is **shared** between
-tenants rather than capped: a tenant is the key that signed a session's credential, and a new
+tenants rather than capped: a tenant is the owner the key set names for the key that signed a
+session's credential (its `tenant` member, else the key itself), and a new
 session is admitted only if its tenant holds less than an equal share of the client sessions
 (`qumo_relay_sessions_refused_total{reason="share"}` counts the others). The tenant holding the
 most is refused first, a newcomer still gets in, and a tenant alone may take the whole relay.

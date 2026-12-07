@@ -19,6 +19,9 @@ type Grant struct {
 	// keyID is the kid of the key that signed the credential, or "" for a
 	// grant an Authorize of its own made.
 	keyID string
+	// tenant is who that key belongs to (token.Key.Tenant), or "" when the
+	// key set does not say.
+	tenant string
 	// expires is when the credential expires, or zero.
 	expires time.Time
 	// anonymous is a session that connected with no credential.
@@ -48,6 +51,17 @@ func (g *Grant) Subject() string {
 // KeyID returns the kid of the key that signed the credential, or "" for a
 // grant an Authorize other than the Verifier's made.
 func (g *Grant) KeyID() string {
+	return g.keyID
+}
+
+// Tenant returns whose the session is, for its share of a full relay: the
+// tenant of the key that signed its credential, the key itself (its kid)
+// when the key set names no tenant for it, or "" for a grant an Authorize
+// other than the Verifier's made.
+func (g *Grant) Tenant() string {
+	if g.tenant != "" {
+		return g.tenant
+	}
 	return g.keyID
 }
 

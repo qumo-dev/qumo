@@ -724,15 +724,16 @@ func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Gra
 	return g, release, nil
 }
 
-// tenantOf is whose a session is, for its share of a full relay: the kid of
-// the key that signed its credential, the unit a relay reports usage by. A
-// session with no credential (auth off, or one that has yet to present a
-// ticket) is "".
+// tenantOf is whose a session is, for its share of a full relay: the
+// tenant the key set names for the key that signed its credential (an
+// organization, so one with several keys holds one share), else that key's
+// kid (Grant.Tenant). A session with no credential (auth off, or one that
+// has yet to present a ticket) is "".
 func tenantOf(g *auth.Grant) string {
 	if g == nil {
 		return ""
 	}
-	return g.KeyID()
+	return g.Tenant()
 }
 
 // shareRefusal is the metric reason for a session refused with err, one of

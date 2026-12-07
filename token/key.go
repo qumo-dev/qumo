@@ -29,6 +29,12 @@ type Key struct {
 	// member, which a control plane sets as its tenant pays for an egress.
 	// A key holds exactly these, every opt-in alike: none listed holds none.
 	OptIns []OptIn
+	// Tenant names who the key belongs to: the key set's "tenant" member,
+	// which a control plane sets to the account that registered the key (an
+	// organization). A full relay shares itself between tenants, so one
+	// with several keys holds one share, not one a key. "" leaves the key a
+	// tenant of its own.
+	Tenant string
 	// Pause lists what the key starts no new sessions for. Only ActionPublish
 	// can be paused: a verifier then starts no session that may publish with
 	// the key, and a funnel creates no track with it (ActionCreate), even one
@@ -85,9 +91,9 @@ func (k SigningKey) Public() Key {
 	return Key{ID: k.ID, Public: k.Private.Public().(ed25519.PublicKey), Prefix: k.Prefix}
 }
 
-// jwk is one Ed25519 key in JWK form (RFC 8037), plus "prefix", "pause" and
-// "optIns" members (RFC 7517 §4 lets a JWK carry members of its own). D is
-// set only for a private key.
+// jwk is one Ed25519 key in JWK form (RFC 8037), plus "prefix", "tenant",
+// "pause" and "optIns" members (RFC 7517 §4 lets a JWK carry members of its
+// own). D is set only for a private key.
 type jwk struct {
 	Kty    string   `json:"kty"`
 	Crv    string   `json:"crv"`
@@ -95,12 +101,13 @@ type jwk struct {
 	D      string   `json:"d,omitempty"`
 	Kid    string   `json:"kid,omitempty"`
 	Prefix string   `json:"prefix,omitempty"`
+	Tenant string   `json:"tenant,omitempty"`
 	Pause  []Action `json:"pause,omitempty"`
 	OptIns []OptIn  `json:"optIns,omitempty"`
 }
 
 func (k Key) jwk() jwk {
-	return jwk{Kty: "OKP", Crv: "Ed25519", X: base64.RawURLEncoding.EncodeToString(k.Public), Kid: k.ID, Prefix: k.Prefix, Pause: k.Pause, OptIns: k.OptIns}
+	return jwk{Kty: "OKP", Crv: "Ed25519", X: base64.RawURLEncoding.EncodeToString(k.Public), Kid: k.ID, Prefix: k.Prefix, Tenant: k.Tenant, Pause: k.Pause, OptIns: k.OptIns}
 }
 
 // MarshalKeySet encodes keys as a JWK Set, the file a relay loads
@@ -251,7 +258,7 @@ func ParseKeySet(raw []byte) (map[string]Key, error) {
 		if err != nil {
 			return nil, fmt.Errorf("token: key %d: %w", i, err)
 		}
-		keys[kid] = Key{ID: kid, Public: ed25519.PublicKey(x), Prefix: prefix, Pause: pause, OptIns: optIns}
+		keys[kid] = Key{ID: kid, Public: ed25519.PublicKey(x), Prefix: prefix, Tenant: k.Tenant, Pause: pause, OptIns: optIns}
 	}
 	return keys, nil
 }
