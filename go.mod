@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/maxmind/mmdbwriter v1.2.0
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/okdaichi/qumo-ledger v0.5.1
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/prometheus/client_golang v1.25.0
