@@ -604,6 +604,9 @@ const (
 	// authShare is a session whose credential was accepted, refused while
 	// the relay is full and its tenant holds its share (loadMonitor.reserve).
 	authShare = "share"
+	// authFull is a session whose credential was accepted, refused because
+	// a resource reached its ceiling while the credential was checked.
+	authFull = "full"
 )
 
 // authOutcome classifies an Authorize reply.
@@ -667,7 +670,10 @@ func (s *Server) admit(ctx context.Context, req auth.Request, place func(*auth.G
 	outcome := authOutcome(g, err)
 	if outcome == authAdmitted || outcome == authUnchecked {
 		if err = place(g); err != nil {
-			g, outcome = nil, authShare
+			g, outcome = nil, authFull
+			if errors.Is(err, errShare) {
+				outcome = authShare
+			}
 		}
 	}
 	if outcome == authAdmitted && g.Anonymous() && !s.reservePending() {
@@ -684,6 +690,9 @@ func (s *Server) admit(ctx context.Context, req auth.Request, place func(*auth.G
 	case authShare:
 		slog.Debug("relay: session refused: full, and its tenant holds its share", "transport", req.Transport,
 			"remote", req.Remote, "path", req.Path, "reason", err)
+	case authFull:
+		slog.Debug("relay: session refused: at capacity", "transport", req.Transport,
+			"remote", req.Remote, "path", req.Path)
 	case authRefused:
 		slog.Info("relay: session refused", "transport", req.Transport, "remote", req.Remote,
 			"path", req.Path, "reason", err)

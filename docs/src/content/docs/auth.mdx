@@ -150,7 +150,9 @@ across any number of short-lived tokens without reconnecting.
 
 - `qumo_relay_auth_requests_total{event,result}`: `event` is `connect`, `revalidate` or `end`;
   `result` is `admitted`, `refused`, `error`, `busy` (an anonymous session over the limit of
-  1024) or `unchecked` (auth off), and `ok` or `error` for an `end`.
+  1024), `unchecked` (auth off), or, for a credential accepted on a full relay, `share` (its
+  tenant holds its share) or `full` (a resource reached its ceiling during the check); `ok` or
+  `error` for an `end`.
 - `qumo_relay_tickets_total{result}`: `granted`, `refused`, `revoked`, `expired`,
   `superseded`, `error`, `not_supported`.
 - `qumo_relay_sessions_ended_total{reason}`: `refused` (its key left the set) and

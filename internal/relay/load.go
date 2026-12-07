@@ -278,18 +278,24 @@ func (m *loadMonitor) leave(tenant string) {
 }
 
 // withinShare reports whether tenant holds less than an equal share of the
-// client sessions held: their total over the tenants holding any, tenant
-// counted among them, rounded up. m.shareMu is held.
+// client sessions its fellow tenants hold: their total over the tenants
+// holding any, tenant counted among them, rounded up. Sessions with no
+// tenant yet are left out of both: they are not judged, and counting them
+// would only shrink every tenant's share. m.shareMu is held.
 func (m *loadMonitor) withinShare(tenant string) bool {
 	held, holds := m.tenants[tenant]
+	unknown, anyUnknown := m.tenants[""]
 	n := int64(len(m.tenants))
+	if anyUnknown {
+		n--
+	}
 	if !holds {
 		n++
 	}
 	if n <= 1 {
 		return true
 	}
-	total := m.clients.Load()
+	total := m.clients.Load() - unknown
 	share := (total + n - 1) / n
 	return held < share
 }

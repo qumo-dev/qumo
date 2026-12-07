@@ -323,12 +323,14 @@ func TestLoadMonitor_Reserve_FairShareWhenFull(t *testing.T) {
 		tenant string
 		want   error
 	}{
-		"the tenant holding the most is refused":     {held: map[string]int{"big": 90, "small": 10}, tenant: "big", want: errShare},
-		"a tenant below its share gets in":           {held: map[string]int{"big": 90, "small": 10}, tenant: "small"},
-		"a newcomer gets in":                         {held: map[string]int{"big": 90, "small": 10}, tenant: "new"},
-		"a tenant alone may take the relay":          {held: map[string]int{"only": 500}, tenant: "only"},
-		"equal shares refuse the next of either":     {held: map[string]int{"a": 50, "b": 50}, tenant: "a", want: errShare},
-		"a session with no tenant yet is not judged": {held: map[string]int{"": 80, "a": 20}, tenant: ""},
+		"the tenant holding the most is refused":            {held: map[string]int{"big": 90, "small": 10}, tenant: "big", want: errShare},
+		"a tenant below its share gets in":                  {held: map[string]int{"big": 90, "small": 10}, tenant: "small"},
+		"a newcomer gets in":                                {held: map[string]int{"big": 90, "small": 10}, tenant: "new"},
+		"a tenant alone may take the relay":                 {held: map[string]int{"only": 500}, tenant: "only"},
+		"equal shares refuse the next of either":            {held: map[string]int{"a": 50, "b": 50}, tenant: "a", want: errShare},
+		"a session with no tenant yet is not judged":        {held: map[string]int{"": 80, "a": 20}, tenant: ""},
+		"sessions with no tenant yet shrink no one's share": {held: map[string]int{"a": 60, "b": 40, "": 5}, tenant: "b"},
+		"nor make a tenant alone share":                     {held: map[string]int{"a": 90, "": 50}, tenant: "a"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -416,15 +418,22 @@ func TestLoadMonitor_Reserve_ReleaseRestoresShare(t *testing.T) {
 	assert.Equal(t, int64(49), m.tenants["a"])
 }
 
-func TestLoadMonitor_Reserve_LastSessionForgetsTenant(t *testing.T) {
+// A tenant whose last session ended no longer counts among the tenants a
+// full relay is shared between: the one left is alone, and may take it all.
+func TestLoadMonitor_Reserve_DepartedTenantHoldsNoShare(t *testing.T) {
 	m, _ := testMonitor(0, 0, 0)
-	releases := holdPlaces(t, m, "a", 2)
+	gone := holdPlaces(t, m, "a", 2)
+	holdPlaces(t, m, "b", 8)
+	m.full.Store(true)
+	_, err := m.reserve(sessionID(), "b")
+	require.ErrorIs(t, err, errShare, "b holds 8 of 10, past an equal share with a")
 
-	releases[0]()
-	releases[1]()
+	gone[0]()
+	gone[1]()
 
-	assert.NotContains(t, m.tenants, "a")
-	assert.Zero(t, m.clients.Load())
+	_, err = m.reserve(sessionID(), "b")
+	assert.NoError(t, err, "with a gone, b is alone on the relay")
+	assert.Equal(t, int64(9), m.clients.Load())
 }
 
 func TestLoadMonitor_Reserve_NilMonitor(t *testing.T) {
@@ -460,6 +469,36 @@ func TestServer_AdmitClient_ShareRefusal(t *testing.T) {
 	assert.Equal(t, refusalFull, refusalReason(err), "the client is told the relay is full")
 	assert.Equal(t, 1.0, delta)
 	assert.Equal(t, int64(11), srv.load.clients.Load(), "the refused session took no place")
+}
+
+// A place refused after the credential was checked is recorded as what
+// refused it: share for a tenant past its share, full for a ceiling the relay
+// reached during the check, not share for both.
+func TestServer_Admit_PlaceRefusalOutcome(t *testing.T) {
+	tests := map[string]struct {
+		placeErr error
+		want     string
+	}{
+		"its tenant's share":             {placeErr: errShare, want: authShare},
+		"a ceiling reached in the check": {placeErr: errFull, want: authFull},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer("127.0.0.1:0")
+			srv.Authorize = admitUnchecked
+			t.Cleanup(func() { assert.NoError(t, srv.Close()) })
+			srv.init()
+			result := metricAuthRequests.WithLabelValues(auth.EventConnect, tt.want)
+
+			var err error
+			delta := counterDelta(t, func() {
+				_, err = srv.admit(t.Context(), auth.Request{Event: auth.EventConnect}, func(*auth.Grant) error { return tt.placeErr })
+			}, result)
+
+			assert.ErrorIs(t, err, tt.placeErr)
+			assert.Equal(t, 1.0, delta)
+		})
+	}
 }
 
 func TestServer_AdmitClient(t *testing.T) {
