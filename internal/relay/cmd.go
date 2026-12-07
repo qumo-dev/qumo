@@ -30,6 +30,8 @@ import (
 	"github.com/qumo-dev/qumo/internal/envconfig"
 	"github.com/qumo-dev/qumo/internal/gctune"
 	"github.com/qumo-dev/qumo/internal/hostcpu"
+	"github.com/qumo-dev/qumo/internal/hostmem"
+	"github.com/qumo-dev/qumo/internal/hostnet"
 	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/watermark"
@@ -139,10 +141,6 @@ func Run(args []string) error {
 		return fmt.Errorf("invalid FRAME_CAPACITY: %w", err)
 	}
 	// The watermarks the relay is full at (load.go).
-	maxClientSessions, err := watermark.FromEnv(watermark.EnvMaxClientSessions)
-	if err != nil {
-		return err
-	}
 	maxEgressKbps, err := watermark.FromEnv(watermark.EnvMaxEgressKbps)
 	if err != nil {
 		return err
@@ -151,10 +149,24 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	maxMemoryPercent, err := watermark.FromEnv(watermark.EnvMaxMemoryPercent)
+	if err != nil {
+		return err
+	}
 	// A watermark the relay can't keep stops it, as one it can't read does.
+	if maxEgressKbps > 0 {
+		if _, _, err := hostnet.Read(); err != nil {
+			return fmt.Errorf("%s needs the host's line counters: %w", watermark.EnvMaxEgressKbps, err)
+		}
+	}
 	if maxCPUPercent > 0 {
 		if _, err := hostcpu.Read(); err != nil {
 			return fmt.Errorf("%s needs the host's CPU times: %w", watermark.EnvMaxCPUPercent, err)
+		}
+	}
+	if maxMemoryPercent > 0 {
+		if _, err := hostmem.Read(); err != nil {
+			return fmt.Errorf("%s needs the relay's memory limit: %w", watermark.EnvMaxMemoryPercent, err)
 		}
 	}
 	quicConfig, err := quicConfigFromEnv()
@@ -265,9 +277,9 @@ func Run(args []string) error {
 		Peers:          peers,
 		NextSessionURI: os.Getenv("GOAWAY_REDIRECT_URI"),
 
-		MaxClientSessions: maxClientSessions,
-		MaxEgressKbps:     maxEgressKbps,
-		MaxCPUPercent:     maxCPUPercent,
+		MaxEgressKbps:    maxEgressKbps,
+		MaxCPUPercent:    maxCPUPercent,
+		MaxMemoryPercent: maxMemoryPercent,
 	}
 
 	// Setup signal handling for graceful shutdown

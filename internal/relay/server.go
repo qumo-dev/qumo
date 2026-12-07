@@ -114,7 +114,7 @@ type Server struct {
 	samplerCancel context.CancelFunc
 
 	// load is what the relay knows of its own load, against
-	// Config.MaxClientSessions, Config.MaxEgressKbps and Config.MaxCPUPercent:
+	// Config.MaxEgressKbps, Config.MaxCPUPercent and Config.MaxMemoryPercent:
 	// whether it is full, and whether a new client session is refused
 	// (load.go). Created and started with the sampler.
 	load *loadMonitor
@@ -301,12 +301,12 @@ func (s *Server) init() {
 		s.samplerCancel = cancel
 		go s.sampler.run(samplerCtx)
 
-		var maxSessions, maxEgress, maxCPU int64
+		var maxEgress, maxCPU, maxMemory int64
 		if s.Config != nil {
-			maxSessions, maxEgress, maxCPU = s.Config.MaxClientSessions, s.Config.MaxEgressKbps, s.Config.MaxCPUPercent
+			maxEgress, maxCPU, maxMemory = s.Config.MaxEgressKbps, s.Config.MaxCPUPercent, s.Config.MaxMemoryPercent
 		}
-		s.load = newLoadMonitor(maxSessions, maxEgress, maxCPU)
-		go s.load.run(samplerCtx, s.sampler.egress)
+		s.load = newLoadMonitor(maxEgress, maxCPU, maxMemory)
+		go s.load.run(samplerCtx)
 		if s.Meter != nil {
 			s.usage = newUsageReporter(s.Meter)
 			go s.usage.runForget(samplerCtx)

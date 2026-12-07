@@ -12,6 +12,8 @@ import (
 
 	"github.com/qumo-dev/qumo/internal/gctune"
 	"github.com/qumo-dev/qumo/internal/hostcpu"
+	"github.com/qumo-dev/qumo/internal/hostmem"
+	"github.com/qumo-dev/qumo/internal/hostnet"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
 
@@ -27,23 +29,28 @@ func Run(args []string) error {
 }
 
 // capacityEnv is the raw values of the capacity watermarks, as the relay
-// reads them.
+// reads them, and why each resource can't be measured here, if it can't: a
+// relay with that watermark then does not start.
 type capacityEnv struct {
-	maxClientSessions string
-	maxEgressKbps     string
-	maxCPUPercent     string
-	// cpuErr is why the host's CPU times can't be read here, if they can't:
-	// a relay with a CPU watermark then does not start.
-	cpuErr error
+	maxEgressKbps    string
+	maxCPUPercent    string
+	maxMemoryPercent string
+	lineErr          error
+	cpuErr           error
+	memoryErr        error
 }
 
 func capacityEnvFromOS() capacityEnv {
+	_, _, lineErr := hostnet.Read()
 	_, cpuErr := hostcpu.Read()
+	_, memoryErr := hostmem.Read()
 	return capacityEnv{
-		maxClientSessions: os.Getenv(watermark.EnvMaxClientSessions),
-		maxEgressKbps:     os.Getenv(watermark.EnvMaxEgressKbps),
-		maxCPUPercent:     os.Getenv(watermark.EnvMaxCPUPercent),
-		cpuErr:            cpuErr,
+		maxEgressKbps:    os.Getenv(watermark.EnvMaxEgressKbps),
+		maxCPUPercent:    os.Getenv(watermark.EnvMaxCPUPercent),
+		maxMemoryPercent: os.Getenv(watermark.EnvMaxMemoryPercent),
+		lineErr:          lineErr,
+		cpuErr:           cpuErr,
+		memoryErr:        memoryErr,
 	}
 }
 
@@ -64,28 +71,28 @@ func report(w io.Writer, env gctune.Env, capacity capacityEnv) error {
 func capacitySection(ew *errWriter, env capacityEnv) {
 	ew.printf("Capacity (when the relay is full, and when it refuses)\n")
 	ew.printf("  Inputs:\n")
-	ew.printf("    %s = %s\n", watermark.EnvMaxClientSessions, orUnset(env.maxClientSessions))
-	ew.printf("    %s     = %s\n", watermark.EnvMaxEgressKbps, orUnset(env.maxEgressKbps))
-	ew.printf("    %s     = %s\n", watermark.EnvMaxCPUPercent, orUnset(env.maxCPUPercent))
-	limitLine(ew, "Client sessions:", watermark.EnvMaxClientSessions, env.maxClientSessions, "")
-	limitLine(ew, "Egress:         ", watermark.EnvMaxEgressKbps, env.maxEgressKbps, " kbit/s")
-	limitLine(ew, "Host CPU:       ", watermark.EnvMaxCPUPercent, env.maxCPUPercent, "%")
-	if limit, err := watermark.Parse(watermark.EnvMaxCPUPercent, env.maxCPUPercent); err == nil && limit > 0 && env.cpuErr != nil {
-		ew.printf("  Warning:      %s needs the host's CPU times (%v): the relay will not start with it\n", watermark.EnvMaxCPUPercent, env.cpuErr)
-	}
+	ew.printf("    %s    = %s\n", watermark.EnvMaxEgressKbps, orUnset(env.maxEgressKbps))
+	ew.printf("    %s    = %s\n", watermark.EnvMaxCPUPercent, orUnset(env.maxCPUPercent))
+	ew.printf("    %s = %s\n", watermark.EnvMaxMemoryPercent, orUnset(env.maxMemoryPercent))
+	limitLine(ew, "Egress:  ", watermark.EnvMaxEgressKbps, env.maxEgressKbps, " kbit/s", "the host's line counters", env.lineErr)
+	limitLine(ew, "Host CPU:", watermark.EnvMaxCPUPercent, env.maxCPUPercent, "%", "the host's CPU times", env.cpuErr)
+	limitLine(ew, "Memory:  ", watermark.EnvMaxMemoryPercent, env.maxMemoryPercent, "%", "the relay's memory limit", env.memoryErr)
 	ew.printf("  Guidance:     Full is reported as qumo_relay_full: a control plane that reads it\n")
 	ew.printf("                offers the relay last. At the ceiling, 10%% above, the relay refuses\n")
 	ew.printf("                new client sessions at connect (503, or a close with \"full\") and the\n")
 	ew.printf("                client tries its next relay; sessions it holds and relay peers are\n")
-	ew.printf("                never refused. Egress counts all the relay sends, peers included,\n")
-	ew.printf("                since they share its line. Set a hub's %s below an\n", watermark.EnvMaxEgressKbps)
-	ew.printf("                edge's, so that a hub busy feeding its edges sends clients to them.\n")
-	ew.printf("                CPU is the whole host's, steal included (Linux only).\n")
+	ew.printf("                never refused. Each watermark is a resource, never a session count:\n")
+	ew.printf("                egress is the default route's interface, headers and peers included;\n")
+	ew.printf("                CPU the whole host's, steal included; memory the relay's working set\n")
+	ew.printf("                against the limit it is killed at. Set a hub's %s below\n", watermark.EnvMaxEgressKbps)
+	ew.printf("                an edge's, so that a hub busy feeding its edges sends clients to them.\n")
+	ew.printf("                All three are Linux only.\n")
 }
 
 // limitLine explains one watermark, or warns that the relay will not start
-// with its value.
-func limitLine(ew *errWriter, label, key, value, unit string) {
+// with it: a value it can't read, or a resource it can't measure here
+// (needs, measureErr).
+func limitLine(ew *errWriter, label, key, value, unit, needs string, measureErr error) {
 	limit, err := watermark.Parse(key, value)
 	switch {
 	case err != nil:
@@ -95,6 +102,9 @@ func limitLine(ew *errWriter, label, key, value, unit string) {
 	default:
 		ew.printf("  %s full at %d%s, room again at or below %d, new client sessions refused from %d\n",
 			label, limit, unit, watermark.Room(limit), watermark.Ceiling(limit))
+		if measureErr != nil {
+			ew.printf("  Warning:      %s needs %s (%v): the relay will not start with it\n", key, needs, measureErr)
+		}
 	}
 }
 

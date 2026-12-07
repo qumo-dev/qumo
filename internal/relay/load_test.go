@@ -5,17 +5,41 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/qumo-dev/qumo/internal/auth"
+	"github.com/qumo-dev/qumo/internal/hostmem"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// fakeLoad is the line and the memory a test monitor reads: the bytes sent so
+// far and the memory in use, which the test sets, and an error for each.
+type fakeLoad struct {
+	sent      uint64
+	lineErr   error
+	memory    hostmem.Usage
+	memoryErr error
+}
+
+// testMonitor is a monitor with the given watermarks over a fake line and
+// memory, exporting to gauges of its own rather than the relay's.
+func testMonitor(maxEgress, maxCPU, maxMemory int64) (*loadMonitor, *fakeLoad) {
+	m := newLoadMonitor(maxEgress, maxCPU, maxMemory)
+	f := &fakeLoad{}
+	m.readLine = func() (uint64, error) { return f.sent, f.lineErr }
+	if m.readMemory != nil {
+		m.readMemory = func() (hostmem.Usage, error) { return f.memory, f.memoryErr }
+	}
+	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
+	m.egressGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_egress_kbps"})
+	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
+	m.memoryGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_memory_percent"})
+	return m, f
+}
 
 func TestLimit_Judge(t *testing.T) {
 	tests := map[string]struct {
@@ -53,8 +77,6 @@ func TestLimit_Refuses(t *testing.T) {
 		"at the ceiling":                      {max: 100, value: 110, want: true},
 		"a tenth rounds up":                   {max: 15, value: 16, want: false},
 		"a tenth rounded up is the ceiling":   {max: 15, value: 17, want: true},
-		"a limit of one refuses from two":     {max: 1, value: 2, want: true},
-		"a limit of one admits the second":    {max: 1, value: 1, want: false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -82,47 +104,39 @@ func TestRetryAfter(t *testing.T) {
 }
 
 func TestLoadMonitor_Tick_EgressRate(t *testing.T) {
-	m := newLoadMonitor(0, 0, 0)
+	m, line := testMonitor(0, 0, 0)
 	start := time.Unix(1_000_000, 0)
 
-	m.tick(start, 0)
-	assert.Zero(t, m.egressKbps.Load(), "one sample has no rate yet")
+	m.tick(start)
+	assert.Zero(t, m.egressKbps.Load(), "one reading has no rate yet")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)), "not known yet")
 
 	// 1,250,000 bytes in 2 s is 5,000 kbit/s.
-	m.tick(start.Add(2*time.Second), 1_250_000)
+	line.sent = 1_250_000
+	m.tick(start.Add(2 * time.Second))
 	assert.Equal(t, int64(5000), m.egressKbps.Load())
+	assert.Equal(t, 5000.0, testutil.ToFloat64(m.egressGauge))
 
-	// Past the window, the rate spans the window only: the samples before it
+	// Past the window, the rate spans the window only: the readings before it
 	// are dropped but the newest at its start.
-	total := int64(1_250_000)
 	for i := 2; i <= 10; i++ {
-		total += 250_000 // 1,000 kbit/s
-		m.tick(start.Add(time.Duration(2*i)*time.Second), total)
+		line.sent += 250_000 // 1,000 kbit/s
+		m.tick(start.Add(time.Duration(2*i) * time.Second))
 	}
 	assert.Equal(t, int64(1000), m.egressKbps.Load())
-	assert.LessOrEqual(t, len(m.samples), int(loadWindow/loadTick)+1, "samples are bounded by the window")
+	assert.LessOrEqual(t, len(m.samples), int(loadWindow/loadTick)+1, "readings are bounded by the window")
 }
 
 func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
-	m := newLoadMonitor(0, 1000, 0) // full at 1,000 kbit/s, refusing from 1,100
-	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
+	m, line := testMonitor(1000, 0, 0) // full at 1,000 kbit/s, refusing from 1,100
 	at := time.Unix(1_000_000, 0)
-	total := int64(0)
 	// step sends kbps for one tick and judges.
-	step := func(kbps int64) {
+	step := func(kbps uint64) {
 		at = at.Add(loadTick)
-		total += kbps * 1000 / 8 * int64(loadTick/time.Second)
-		m.tick(at, total)
+		line.sent += kbps * 1000 / 8 * uint64(loadTick/time.Second)
+		m.tick(at)
 	}
-	// admits reports whether a session gets a place, and gives it back.
-	admits := func() bool {
-		release, ok := m.reserve()
-		if ok {
-			release()
-		}
-		return ok
-	}
-	m.tick(at, 0)
+	m.tick(at)
 
 	// The rate is over the window, so a burst shows gradually. Drive it to a
 	// steady 1,050 kbit/s: full, still admitting.
@@ -130,19 +144,19 @@ func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
 		step(1050)
 	}
 	assert.True(t, m.full.Load(), "at the watermark the relay is full")
-	assert.True(t, admits(), "below the ceiling it still admits")
+	assert.True(t, admits(m), "below the ceiling it still admits")
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.fullGauge))
 
 	for range 6 {
 		step(1200)
 	}
-	assert.False(t, admits(), "at the ceiling it refuses")
+	assert.False(t, admits(m), "at the ceiling it refuses")
 
 	for range 6 {
 		step(950)
 	}
 	assert.True(t, m.full.Load(), "above 90% of the watermark it stays full")
-	assert.True(t, admits(), "below the ceiling it admits again")
+	assert.True(t, admits(m), "below the ceiling it admits again")
 
 	for range 6 {
 		step(800)
@@ -151,43 +165,101 @@ func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
 	assert.Equal(t, 0.0, testutil.ToFloat64(m.fullGauge))
 }
 
-func TestLoadMonitor_Reserve_ClientSessions(t *testing.T) {
-	m := newLoadMonitor(10, 0, 0) // full at 10, refusing from 11
-	var releases []func()
-	for range 11 {
-		release, ok := m.reserve()
-		require.True(t, ok, "up to the ceiling every session gets a place")
-		releases = append(releases, release)
+// A line that can't be read is not judged: the relay admits rather than
+// refuse everyone on a reading nobody took, and starts the window over.
+func TestLoadMonitor_Tick_LineUnreadable(t *testing.T) {
+	m, line := testMonitor(1000, 0, 0)
+	at := time.Unix(1_000_000, 0)
+	m.tick(at)
+	for range 6 {
+		at = at.Add(loadTick)
+		line.sent += 2000 * 1000 / 8 * 2 // 2,000 kbit/s
+		m.tick(at)
 	}
+	require.False(t, admits(m))
 
-	_, ok := m.reserve()
-	assert.False(t, ok, "at the ceiling it refuses, without waiting for a tick")
+	line.lineErr = errors.New("no default route")
+	at = at.Add(loadTick)
+	m.tick(at)
 
-	releases[0]()
-	releases[0]()
-	assert.Equal(t, int64(10), m.clients.Load(), "a place is given back once, however often release is called")
-	_, ok = m.reserve()
-	assert.True(t, ok, "a session ending makes room at once")
-
-	m.tick(time.Unix(1_000_000, 0), 0)
-	assert.True(t, m.full.Load(), "eleven sessions are past the watermark: full")
+	assert.True(t, admits(m))
+	assert.False(t, m.full.Load())
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)))
+	assert.Empty(t, m.samples, "the window starts over")
 }
 
-func TestLoadMonitor_Reserve_Concurrent(t *testing.T) {
-	m := newLoadMonitor(100, 0, 0) // refusing from 110
-	var got atomic.Int64
-	var wg sync.WaitGroup
-	for range 500 {
-		wg.Go(func() {
-			if _, ok := m.reserve(); ok {
-				got.Add(1)
-			}
-		})
-	}
-	wg.Wait()
+// An interface whose counter went back (a reset) reads as no rate, not a
+// negative one.
+func TestLoadMonitor_Tick_LineCounterReset(t *testing.T) {
+	m, line := testMonitor(1000, 0, 0)
+	at := time.Unix(1_000_000, 0)
+	line.sent = 10_000_000
+	m.tick(at)
 
-	assert.Equal(t, int64(110), got.Load(), "a burst of connects takes exactly the places under the ceiling")
-	assert.Equal(t, int64(110), m.clients.Load())
+	line.sent = 0
+	m.tick(at.Add(loadTick))
+
+	assert.Zero(t, m.egressKbps.Load())
+}
+
+func TestLoadMonitor_Tick_FullAndRefusingOnMemory(t *testing.T) {
+	m, mem := testMonitor(0, 0, 80) // full at 80%, refusing from 88, room again at 72
+	at := time.Unix(1_000_000, 0)
+	// use sets the working set to percent of a 1 GiB limit and judges.
+	use := func(percent uint64) {
+		mem.memory = hostmem.Usage{Used: percent << 30 / 100, Limit: 1 << 30}
+		at = at.Add(loadTick)
+		m.tick(at)
+	}
+
+	use(70)
+	assert.False(t, m.full.Load(), "below the watermark there is room")
+	assert.Equal(t, 69.0, testutil.ToFloat64(m.memoryGauge), "rounded down")
+
+	use(81)
+	assert.True(t, m.full.Load(), "at the watermark the relay is full")
+	assert.True(t, admits(m), "below the ceiling it still admits")
+
+	use(89)
+	assert.False(t, admits(m), "at the ceiling it refuses, at once: memory is a level")
+
+	use(75)
+	assert.True(t, admits(m))
+	assert.True(t, m.full.Load(), "above 90% of the watermark it stays full")
+
+	use(72)
+	assert.False(t, m.full.Load(), "at 90% or less it has room again")
+
+	mem.memoryErr = errors.New("cgroup gone")
+	use(95)
+	assert.True(t, admits(m), "a relay that can't read its memory admits")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.memoryGauge)))
+}
+
+func TestLoadMonitor_Tick_NoMemoryWatermark(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+
+	m.tick(time.Unix(1_000_000, 0))
+
+	assert.Nil(t, m.readMemory, "without a watermark nothing is read")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.memoryGauge)))
+}
+
+// The client sessions are counted, for what the relay reports, and decide
+// nothing: any number is admitted while no resource is at its ceiling.
+func TestLoadMonitor_Reserve_CountsWithoutLimit(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+	var releases []func()
+	for range 10_000 {
+		release, ok := m.reserve()
+		require.True(t, ok)
+		releases = append(releases, release)
+	}
+	assert.Equal(t, int64(10_000), m.clients.Load())
+
+	releases[0]()
+	releases[0]()
+	assert.Equal(t, int64(9_999), m.clients.Load(), "a place is given back once, however often release is called")
 }
 
 func TestLoadMonitor_Reserve_NilMonitor(t *testing.T) {
@@ -202,7 +274,6 @@ func TestLoadMonitor_Reserve_NilMonitor(t *testing.T) {
 func TestServer_AdmitClient(t *testing.T) {
 	tests := map[string]struct {
 		authErr     error
-		wantErr     error
 		wantClients int64
 	}{
 		"admitted holds its place":  {wantClients: 1},
@@ -213,7 +284,7 @@ func TestServer_AdmitClient(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeAuth{err: tt.authErr}
 			srv := newTestServer("127.0.0.1:0")
-			srv.Config = &Config{MaxClientSessions: 10}
+			srv.Config = &Config{}
 			srv.Authorize = fake.authorize
 			t.Cleanup(func() { assert.NoError(t, srv.Close()) })
 			srv.init()
@@ -247,13 +318,8 @@ func TestServer_HandleWebTransport_Full(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeAuth{}
 			srv := newWebSocketTestServer(t, fake)
-			srv.Config.MaxClientSessions = 10
 			srv.init()
-			for range 11 {
-				release, ok := srv.load.reserve()
-				require.True(t, ok)
-				t.Cleanup(release)
-			}
+			srv.load.refusing.Store(true) // a resource at its ceiling
 			rec := httptest.NewRecorder()
 			refused := metricSessionsRefused.WithLabelValues(refusalFull)
 
@@ -263,36 +329,19 @@ func TestServer_HandleWebTransport_Full(t *testing.T) {
 			assert.Equal(t, "15", rec.Header().Get("Retry-After"), "whole seconds")
 			assert.Empty(t, fake.received(), "a full relay refuses before asking")
 			assert.Equal(t, 1.0, delta)
-			assert.Equal(t, int64(11), srv.load.clients.Load(), "a refused session takes no place")
+			assert.Zero(t, srv.load.clients.Load(), "a refused session takes no place")
 		})
 	}
 }
 
-func TestNewLoadMonitor_Limits(t *testing.T) {
-	tests := map[string]struct {
-		maxSessions, maxEgress int64
-		reservations           int
-		wantAdmits             bool
-	}{
-		"no limits admit any number":            {maxSessions: 0, maxEgress: 0, reservations: 10_000, wantAdmits: true},
-		"negative limits are no limits":         {maxSessions: -5, maxEgress: -5, reservations: 10_000, wantAdmits: true},
-		"the largest limit admits, not refuses": {maxSessions: math.MaxInt64, maxEgress: math.MaxInt64, reservations: 10_000, wantAdmits: true},
-		"a limit refuses at its ceiling":        {maxSessions: 100, reservations: 110, wantAdmits: false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			m := newLoadMonitor(tt.maxSessions, tt.maxEgress, 0)
-			for range tt.reservations {
-				_, ok := m.reserve()
-				require.True(t, ok)
-			}
-			m.tick(time.Unix(1_000_000, 0), 0)
+func TestNewLoadMonitor_NegativeLimitsAreNone(t *testing.T) {
+	m := newLoadMonitor(-5, -5, -5)
 
-			_, ok := m.reserve()
-
-			assert.Equal(t, tt.wantAdmits, ok)
-		})
-	}
+	assert.Zero(t, m.egress.max)
+	assert.Zero(t, m.cpu.max)
+	assert.Zero(t, m.memory.max)
+	assert.Nil(t, m.cpuMeter)
+	assert.Nil(t, m.readMemory)
 }
 
 // A server built without a Config has no limits.
@@ -311,18 +360,20 @@ func TestServer_AdmitClient_NoConfig(t *testing.T) {
 // Two ticks at the same instant measure no rate rather than divide by zero,
 // and a window with no new bytes measures zero.
 func TestLoadMonitor_Tick_NoElapsedTime(t *testing.T) {
-	m := newLoadMonitor(0, 1000, 0)
+	m, line := testMonitor(1000, 0, 0)
 	at := time.Unix(1_000_000, 0)
 
-	m.tick(at, 1_000_000)
-	m.tick(at, 2_000_000)
+	line.sent = 1_000_000
+	m.tick(at)
+	line.sent = 2_000_000
+	m.tick(at)
 	assert.Zero(t, m.egressKbps.Load(), "no time elapsed: no rate")
 
-	// 1,000,000 bytes since the window's first sample, 2 s ago: 4,000 kbit/s.
-	m.tick(at.Add(loadTick), 2_000_000)
+	// 1,000,000 bytes since the window's first reading, 2 s ago: 4,000 kbit/s.
+	m.tick(at.Add(loadTick))
 	assert.Equal(t, int64(4000), m.egressKbps.Load())
 
-	m.tick(at.Add(loadWindow+2*loadTick), 2_000_000)
+	m.tick(at.Add(loadWindow + 2*loadTick))
 	assert.Zero(t, m.egressKbps.Load(), "no bytes across a whole window: zero")
 }
 
@@ -332,16 +383,17 @@ func TestRun_RefusesInvalidWatermark(t *testing.T) {
 	tests := map[string]struct {
 		key, value string
 	}{
-		"client sessions not a number": {key: "MAX_CLIENT_SESSIONS", value: "many"},
-		"egress negative":              {key: "MAX_EGRESS_KBPS", value: "-1"},
-		"egress with a unit":           {key: "MAX_EGRESS_KBPS", value: "80M"},
-		"CPU past the highest":         {key: "MAX_CPU_PERCENT", value: "91"},
+		"egress negative":         {key: "MAX_EGRESS_KBPS", value: "-1"},
+		"egress with a unit":      {key: "MAX_EGRESS_KBPS", value: "80M"},
+		"CPU past the highest":    {key: "MAX_CPU_PERCENT", value: "91"},
+		"memory past the highest": {key: "MAX_MEMORY_PERCENT", value: "91"},
+		"memory not a number":     {key: "MAX_MEMORY_PERCENT", value: "lots"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("MAX_CLIENT_SESSIONS", "")
 			t.Setenv("MAX_EGRESS_KBPS", "")
 			t.Setenv("MAX_CPU_PERCENT", "")
+			t.Setenv("MAX_MEMORY_PERCENT", "")
 			t.Setenv(tt.key, tt.value)
 
 			err := Run(nil)

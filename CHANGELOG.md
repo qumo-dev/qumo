@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Breaking for capacity settings.** `MAX_CLIENT_SESSIONS` is gone: a relay with it set starts with no session limit. Use `MAX_MEMORY_PERCENT` against being killed, and `MAX_CPU_PERCENT` and `MAX_EGRESS_KBPS` against overload. `MAX_EGRESS_KBPS` now counts the host's line, not the media the relay writes, so a value set for media is reached sooner.
+
+### Changed
+
+- **A relay admits on the resources that run out, never on a session count (`internal/relay`, `internal/watermark`).** `MAX_CLIENT_SESSIONS` is removed: what a session costs depends on what it carries, so a count calibrated on one load is wrong for another. `MAX_EGRESS_KBPS` is judged against the bytes the host sends on its default route's interface (`internal/hostnet`), headers, resends and peers included, which is what a provider's line caps; counting the media missed the headers of small audio packets, about half of what audio puts on the line. `qumo_relay_egress_kbps` reports the line, `NaN` while unknown. Linux only.
+
+### Added
+
+- **`MAX_MEMORY_PERCENT`: a relay near the memory it is killed at says it is full, and refuses new client sessions (`internal/relay`, `internal/hostmem`).** The share is the relay's working set (its cgroup's `memory.current` less reclaimable `inactive_file`) against its cgroup's `memory.max`, else the host's memory, at most 90, with the same steps as the others: full from it until back down to 90%, refusing from 10% above it. Reported as `qumo_relay_memory_percent`. `qumo doctor` explains it and warns when this host can't measure a watermark set. Linux only.
+
 ## [v0.23.261204] - 2026-12-04
 
 ### Added

@@ -46,9 +46,12 @@ to start while it is set.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `MAX_CLIENT_SESSIONS` | `0` (no limit) | Client sessions at which the relay is full (`qumo_relay_full`), so a control plane that reads it offers the relay last. From 10% above (rounded up) it refuses new client sessions at connect. Peers are never refused. |
-| `MAX_EGRESS_KBPS` | `0` (no limit) | The same for media sent, in kbit/s over 10 s, peers included since they share the line. Set a hub's below an edge's, so a hub busy feeding its edges sends new clients to them. |
-| `MAX_CPU_PERCENT` | `0` (no limit) | The same for the host's busy CPU over 10 s, at most `90`. It bounds what egress doesn't: many small streams (audio) fill the CPU first. It counts the whole host, steal included, and in a container the machine's CPU, not the container's share. Linux only: elsewhere a relay with it set doesn't start. |
+| `MAX_EGRESS_KBPS` | `0` (no limit) | What the host sends on its line, in kbit/s over 10 s, at which the relay is full (`qumo_relay_full`), so a control plane that reads it offers the relay last. From 10% above (rounded up) it refuses new client sessions at connect. Peers are never refused. The line is the default route's interface, so headers, resends and peers count as they fill it, for small audio packets as for video. Set a hub's below an edge's, so a hub busy feeding its edges sends new clients to them. Linux only: elsewhere a relay with it set doesn't start. |
+| `MAX_CPU_PERCENT` | `0` (no limit) | The same for the host's busy CPU over 10 s, at most `90`. It bounds what the line doesn't: many small streams (audio) fill the CPU first. It counts the whole host, steal included, and in a container the machine's CPU, not the container's share. Linux only. |
+| `MAX_MEMORY_PERCENT` | `0` (no limit) | The same for the relay's working set, in percent of the memory it is killed at (its cgroup's `memory.max`, else the host's), at most `90`. Past that limit the kernel kills the relay and every session on it; this refuses new ones first. Linux only. |
+
+The relay has no session-count limit: what a session costs depends on what it carries, so the
+watermarks are the resources that run out.
 | `GROUP_CACHE_SIZE` | `8` | Completed groups kept per track for late subscribers; more absorbs slower starts at the cost of memory per track. |
 | `MAX_GROUP_BYTES` | `67108864` (64 MiB) | A group past it is aborted and its streams reset (`qumo_relay_groups_aborted_total{reason="limit"}`). Each frame counts at least `FRAME_CAPACITY`. |
 | `FRAME_CAPACITY` | `1500` | Frame buffer size in bytes, about one MTU. |

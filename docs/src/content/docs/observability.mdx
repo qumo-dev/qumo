@@ -61,10 +61,11 @@ session IDs and remote addresses are never labels, so the series don't grow with
 | `qumo_relay_sessions_total{transport,class}` | Counter | Sessions served: `transport` is `webtransport`, `websocket` or `quic`; `class` is `client` or `peer` (another relay, or anything holding a peer certificate). |
 | `qumo_relay_sessions_closed_total{transport,class,reason}` | Counter | `closed`, `dropped` (connection lost), or why the relay ended it. |
 | `qumo_relay_session_bytes_total{transport,class,direction}` | Counter | Bytes `sent` and `received`, added when a session ends. Relay-to-relay traffic is `class="peer"`. |
-| `qumo_relay_full` | Gauge | 1 while a capacity watermark is reached (`MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`), until back under 90% of it. |
+| `qumo_relay_full` | Gauge | 1 while a capacity watermark is reached (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), until back under 90% of it. |
 | `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused at connect: `full`, at 10% above a watermark. |
-| `qumo_relay_egress_kbps` | Gauge | Media sent, peers included, over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. |
+| `qumo_relay_egress_kbps` | Gauge | What the host sends on its line (the default route's interface, headers and peers included) over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. `NaN` until two readings, or when the line's counters can't be read. |
 | `qumo_relay_host_cpu_percent` | Gauge | The host's busy CPU, steal included, over the last 10 s; `NaN` when unknown (`MAX_CPU_PERCENT` unset, the first 10 s, or unreadable CPU times). |
+| `qumo_relay_memory_percent` | Gauge | The relay's working set in percent of the memory it is killed at; `NaN` when unknown (`MAX_MEMORY_PERCENT` unset, or unreadable). |
 | `qumo_relay_session_rtt_ms{remote}`, `qumo_relay_session_rtt_seconds{remote}` | Gauge, Histogram | Smoothed RTT per session. |
 | `qumo_relay_session_estimated_bitrate_bps{remote}` | Gauge | Estimated available bandwidth per session. |
 | `qumo_relay_conn_smoothed_rtt_ms{remote}`, `qumo_relay_conn_packet_loss_rate{remote}` | Gauge | QUIC-level RTT and cumulative loss, native QUIC sessions only. |
@@ -110,7 +111,7 @@ environment: it starts nothing and connects to nothing, so it can check a settin
 deploy it.
 
 ```sh
-RELAY_GOGC=800 MAX_CLIENT_SESSIONS=5000 qumo doctor
+RELAY_GOGC=800 MAX_CPU_PERCENT=75 MAX_MEMORY_PERCENT=80 qumo doctor
 ```
 
 It reports which of `GOGC` and `RELAY_GOGC` won (or the runtime default), and for each
