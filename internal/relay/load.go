@@ -100,14 +100,18 @@ type loadMonitor struct {
 	// clients is the client sessions admitted and not yet ended, what the
 	// relay reports it holds.
 	clients atomic.Int64
-	// shareMu guards tenants, and makes judging a session's share and
-	// counting it one step, so a burst of one tenant's connects can't all
-	// pass its share before any is counted.
+	// shareMu guards tenants and places, and makes judging a session's share
+	// and counting it one step, so a burst of one tenant's connects can't
+	// all pass its share before any is counted.
 	shareMu sync.Mutex
-	// tenants is the client sessions each tenant holds, by the kid of the
-	// key that signed their credential ("" for none): who holds the relay
-	// while it is full (reserve).
+	// tenants is the client sessions each tenant holds (tenantOf; "" for a
+	// session with no tenant yet): who holds the relay while it is full
+	// (reserve).
 	tenants map[string]int64
+	// places is the tenant each admitted session is counted under, by
+	// session id, so that an anonymous session's place moves to its tenant
+	// once its first ticket names it (retenant).
+	places map[string]string
 	// egressKbps is the line's rate over the last loadWindow.
 	egressKbps atomic.Int64
 	// refusing is set while a resource is at its ceiling, as of the last
@@ -149,6 +153,7 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 		memoryGauge: metricLoadMemoryPercent,
 		readLine:    readLine,
 		tenants:     make(map[string]int64),
+		places:      make(map[string]string),
 	}
 	if m.cpu.max > 0 {
 		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
@@ -202,10 +207,11 @@ func (m *loadMonitor) atCeiling() bool {
 	return m != nil && m.refusing.Load()
 }
 
-// reserve takes a place for a new client session of tenant, and reports why
-// it got none: errFull while a resource is at its ceiling, errShare while
-// the relay is full and tenant already holds its share. release gives the
-// place back, once; the caller calls it when the session ends.
+// reserve takes a place for client session id of tenant, and reports why it
+// got none: errFull while a resource is at its ceiling, errShare while the
+// relay is full and tenant already holds its share. release gives the place
+// back, once, from whichever tenant it is counted under by then; the caller
+// calls it when the session ends.
 //
 // A full relay is shared, not capped: below the ceiling it admits a tenant
 // that holds less than an equal share of its client sessions (the tenants
@@ -213,8 +219,13 @@ func (m *loadMonitor) atCeiling() bool {
 // or more, so the tenant holding the most is refused first and a newcomer
 // still gets in. A tenant alone may take the whole relay. There is no
 // share while the relay has room: shares matter only when there is not
-// enough for everyone.
-func (m *loadMonitor) reserve(tenant string) (release func(), err error) {
+// enough for everyone. A session with no tenant yet ("", one that connected
+// without a credential) is not judged: it may name its tenant only with a
+// ticket after it connects (retenant), and the relay bounds such sessions
+// already (Server.MaxPendingAnonymous, Server.AuthDeadline). Judging them
+// together would make every customer's not-yet-identified viewers one
+// tenant, the one refused first.
+func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	if m == nil {
 		return func() {}, nil
 	}
@@ -223,22 +234,47 @@ func (m *loadMonitor) reserve(tenant string) (release func(), err error) {
 	}
 	m.shareMu.Lock()
 	defer m.shareMu.Unlock()
-	if m.full.Load() && !m.withinShare(tenant) {
+	if tenant != "" && m.full.Load() && !m.withinShare(tenant) {
 		return nil, errShare
 	}
 	m.tenants[tenant]++
+	m.places[id] = tenant
 	m.clients.Add(1)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			m.shareMu.Lock()
 			defer m.shareMu.Unlock()
-			if m.tenants[tenant]--; m.tenants[tenant] <= 0 {
-				delete(m.tenants, tenant)
-			}
+			m.leave(m.places[id])
+			delete(m.places, id)
 			m.clients.Add(-1)
 		})
 	}, nil
+}
+
+// retenant counts session id's place under tenant from now on: an anonymous
+// session's, once its first ticket named its tenant. It refuses nothing: the
+// session is open, and the share judges the sessions that come after it.
+func (m *loadMonitor) retenant(id, tenant string) {
+	if m == nil {
+		return
+	}
+	m.shareMu.Lock()
+	defer m.shareMu.Unlock()
+	old, ok := m.places[id]
+	if !ok || old == tenant {
+		return
+	}
+	m.leave(old)
+	m.tenants[tenant]++
+	m.places[id] = tenant
+}
+
+// leave takes one session from tenant's count. m.shareMu is held.
+func (m *loadMonitor) leave(tenant string) {
+	if m.tenants[tenant]--; m.tenants[tenant] <= 0 {
+		delete(m.tenants, tenant)
+	}
 }
 
 // withinShare reports whether tenant holds less than an equal share of the

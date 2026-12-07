@@ -709,7 +709,7 @@ func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Gra
 	}
 	g, err = s.admit(ctx, req, func(g *auth.Grant) error {
 		var err error
-		release, err = s.load.reserve(tenantOf(g))
+		release, err = s.load.reserve(req.ID, tenantOf(g))
 		return err
 	})
 	if err != nil {
@@ -1142,7 +1142,11 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		a.settleRefused()
 	case anonymous:
 		a.settleGranted(publishes,
-			func(publishes bool) { s.usage.open(a.req.ID, usageSession{kid: tg.KeyID(), publishes: publishes}) },
+			func(publishes bool) {
+				s.usage.open(a.req.ID, usageSession{kid: tg.KeyID(), publishes: publishes})
+				// Bound for good: its place on a full relay is its tenant's now.
+				s.load.retenant(a.req.ID, tenantOf(tg))
+			},
 			func() { s.usage.publishing(a.req.ID) })
 	}
 	if !current {

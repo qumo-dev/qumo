@@ -185,7 +185,7 @@ func cpuMonitor(t *testing.T) (*loadMonitor, *fakeHost, func(percent uint64)) {
 // admits reports whether m gives a session of a tenant alone a place, and
 // gives it back.
 func admits(m *loadMonitor) bool {
-	release, err := m.reserve("")
+	release, err := m.reserve(sessionID(), "")
 	if err == nil {
 		release()
 	}
