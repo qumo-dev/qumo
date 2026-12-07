@@ -1,11 +1,14 @@
 package relay
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"runtime/metrics"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/hostmem"
+	"github.com/qumo-dev/qumo/token"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -282,13 +286,13 @@ func TestLoadMonitor_Tick_NoMemoryWatermark(t *testing.T) {
 }
 
 // The client sessions are counted, for what the relay reports, and decide
-// nothing: any number is admitted while no resource is at its ceiling.
+// nothing while the relay has room: any number is admitted.
 func TestLoadMonitor_Reserve_CountsWithoutLimit(t *testing.T) {
 	m, _ := testMonitor(0, 0, 0)
 	var releases []func()
-	for range 10_000 {
-		release, ok := m.reserve()
-		require.True(t, ok)
+	for i := range 10_000 {
+		release, err := m.reserve(sessionID(), []string{"a", "b"}[i%2])
+		require.NoError(t, err)
 		releases = append(releases, release)
 	}
 	assert.Equal(t, int64(10_000), m.clients.Load())
@@ -296,15 +300,205 @@ func TestLoadMonitor_Reserve_CountsWithoutLimit(t *testing.T) {
 	releases[0]()
 	releases[0]()
 	assert.Equal(t, int64(9_999), m.clients.Load(), "a place is given back once, however often release is called")
+	assert.Equal(t, int64(4_999), m.tenants["a"])
+}
+
+// holdPlaces takes n places for tenant in m, and returns their releases.
+func holdPlaces(t *testing.T, m *loadMonitor, tenant string, n int) []func() {
+	t.Helper()
+	releases := make([]func(), 0, n)
+	for range n {
+		release, err := m.reserve(sessionID(), tenant)
+		require.NoError(t, err)
+		releases = append(releases, release)
+	}
+	return releases
+}
+
+// A full relay is shared, not capped: the tenant holding its share or more
+// is refused, one holding less, or a newcomer, still gets in.
+func TestLoadMonitor_Reserve_FairShareWhenFull(t *testing.T) {
+	tests := map[string]struct {
+		held   map[string]int
+		tenant string
+		want   error
+	}{
+		"the tenant holding the most is refused":            {held: map[string]int{"big": 90, "small": 10}, tenant: "big", want: errShare},
+		"a tenant below its share gets in":                  {held: map[string]int{"big": 90, "small": 10}, tenant: "small"},
+		"a newcomer gets in":                                {held: map[string]int{"big": 90, "small": 10}, tenant: "new"},
+		"a tenant alone may take the relay":                 {held: map[string]int{"only": 500}, tenant: "only"},
+		"equal shares refuse the next of either":            {held: map[string]int{"a": 50, "b": 50}, tenant: "a", want: errShare},
+		"a session with no tenant yet is not judged":        {held: map[string]int{"": 80, "a": 20}, tenant: ""},
+		"sessions with no tenant yet shrink no one's share": {held: map[string]int{"a": 60, "b": 40, "": 5}, tenant: "b"},
+		"nor make a tenant alone share":                     {held: map[string]int{"a": 90, "": 50}, tenant: "a"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, _ := testMonitor(0, 0, 0)
+			for tenant, n := range tt.held {
+				holdPlaces(t, m, tenant, n)
+			}
+			m.full.Store(true)
+
+			_, err := m.reserve(sessionID(), tt.tenant)
+
+			assert.ErrorIs(t, err, tt.want)
+			if tt.want != nil {
+				assert.ErrorIs(t, err, errFull, "to the client a share refusal is full")
+			}
+		})
+	}
+}
+
+// sessionIDs numbers the sessions a test reserves places for.
+var sessionIDs atomic.Int64
+
+// sessionID is a session id no other test reservation has.
+func sessionID() string {
+	return fmt.Sprint("s", sessionIDs.Add(1))
+}
+
+// An anonymous session is counted without a tenant until its first ticket
+// names one; its place then moves to that tenant, and the share judges the
+// sessions after it by where they all are now. Moving refuses nothing.
+func TestLoadMonitor_Retenant(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+	holdPlaces(t, m, "org-1", 10)
+	anon := sessionID()
+	release, err := m.reserve(anon, "")
+	require.NoError(t, err)
+	m.full.Store(true)
+
+	m.retenant(anon, "org-2")
+
+	assert.Equal(t, int64(1), m.tenants["org-2"])
+	assert.NotContains(t, m.tenants, "", "the no-tenant count gave its place up")
+	_, err = m.reserve(sessionID(), "org-2")
+	assert.NoError(t, err, "org-2 holds 1 of 11: below its share")
+	_, err = m.reserve(sessionID(), "org-1")
+	assert.ErrorIs(t, err, errShare, "org-1 holds 10 of 12: past its share")
+
+	release()
+	assert.Equal(t, int64(1), m.tenants["org-2"], "the release came off org-2, where the place was")
+
+	m.retenant("gone", "org-3")
+	assert.NotContains(t, m.tenants, "org-3", "a session that has ended is not moved")
+}
+
+// Shares matter only while the relay is full; at a resource's ceiling every
+// tenant is refused.
+func TestLoadMonitor_Reserve_ShareOnlyWhenFull(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+	holdPlaces(t, m, "big", 90)
+	holdPlaces(t, m, "small", 10)
+
+	_, err := m.reserve(sessionID(), "big")
+	require.NoError(t, err, "with room there are no shares")
+
+	m.refusing.Store(true)
+	_, err = m.reserve(sessionID(), "new")
+	assert.ErrorIs(t, err, errFull)
+	assert.NotErrorIs(t, err, errShare, "at the ceiling it is full for everyone")
+}
+
+// A session ending gives its tenant's share back.
+func TestLoadMonitor_Reserve_ReleaseRestoresShare(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+	releases := holdPlaces(t, m, "a", 50)
+	holdPlaces(t, m, "b", 50)
+	m.full.Store(true)
+	_, err := m.reserve(sessionID(), "a")
+	require.ErrorIs(t, err, errShare)
+
+	releases[0]()
+	releases[1]()
+
+	_, err = m.reserve(sessionID(), "a")
+	assert.NoError(t, err, "48 of 99 is below an equal share of 50")
+	assert.Equal(t, int64(49), m.tenants["a"])
+}
+
+// A tenant whose last session ended no longer counts among the tenants a
+// full relay is shared between: the one left is alone, and may take it all.
+func TestLoadMonitor_Reserve_DepartedTenantHoldsNoShare(t *testing.T) {
+	m, _ := testMonitor(0, 0, 0)
+	gone := holdPlaces(t, m, "a", 2)
+	holdPlaces(t, m, "b", 8)
+	m.full.Store(true)
+	_, err := m.reserve(sessionID(), "b")
+	require.ErrorIs(t, err, errShare, "b holds 8 of 10, past an equal share with a")
+
+	gone[0]()
+	gone[1]()
+
+	_, err = m.reserve(sessionID(), "b")
+	assert.NoError(t, err, "with a gone, b is alone on the relay")
+	assert.Equal(t, int64(9), m.clients.Load())
 }
 
 func TestLoadMonitor_Reserve_NilMonitor(t *testing.T) {
 	var m *loadMonitor
 
-	release, ok := m.reserve()
+	release, err := m.reserve(sessionID(), "a")
 
-	assert.True(t, ok, "a server without a monitor admits")
+	assert.NoError(t, err, "a server without a monitor admits")
 	release()
+}
+
+// A tenant's session refused its share, after its credential was checked,
+// leaves nothing recorded: no place and no usage session.
+func TestServer_AdmitClient_ShareRefusal(t *testing.T) {
+	keys := newTicketTestKeys(t)
+	g, err := keys.verifier.FirstTicket(signTest(t, keys.session, token.Grant{Root: "/acme/live/", Subscribe: []string{"/"}}))
+	require.NoError(t, err)
+	srv := newTestServer("127.0.0.1:0")
+	srv.Config = &Config{}
+	srv.Authorize = func(context.Context, auth.Request) (*auth.Grant, error) { return g, nil }
+	t.Cleanup(func() { assert.NoError(t, srv.Close()) })
+	srv.init()
+	holdPlaces(t, srv.load, g.Tenant(), 10)
+	holdPlaces(t, srv.load, "other", 1)
+	srv.load.full.Store(true)
+	refused := metricSessionsRefused.WithLabelValues(refusalShare)
+
+	delta := counterDelta(t, func() {
+		_, _, err = srv.admitClient(t.Context(), auth.Request{Event: auth.EventConnect, ID: sessionID()})
+	}, refused)
+
+	assert.ErrorIs(t, err, errFull)
+	assert.Equal(t, refusalFull, refusalReason(err), "the client is told the relay is full")
+	assert.Equal(t, 1.0, delta)
+	assert.Equal(t, int64(11), srv.load.clients.Load(), "the refused session took no place")
+}
+
+// A place refused after the credential was checked is recorded as what
+// refused it: share for a tenant past its share, full for a ceiling the relay
+// reached during the check, not share for both.
+func TestServer_Admit_PlaceRefusalOutcome(t *testing.T) {
+	tests := map[string]struct {
+		placeErr error
+		want     string
+	}{
+		"its tenant's share":             {placeErr: errShare, want: authShare},
+		"a ceiling reached in the check": {placeErr: errFull, want: authFull},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer("127.0.0.1:0")
+			srv.Authorize = admitUnchecked
+			t.Cleanup(func() { assert.NoError(t, srv.Close()) })
+			srv.init()
+			result := metricAuthRequests.WithLabelValues(auth.EventConnect, tt.want)
+
+			var err error
+			delta := counterDelta(t, func() {
+				_, err = srv.admit(t.Context(), auth.Request{Event: auth.EventConnect}, func(*auth.Grant) error { return tt.placeErr })
+			}, result)
+
+			assert.ErrorIs(t, err, tt.placeErr)
+			assert.Equal(t, 1.0, delta)
+		})
+	}
 }
 
 func TestServer_AdmitClient(t *testing.T) {

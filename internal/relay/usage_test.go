@@ -348,7 +348,7 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 		jwt := signTok(token.Grant{Root: "/acme/app/", Publish: []string{"/live"}, Subscribe: []string{"/"}})
 		req := auth.Request{ID: "s1", Event: auth.EventConnect, Query: url.Values{"jwt": {jwt}}.Encode()}
 
-		_, err := srv.admit(context.Background(), req)
+		_, err := srv.admit(context.Background(), req, placeAny)
 		require.NoError(t, err)
 		srv.usage.revalidated("s1", auth.Bytes{Sent: 10, Received: 20}, true)
 		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 30, BytesReceived: 40}, usage.ReasonClosed)
@@ -374,7 +374,7 @@ func TestRelay_UsageLifecycle(t *testing.T) {
 		jwt := signTok(token.Grant{Root: "/acme/app/", Publish: []string{"/live"}})
 		req := auth.Request{ID: "s1", Event: auth.EventConnect, Query: url.Values{"jwt": {jwt}}.Encode()}
 
-		_, err := srv.admit(context.Background(), req)
+		_, err := srv.admit(context.Background(), req, placeAny)
 		require.NoError(t, err)
 		srv.reportEnd(context.Background(), req, moqt.SessionStats{BytesSent: 5}, usage.ReasonClosed)
 		srv.usage.revalidated("s1", auth.Bytes{Sent: 9}, true)

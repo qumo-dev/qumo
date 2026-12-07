@@ -52,6 +52,17 @@ to start while it is set.
 
 The relay has no session-count limit: what a session costs depends on what it carries, so the
 watermarks are the resources that run out.
+
+While the relay is full (a watermark reached, its ceiling not yet), it is **shared** between
+tenants rather than capped: a tenant is the owner the key set names for the key that signed a
+session's credential (its `tenant` member, else the key itself), and a new
+session is admitted only if its tenant holds less than an equal share of the client sessions
+(`qumo_relay_sessions_refused_total{reason="share"}` counts the others). The tenant holding the
+most is refused first, a newcomer still gets in, and a tenant alone may take the whole relay.
+A session that connects without a credential and shows its first ticket afterwards is not
+judged at connect (the relay bounds such sessions already); once its ticket is granted it counts
+as its key's tenant. At the ceiling every new session is refused. The client is told the relay
+is full either way.
 | `GROUP_CACHE_SIZE` | `8` | Completed groups kept per track for late subscribers; more absorbs slower starts at the cost of memory per track. |
 | `MAX_GROUP_BYTES` | `67108864` (64 MiB) | A group past it is aborted and its streams reset (`qumo_relay_groups_aborted_total{reason="limit"}`). Each frame counts at least `FRAME_CAPACITY`. |
 | `FRAME_CAPACITY` | `1500` | Frame buffer size in bytes, about one MTU. |

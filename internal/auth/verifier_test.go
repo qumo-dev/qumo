@@ -730,6 +730,30 @@ func TestVerifier_FirstTicket(t *testing.T) {
 	}
 }
 
+// A grant's tenant is its key's, as the key set names it, so two keys of one
+// organization are one tenant; a key the set names no tenant for is a
+// tenant of its own, by its kid.
+func TestVerifier_GrantTenant(t *testing.T) {
+	first, second, alone := genKey(t, "acme/app"), genKey(t, "acme/app"), genKey(t, "acme/app")
+	keys := []token.Key{first.Public(), second.Public(), alone.Public()}
+	keys[0].Tenant, keys[1].Tenant = "org-1", "org-1"
+	raw, err := token.MarshalKeySet(keys...)
+	require.NoError(t, err)
+	v := verifierWith(t, raw, time.Now())
+	listen := token.Grant{Root: "/acme/app/room/42/", Subscribe: []string{"/"}}
+
+	tenantOf := func(key token.SigningKey) string {
+		g, err := v.FirstTicket(sign(t, key, listen))
+		require.NoError(t, err)
+		return g.Tenant()
+	}
+
+	assert.Equal(t, "org-1", tenantOf(first))
+	assert.Equal(t, "org-1", tenantOf(second), "another key of the same tenant shares its tenant")
+	assert.Equal(t, alone.ID, tenantOf(alone), "a key with no tenant is its own")
+	assert.Empty(t, NewGrant(listen, 0).Tenant(), "a grant no key signed has none")
+}
+
 // OptInKey names the key an egress bills a broadcast's opt-in to: one whose
 // prefix the broadcast lies beneath and that holds the opt-in, the longest
 // prefix first, then the lowest kid.

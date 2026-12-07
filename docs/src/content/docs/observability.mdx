@@ -62,7 +62,7 @@ session IDs and remote addresses are never labels, so the series don't grow with
 | `qumo_relay_sessions_closed_total{transport,class,reason}` | Counter | `closed`, `dropped` (connection lost), or why the relay ended it. |
 | `qumo_relay_session_bytes_total{transport,class,direction}` | Counter | Bytes `sent` and `received`, added when a session ends. Relay-to-relay traffic is `class="peer"`. |
 | `qumo_relay_full` | Gauge | 1 while a capacity watermark is reached (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), until back under 90% of it. |
-| `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused at connect: `full`, at 10% above a watermark. |
+| `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused at connect: `full`, at 10% above a watermark; `share`, full and the session's tenant (the key that signed its credential) holding its equal share. |
 | `qumo_relay_egress_kbps` | Gauge | What the host sends on its line (the default route's interface, headers and peers included) over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. `NaN` until two readings, or when the line's counters can't be read. |
 | `qumo_relay_host_cpu_percent` | Gauge | The host's busy CPU, steal included, over the last 10 s; `NaN` when unknown (`MAX_CPU_PERCENT` unset, the first 10 s, or unreadable CPU times). |
 | `qumo_relay_memory_percent` | Gauge | The relay's working set in percent of the memory it is killed at; `NaN` when unknown (`MAX_MEMORY_PERCENT` unset, or unreadable). |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// placeAny is admit's place for a test of the check alone: every session
+// gets one.
+func placeAny(*auth.Grant) error { return nil }
 
 func TestSessionGrant(t *testing.T) {
 	g := &auth.Grant{}
@@ -167,7 +172,7 @@ func TestServer_Admit_Metrics(t *testing.T) {
 			var err error
 
 			delta := counterDelta(t, func() {
-				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect})
+				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect}, placeAny)
 			}, counter)
 
 			assert.Equal(t, 1.0, delta)
@@ -1171,6 +1176,30 @@ func TestServer_ServeAuth_AnonymousConcurrentTickets(t *testing.T) {
 		require.Len(t, opens, 1, "a session is opened at most once")
 		assert.Equal(t, keys.session.ID, opens[0].KID)
 	}
+}
+
+// An anonymous session's place on the relay is counted with no tenant until
+// its first ticket is granted, then under the ticket key's tenant: the share
+// a full relay keeps judges it as that tenant's viewer, not as one of every
+// customer's viewers who have yet to show a ticket.
+func TestServer_ServeAuth_FirstTicketMovesThePlace(t *testing.T) {
+	keys := newTicketTestKeys(t)
+	srv := newTicketTestServer(t, keys)
+	sess := dialTest(t, srv, "")
+	tenants := func() map[string]int64 {
+		srv.load.shareMu.Lock()
+		defer srv.load.shareMu.Unlock()
+		return maps.Clone(srv.load.tenants)
+	}
+	require.Eventually(t, func() bool { return tenants()[""] == 1 }, 5*time.Second, 10*time.Millisecond, "connected with no tenant")
+
+	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
+	require.NoError(t, err)
+
+	assert.Eventually(t, func() bool {
+		got := tenants()
+		return got[keys.session.ID] == 1 && got[""] == 0
+	}, 5*time.Second, 10*time.Millisecond, "the place moved to the ticket key's tenant: %v", tenants())
 }
 
 // A ticket binds an anonymous session to its key only while it is granted:

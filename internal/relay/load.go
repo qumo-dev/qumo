@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"runtime/metrics"
@@ -21,6 +22,11 @@ import (
 // errFull refuses a client session while the relay is at its ceiling: it is
 // unavailable here, and the client tries its next relay (load.go).
 var errFull = errors.New("relay: at capacity")
+
+// errShare refuses a client session while the relay is full and its tenant
+// holds its share (loadMonitor.reserve). To the client it is errFull: it
+// tries its next relay.
+var errShare = fmt.Errorf("%w: its tenant holds its share", errFull)
 
 const (
 	// loadTick is how often the relay measures its line, its host's CPU and
@@ -91,9 +97,21 @@ type egressSample struct {
 // lower watermark is for. CPU counts the whole host for the same reason:
 // whatever makes it busy, the relay's viewers wait.
 type loadMonitor struct {
-	// clients is the client sessions admitted and not yet ended. It decides
-	// nothing here; it is what the relay reports it holds.
+	// clients is the client sessions admitted and not yet ended, what the
+	// relay reports it holds.
 	clients atomic.Int64
+	// shareMu guards tenants and places, and makes judging a session's share
+	// and counting it one step, so a burst of one tenant's connects can't
+	// all pass its share before any is counted.
+	shareMu sync.Mutex
+	// tenants is the client sessions each tenant holds (tenantOf; "" for a
+	// session with no tenant yet): who holds the relay while it is full
+	// (reserve).
+	tenants map[string]int64
+	// places is the tenant each admitted session is counted under, by
+	// session id, so that an anonymous session's place moves to its tenant
+	// once its first ticket names it (retenant).
+	places map[string]string
 	// egressKbps is the line's rate over the last loadWindow.
 	egressKbps atomic.Int64
 	// refusing is set while a resource is at its ceiling, as of the last
@@ -134,6 +152,8 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 		cpuGauge:    metricLoadHostCPUPercent,
 		memoryGauge: metricLoadMemoryPercent,
 		readLine:    readLine,
+		tenants:     make(map[string]int64),
+		places:      make(map[string]string),
 	}
 	if m.cpu.max > 0 {
 		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
@@ -180,20 +200,104 @@ func readLine() (uint64, error) {
 	return sent, err
 }
 
-// reserve takes a place for a new client session, and reports whether it
-// got one: not while a resource is at its ceiling, as of the last tick.
-// release gives the place back, once; the caller calls it when the session
-// ends.
-func (m *loadMonitor) reserve() (release func(), ok bool) {
+// atCeiling reports whether a resource is at its ceiling, as of the last
+// tick: every new client session is refused, before its credential is
+// checked.
+func (m *loadMonitor) atCeiling() bool {
+	return m != nil && m.refusing.Load()
+}
+
+// reserve takes a place for client session id of tenant, and reports why it
+// got none: errFull while a resource is at its ceiling, errShare while the
+// relay is full and tenant already holds its share. release gives the place
+// back, once, from whichever tenant it is counted under by then; the caller
+// calls it when the session ends.
+//
+// A full relay is shared, not capped: below the ceiling it admits a tenant
+// that holds less than an equal share of its client sessions (the tenants
+// holding any, the new one counted), and refuses one that holds that much
+// or more, so the tenant holding the most is refused first and a newcomer
+// still gets in. A tenant alone may take the whole relay. There is no
+// share while the relay has room: shares matter only when there is not
+// enough for everyone. A session with no tenant yet ("", one that connected
+// without a credential) is not judged: it may name its tenant only with a
+// ticket after it connects (retenant), and the relay bounds such sessions
+// already (Server.MaxPendingAnonymous, Server.AuthDeadline). Judging them
+// together would make every customer's not-yet-identified viewers one
+// tenant, the one refused first.
+func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	if m == nil {
-		return func() {}, true
+		return func() {}, nil
 	}
 	if m.refusing.Load() {
-		return nil, false
+		return nil, errFull
 	}
+	m.shareMu.Lock()
+	defer m.shareMu.Unlock()
+	if tenant != "" && m.full.Load() && !m.withinShare(tenant) {
+		return nil, errShare
+	}
+	m.tenants[tenant]++
+	m.places[id] = tenant
 	m.clients.Add(1)
 	var once sync.Once
-	return func() { once.Do(func() { m.clients.Add(-1) }) }, true
+	return func() {
+		once.Do(func() {
+			m.shareMu.Lock()
+			defer m.shareMu.Unlock()
+			m.leave(m.places[id])
+			delete(m.places, id)
+			m.clients.Add(-1)
+		})
+	}, nil
+}
+
+// retenant counts session id's place under tenant from now on: an anonymous
+// session's, once its first ticket named its tenant. It refuses nothing: the
+// session is open, and the share judges the sessions that come after it.
+func (m *loadMonitor) retenant(id, tenant string) {
+	if m == nil {
+		return
+	}
+	m.shareMu.Lock()
+	defer m.shareMu.Unlock()
+	old, ok := m.places[id]
+	if !ok || old == tenant {
+		return
+	}
+	m.leave(old)
+	m.tenants[tenant]++
+	m.places[id] = tenant
+}
+
+// leave takes one session from tenant's count. m.shareMu is held.
+func (m *loadMonitor) leave(tenant string) {
+	if m.tenants[tenant]--; m.tenants[tenant] <= 0 {
+		delete(m.tenants, tenant)
+	}
+}
+
+// withinShare reports whether tenant holds less than an equal share of the
+// client sessions its fellow tenants hold: their total over the tenants
+// holding any, tenant counted among them, rounded up. Sessions with no
+// tenant yet are left out of both: they are not judged, and counting them
+// would only shrink every tenant's share. m.shareMu is held.
+func (m *loadMonitor) withinShare(tenant string) bool {
+	held, holds := m.tenants[tenant]
+	unknown, anyUnknown := m.tenants[""]
+	n := int64(len(m.tenants))
+	if anyUnknown {
+		n--
+	}
+	if !holds {
+		n++
+	}
+	if n <= 1 {
+		return true
+	}
+	total := m.clients.Load() - unknown
+	share := (total + n - 1) / n
+	return held < share
 }
 
 // run measures and judges every loadTick until ctx is done.
