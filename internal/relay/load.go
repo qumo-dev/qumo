@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime/metrics"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -153,9 +154,39 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
 	}
 	if m.memory.max > 0 {
-		m.readMemory = hostmem.Read
+		m.readMemory = func() (hostmem.Usage, error) { return readMemory(hostmem.Read, heapFreeBytes) }
 	}
 	return m
+}
+
+// heapFreeMetric is the Go heap the runtime holds free and has not yet given
+// back to the system: it returns it gradually, over minutes, and reuses it
+// for new allocations meanwhile.
+const heapFreeMetric = "/memory/classes/heap/free:bytes"
+
+// readMemory is the relay's memory against its limit (read), less the heap
+// its runtime holds free (heapFree). The cgroup counts that heap as used
+// until the runtime returns it, so after a spike the relay would read as
+// nearly full while idle; new sessions reuse it rather than grow the
+// total, so it is room. What is left is what the relay holds, kernel
+// memory such as its sockets' buffers included: what the kernel kills on.
+func readMemory(read func() (hostmem.Usage, error), heapFree func() uint64) (hostmem.Usage, error) {
+	u, err := read()
+	if err != nil {
+		return hostmem.Usage{}, err
+	}
+	u.Used -= min(heapFree(), u.Used)
+	return u, nil
+}
+
+// heapFreeBytes reads heapFreeMetric from the runtime.
+func heapFreeBytes() uint64 {
+	s := []metrics.Sample{{Name: heapFreeMetric}}
+	metrics.Read(s)
+	if s[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return s[0].Value.Uint64()
 }
 
 // readLine is the bytes the host has sent on its line.

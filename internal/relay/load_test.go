@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime/metrics"
 	"testing"
 	"time"
 
@@ -234,6 +235,41 @@ func TestLoadMonitor_Tick_FullAndRefusingOnMemory(t *testing.T) {
 	use(95)
 	assert.True(t, admits(m), "a relay that can't read its memory admits")
 	assert.True(t, math.IsNaN(testutil.ToFloat64(m.memoryGauge)))
+}
+
+// The heap Go holds free after a spike, not yet returned, is room: new
+// sessions reuse it. Without this a relay whose viewers have left would read
+// as nearly full for the minutes the runtime takes to return it.
+func TestReadMemory_HeapFreeIsRoom(t *testing.T) {
+	tests := map[string]struct {
+		used, heapFree uint64
+		want           uint64
+	}{
+		"after a spike: most of it free heap": {used: 900, heapFree: 700, want: 200},
+		"no free heap":                        {used: 900, heapFree: 0, want: 900},
+		"free heap past the cgroup's figure":  {used: 100, heapFree: 300, want: 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			read := func() (hostmem.Usage, error) { return hostmem.Usage{Used: tt.used, Limit: 1000}, nil }
+
+			got, err := readMemory(read, func() uint64 { return tt.heapFree })
+
+			require.NoError(t, err)
+			assert.Equal(t, hostmem.Usage{Used: tt.want, Limit: 1000}, got)
+		})
+	}
+
+	_, err := readMemory(func() (hostmem.Usage, error) { return hostmem.Usage{}, errors.New("no cgroup") }, func() uint64 { return 0 })
+	assert.Error(t, err)
+}
+
+// The runtime reports the metric readMemory reads.
+func TestHeapFreeBytes_Reported(t *testing.T) {
+	s := []metrics.Sample{{Name: heapFreeMetric}}
+	metrics.Read(s)
+
+	assert.Equal(t, metrics.KindUint64, s[0].Value.Kind(), "%s is a metric this Go reports", heapFreeMetric)
 }
 
 func TestLoadMonitor_Tick_NoMemoryWatermark(t *testing.T) {
