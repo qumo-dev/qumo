@@ -70,24 +70,26 @@ type Config struct {
 	// route/subscription migration is the primary mobility mechanism (#280).
 	NextSessionURI string
 
-	// MaxClientSessions is the client sessions at which the relay is full
-	// (load.go): placement then offers it last, and from 10% above it new
-	// client sessions are refused. Zero or less is no limit.
-	MaxClientSessions int64
-
-	// MaxEgressKbps is the egress rate, in kbit/s, at which the relay is
-	// full, with the same ceiling 10% above it. It is checked against all
-	// the relay sends, to peers too, since they share its line: past it the
-	// relay takes no more clients, whatever is sending. A hub's is set below
-	// an edge's, so that a hub feeding its edges sends new clients to them.
-	// Zero or less is no limit.
+	// MaxEgressKbps is the rate, in kbit/s, the host sends at on its line
+	// (its default route's interface, headers and peers included) at which
+	// the relay is full (load.go): placement then offers it last, and from
+	// 10% above it new client sessions are refused. A hub's is set below an
+	// edge's, so that a hub feeding its edges sends new clients to them.
+	// Zero or less is no limit. Linux only.
 	MaxEgressKbps int64
 
 	// MaxCPUPercent is the share of the host's CPU, in percent of all of it,
 	// at which the relay is full, with the same ceiling 10% above it. It
-	// bounds what neither of the others does: streams small enough to fill
-	// the CPU before the line. Zero or less is no limit. Linux only.
+	// bounds what the line does not: streams small enough to fill the CPU
+	// before the line. Zero or less is no limit. Linux only.
 	MaxCPUPercent int64
+
+	// MaxMemoryPercent is the share of the relay's memory limit (its
+	// cgroup's memory.max, else the host's memory) its working set may take
+	// before the relay is full, with the same ceiling 10% above it: past the
+	// limit the kernel kills the relay and every session with it. Zero or
+	// less is no limit. Linux only.
+	MaxMemoryPercent int64
 }
 
 // Peer represents a remote relay to connect to for announce discovery.

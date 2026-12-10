@@ -1009,7 +1009,6 @@ func (d *trackDistributor) deliverGroup(ctx context.Context, tw *moqt.TrackWrite
 			// handed to QUIC, so they count against egress even
 			// though the group is being abandoned. The failing frame is excluded.
 			d.egressCounter.Add(float64(egressTotal))
-			d.sampler.addEgress(egressTotal)
 			if ctx.Err() == nil {
 				// The subscription is still open, so it was this group's
 				// stream that failed: the subscriber stopped it. A session
@@ -1025,7 +1024,6 @@ func (d *trackDistributor) deliverGroup(ctx context.Context, tw *moqt.TrackWrite
 		egressTotal += n
 	}
 	d.egressCounter.Add(float64(egressTotal))
-	d.sampler.addEgress(egressTotal)
 	if cancelled {
 		return deliveryStopped
 	}

@@ -167,17 +167,17 @@ func TestCPUMeter_Measure_TimesStandStill(t *testing.T) {
 // window at the given percent busy.
 func cpuMonitor(t *testing.T) (*loadMonitor, *fakeHost, func(percent uint64)) {
 	t.Helper()
-	m := newLoadMonitor(0, 0, 75)
+	m, _ := testMonitor(0, 75, 0)
 	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
 	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
 	host := newTestHost()
 	require.NotNil(t, m.cpuMeter)
 	m.cpuMeter.read = host.read
-	m.tick(host.at, 0)
+	m.tick(host.at)
 	return m, host, func(percent uint64) {
 		for range windowTicks {
 			host.pass(loadTick, percent)
-			m.tick(host.at, 0)
+			m.tick(host.at)
 		}
 	}
 }
@@ -221,14 +221,14 @@ func TestLoadMonitor_Tick_CPUBurstAtStart(t *testing.T) {
 
 	for range windowTicks - 1 {
 		host.pass(loadTick, 100)
-		m.tick(host.at, 0)
+		m.tick(host.at)
 		assert.True(t, admits(m))
 		assert.False(t, m.full.Load())
 		assert.True(t, math.IsNaN(testutil.ToFloat64(m.cpuGauge)), "not known yet")
 	}
 
 	host.pass(loadTick, 100)
-	m.tick(host.at, 0)
+	m.tick(host.at)
 	assert.False(t, admits(m), "a whole window at 100%")
 }
 
@@ -239,7 +239,7 @@ func TestLoadMonitor_Tick_CPUUnreadable(t *testing.T) {
 
 	host.err = errors.New("gone")
 	host.pass(loadTick, 95)
-	m.tick(host.at, 0)
+	m.tick(host.at)
 	assert.False(t, admits(m), "one reading missed: it still refuses")
 
 	step(95)
@@ -249,10 +249,10 @@ func TestLoadMonitor_Tick_CPUUnreadable(t *testing.T) {
 }
 
 func TestLoadMonitor_Tick_NoCPUWatermark(t *testing.T) {
-	m := newLoadMonitor(0, 0, 0)
+	m, _ := testMonitor(0, 0, 0)
 	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
 
-	m.tick(time.Unix(1_000_000, 0), 0)
+	m.tick(time.Unix(1_000_000, 0))
 
 	assert.Nil(t, m.cpuMeter, "without a watermark nothing is read")
 	assert.True(t, math.IsNaN(testutil.ToFloat64(m.cpuGauge)))

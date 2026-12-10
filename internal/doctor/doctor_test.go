@@ -55,39 +55,33 @@ func TestReport_Capacity(t *testing.T) {
 	}{
 		"nothing set → no limits": {
 			env:         capacityEnv{},
-			wantContain: []string{"MAX_CLIENT_SESSIONS = (unset)", "MAX_EGRESS_KBPS     = (unset)", "MAX_CPU_PERCENT     = (unset)", "Client sessions: no limit", "Egress:          no limit", "Host CPU:        no limit"},
+			wantContain: []string{"MAX_EGRESS_KBPS    = (unset)", "MAX_CPU_PERCENT    = (unset)", "MAX_MEMORY_PERCENT = (unset)", "Egress:   no limit", "Host CPU: no limit", "Memory:   no limit"},
 		},
-		"both set → full, room and ceiling": {
-			env: capacityEnv{maxClientSessions: "500", maxEgressKbps: "80000"},
+		"all set → full, room and ceiling": {
+			env: capacityEnv{maxEgressKbps: "80000", maxCPUPercent: "75", maxMemoryPercent: "80"},
 			wantContain: []string{
-				"Client sessions: full at 500, room again at or below 450, new client sessions refused from 550",
-				"Egress:          full at 80000 kbit/s, room again at or below 72000, new client sessions refused from 88000",
+				"Egress:   full at 80000 kbit/s, room again at or below 72000, new client sessions refused from 88000",
+				"Host CPU: full at 75%, room again at or below 67, new client sessions refused from 83",
+				"Memory:   full at 80%, room again at or below 72, new client sessions refused from 88",
 			},
-		},
-		"both invalid → both warned": {
-			env:         capacityEnv{maxClientSessions: "-3", maxEgressKbps: "fast"},
-			wantContain: []string{`invalid MAX_CLIENT_SESSIONS "-3"`, `invalid MAX_EGRESS_KBPS "fast"`},
-		},
-		"a limit of one → room at 0, refused from 2": {
-			env:         capacityEnv{maxClientSessions: "1"},
-			wantContain: []string{"Client sessions: full at 1, room again at or below 0, new client sessions refused from 2", "Egress:          no limit"},
-		},
-		"invalid → the relay will not start": {
-			env:         capacityEnv{maxEgressKbps: "80M"},
-			wantContain: []string{"Warning:", `invalid MAX_EGRESS_KBPS "80M"`, "the relay will not start"},
-		},
-		"a CPU watermark": {
-			env:         capacityEnv{maxCPUPercent: "75"},
-			wantContain: []string{"Host CPU:        full at 75%, room again at or below 67, new client sessions refused from 83"},
 			wantMissing: "will not start",
 		},
-		"a CPU watermark where CPU times can't be read": {
-			env:         capacityEnv{maxCPUPercent: "75", cpuErr: errors.New("no /proc/stat")},
-			wantContain: []string{"MAX_CPU_PERCENT needs the host's CPU times (no /proc/stat): the relay will not start with it"},
+		"invalid → each warned": {
+			env:         capacityEnv{maxEgressKbps: "fast", maxMemoryPercent: "95"},
+			wantContain: []string{`invalid MAX_EGRESS_KBPS "fast"`, `invalid MAX_MEMORY_PERCENT "95"`, "the relay will not start"},
 		},
-		"no CPU watermark where CPU times can't be read": {
-			env:         capacityEnv{cpuErr: errors.New("no /proc/stat")},
-			wantContain: []string{"Host CPU:        no limit"},
+		"a watermark whose resource can't be measured": {
+			env: capacityEnv{maxEgressKbps: "75000", maxCPUPercent: "75", maxMemoryPercent: "80",
+				lineErr: errors.New("no default route"), cpuErr: errors.New("no /proc/stat"), memoryErr: errors.New("no cgroup")},
+			wantContain: []string{
+				"MAX_EGRESS_KBPS needs the host's line counters (no default route): the relay will not start with it",
+				"MAX_CPU_PERCENT needs the host's CPU times (no /proc/stat): the relay will not start with it",
+				"MAX_MEMORY_PERCENT needs the relay's memory limit (no cgroup): the relay will not start with it",
+			},
+		},
+		"no watermark where nothing can be measured": {
+			env:         capacityEnv{lineErr: errors.New("x"), cpuErr: errors.New("x"), memoryErr: errors.New("x")},
+			wantContain: []string{"Egress:   no limit", "Host CPU: no limit", "Memory:   no limit"},
 			wantMissing: "will not start",
 		},
 	}
