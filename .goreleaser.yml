@@ -49,14 +49,10 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+# The release notes come from CHANGELOG.md (release.yml passes
+# --release-notes), so GoReleaser's own changelog is not generated.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^ci:"
-      - "^chore:"
+  disable: true
 
 release:
   github:

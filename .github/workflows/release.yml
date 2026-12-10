@@ -56,13 +56,19 @@ jobs:
       - name: Verify committed playground/dist is fresh
         run: sh scripts/check-webui-dist.sh
 
+      # The release's notes are its CHANGELOG.md section plus the standard links
+      # (CONTRIBUTING.md, "Release notes"), not GoReleaser's commit list. Fails
+      # the release when the tag has no section.
+      - name: Write release notes
+        run: sh scripts/release-notes.sh "${{ inputs.tag || github.ref_name }}" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Run GoReleaser
         # SHA: goreleaser/goreleaser-action@v7.2.3
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
