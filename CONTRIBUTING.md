@@ -160,7 +160,7 @@ When in doubt, prefer `internal/integration`. A test that needs an unexported sy
 - One line per entry, two sentences at most: what changed and who it affects, e.g. ``- **`qumo rtsp` pulls a stream from an IP camera and publishes it (#123).**``
 - Name new or changed commands, flags, environment variables and metrics exactly (the Prometheus name, not the Go variable); keep CVE ids. A PR or issue number is optional.
 - One `###` heading per type per release, in the order Added, Changed, Deprecated, Removed, Fixed, Security.
-- A breaking change gets a `> **Breaking for …**` line at the top of the release and up to three sub-bullets on how to move over.
+- A breaking change gets a `> **Breaking for …**` line, after the summary and Highlights ([Release notes](#release-notes)), and up to three sub-bullets on how to move over.
 - Leave out how it works, benchmark figures, refactors and test-only changes; those belong in the PR description and the docs.
 
 ### Release notes
@@ -185,8 +185,6 @@ One or two sentences on what this release brings and who should upgrade.
 ```
 
 - **Summary and Highlights are written to be posted as they are** (an X post, the Discord announcement), so they stand alone: no PR numbers, internal package names or "see above". Leave Highlights out of a release with nothing to announce, such as a dependency bump.
-- **Breaking changes** keep the `> **Breaking for …**` lines above, placed after Highlights.
-- **The change list** is the Keep a Changelog sections, as above.
 - Public wording only: the Kyoto Mitou credit is 「京都未踏クリエイター採択（QUMOプロジェクト）」 verbatim, the managed service is named by its public site (https://qumo-deploy.com), and no release claims to be the first commercial MoQ operation in Japan.
 
 ## Reporting Bugs
