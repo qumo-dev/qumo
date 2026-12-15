@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Go 1.27.5 and golang.org/x/net v0.64.0** for GO-2026-7052 in HTTP/2 (`net/http`'s bundled copy and `x/net/http2`), which the relay's HTTP server, its peers' dials and the meter's reports reach, and which failed Vulncheck. golang.org/x/crypto moves to v0.60.0 with it.
+
 ## [v0.23.261204] - 2026-12-04
 
 ### Added
