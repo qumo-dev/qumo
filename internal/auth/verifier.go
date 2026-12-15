@@ -228,7 +228,7 @@ func (v *Verifier) decide(credential string, credErr error, connect bool, paused
 		}
 		return nil, refuse(status, "%v", err)
 	}
-	g := &Grant{grant: c.Grant, revalidate: revalidateEvery, keyID: c.Key.ID, expires: c.ExpiresAt}
+	g := &Grant{grant: c.Grant, revalidate: revalidateEvery, keyID: c.Key.ID, tenant: c.Key.Tenant, expires: c.ExpiresAt}
 	if c.Key.Pauses(token.ActionPublish) && paused(g) {
 		return nil, refuse(http.StatusForbidden,
 			"signing key %s starts nothing new that publishes", c.Key.ID)

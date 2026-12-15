@@ -49,16 +49,20 @@ several apps' keys serves them as one set, written with Go's `token.MarshalKeySe
   `QUMO_USAGE_URL`, where the relay reports each verified session's traffic: see
   [Usage reports](/usage/)).
 
-Besides the standard JWK members, the relay reads three on each key:
+Besides the standard JWK members, the relay reads four on each key:
 
 ```json
 {"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…",
-           "prefix": "/acme/app/", "optIns": ["hls"], "pause": ["publish"]}]}
+           "prefix": "/acme/app/", "tenant": "org-1", "optIns": ["hls"], "pause": ["publish"]}]}
 ```
 
 - **`prefix`** and **`optIns`** are what `-prefix` and `-opt-ins` wrote. A control plane that
   sells HLS or ABR adds the opt-in while the tenant pays and removes it when it stops; the
   relay refuses new opt-in tokens within 30 s and ends those on air at the next check.
+- **`tenant`** names who the key belongs to, such as the organization that registered it.
+  A full relay shares itself between tenants ([Capacity](/configuration/#capacity)), so an
+  owner with several keys holds one share, not one a key. A key without it is a tenant of
+  its own.
 - **`"pause": ["publish"]`** stops new publishers under the key, for example while its owner
   is over a limit: no new session or ticket that may publish, and no funnel track created.
   Viewers still connect and live sessions continue, including publishers that renew. To end
@@ -146,7 +150,9 @@ across any number of short-lived tokens without reconnecting.
 
 - `qumo_relay_auth_requests_total{event,result}`: `event` is `connect`, `revalidate` or `end`;
   `result` is `admitted`, `refused`, `error`, `busy` (an anonymous session over the limit of
-  1024) or `unchecked` (auth off), and `ok` or `error` for an `end`.
+  1024), `unchecked` (auth off), or, for a credential accepted on a full relay, `share` (its
+  tenant holds its share) or `full` (a resource reached its ceiling during the check); `ok` or
+  `error` for an `end`.
 - `qumo_relay_tickets_total{result}`: `granted`, `refused`, `revoked`, `expired`,
   `superseded`, `error`, `not_supported`.
 - `qumo_relay_sessions_ended_total{reason}`: `refused` (its key left the set) and

@@ -23,6 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// placeAny is admit's place for a test of the check alone: every session
+// gets one.
+func placeAny(*auth.Grant) error { return nil }
+
 func TestSessionGrant(t *testing.T) {
 	g := &auth.Grant{}
 	tests := map[string]struct {
@@ -167,7 +171,7 @@ func TestServer_Admit_Metrics(t *testing.T) {
 			var err error
 
 			delta := counterDelta(t, func() {
-				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect})
+				_, err = srv.admit(context.Background(), auth.Request{Event: auth.EventConnect}, placeAny)
 			}, counter)
 
 			assert.Equal(t, 1.0, delta)
@@ -1171,6 +1175,35 @@ func TestServer_ServeAuth_AnonymousConcurrentTickets(t *testing.T) {
 		require.Len(t, opens, 1, "a session is opened at most once")
 		assert.Equal(t, keys.session.ID, opens[0].KID)
 	}
+}
+
+// An anonymous session's place on the relay is counted with no tenant until
+// its first ticket is granted, then under the ticket key's tenant: the share
+// a full relay keeps judges it as that tenant's viewer, not as one of every
+// customer's viewers who have yet to show a ticket.
+func TestServer_ServeAuth_FirstTicketMovesThePlace(t *testing.T) {
+	keys := newTicketTestKeys(t)
+	srv := newTicketTestServer(t, keys)
+	sess := dialTest(t, srv, "")
+	holdPlaces(t, srv.load, "other", 1)
+	// judged reports how a full relay judges one more session of the ticket
+	// key's tenant, and gives back the place it took. The server's own ticks
+	// judge the relay too, and find room, so each try marks it full anew.
+	judged := func() error {
+		srv.load.full.Store(true)
+		release, err := srv.load.reserve(newSessionID(), keys.session.ID)
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	require.NoError(t, judged(), "connected with no tenant: the key's tenant holds nothing")
+
+	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
+	require.NoError(t, err)
+
+	assert.Eventually(t, func() bool { return errors.Is(judged(), errShare) }, 5*time.Second, 10*time.Millisecond,
+		"the place moved to the ticket key's tenant: it holds 1 of 2, its share")
 }
 
 // A ticket binds an anonymous session to its key only while it is granted:

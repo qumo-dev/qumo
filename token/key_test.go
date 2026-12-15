@@ -159,6 +159,26 @@ func TestMarshalKeySet_RoundTrip(t *testing.T) {
 	assert.NotContains(t, string(raw), `"pause"`+`:null`, "an unpaused key carries no pause")
 }
 
+// A key's tenant goes into the set and comes back; a key without one carries
+// no member.
+func TestMarshalKeySet_Tenant(t *testing.T) {
+	owned, err := GenerateKey("acme/app")
+	require.NoError(t, err)
+	alone, err := GenerateKey("acme/other")
+	require.NoError(t, err)
+	tagged := owned.Public()
+	tagged.Tenant = "org-1"
+
+	raw, err := MarshalKeySet(tagged, alone.Public())
+	require.NoError(t, err)
+	keys, err := ParseKeySet(raw)
+
+	require.NoError(t, err)
+	assert.Equal(t, "org-1", keys[owned.ID].Tenant)
+	assert.Empty(t, keys[alone.ID].Tenant)
+	assert.Equal(t, 1, strings.Count(string(raw), `"tenant"`), "only the key with a tenant carries the member")
+}
+
 func TestMarshalKeySet_RefusesAnotherPause(t *testing.T) {
 	key, err := GenerateKey("acme/app")
 	require.NoError(t, err)
