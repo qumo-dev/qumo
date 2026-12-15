@@ -17,24 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeLoad is the line and the memory a test monitor reads: the bytes sent so
-// far and the memory in use, which the test sets, and an error for each.
-type fakeLoad struct {
-	sent      uint64
-	lineErr   error
-	memory    hostmem.Usage
-	memoryErr error
-}
-
 // testMonitor is a monitor with the given watermarks over a fake line and
 // memory, exporting to gauges of its own rather than the relay's.
-func testMonitor(maxEgress, maxCPU, maxMemory int64) (*loadMonitor, *fakeLoad) {
+func testMonitor(tb testing.TB, maxEgress, maxCPU, maxMemory int64) (*loadMonitor, *fakeLoad) {
+	tb.Helper()
 	m := newLoadMonitor(maxEgress, maxCPU, maxMemory)
 	f := &fakeLoad{}
-	m.readLine = func() (uint64, error) { return f.sent, f.lineErr }
-	if m.readMemory != nil {
-		m.readMemory = func() (hostmem.Usage, error) { return f.memory, f.memoryErr }
-	}
+	m.readLine = f.sent
+	m.readMemory = f.usage
 	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
 	m.egressGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_egress_kbps"})
 	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
@@ -105,36 +95,34 @@ func TestRetryAfter(t *testing.T) {
 }
 
 func TestLoadMonitor_Tick_EgressRate(t *testing.T) {
-	m, line := testMonitor(0, 0, 0)
+	m, line := testMonitor(t, 0, 0, 0)
 	start := time.Unix(1_000_000, 0)
 
 	m.tick(start)
-	assert.Zero(t, m.egressKbps.Load(), "one reading has no rate yet")
-	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)), "not known yet")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)), "one reading has no rate yet")
 
 	// 1,250,000 bytes in 2 s is 5,000 kbit/s.
-	line.sent = 1_250_000
+	line.sentBytes = 1_250_000
 	m.tick(start.Add(2 * time.Second))
-	assert.Equal(t, int64(5000), m.egressKbps.Load())
 	assert.Equal(t, 5000.0, testutil.ToFloat64(m.egressGauge))
 
 	// Past the window, the rate spans the window only: the readings before it
 	// are dropped but the newest at its start.
 	for i := 2; i <= 10; i++ {
-		line.sent += 250_000 // 1,000 kbit/s
+		line.sentBytes += 250_000 // 1,000 kbit/s
 		m.tick(start.Add(time.Duration(2*i) * time.Second))
 	}
-	assert.Equal(t, int64(1000), m.egressKbps.Load())
+	assert.Equal(t, 1000.0, testutil.ToFloat64(m.egressGauge))
 	assert.LessOrEqual(t, len(m.samples), int(loadWindow/loadTick)+1, "readings are bounded by the window")
 }
 
 func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
-	m, line := testMonitor(1000, 0, 0) // full at 1,000 kbit/s, refusing from 1,100
+	m, line := testMonitor(t, 1000, 0, 0) // full at 1,000 kbit/s, refusing from 1,100
 	at := time.Unix(1_000_000, 0)
 	// step sends kbps for one tick and judges.
 	step := func(kbps uint64) {
 		at = at.Add(loadTick)
-		line.sent += kbps * 1000 / 8 * uint64(loadTick/time.Second)
+		line.sentBytes += kbps * 1000 / 8 * uint64(loadTick/time.Second)
 		m.tick(at)
 	}
 	m.tick(at)
@@ -169,12 +157,12 @@ func TestLoadMonitor_Tick_FullAndRefusingOnEgress(t *testing.T) {
 // A line that can't be read is not judged: the relay admits rather than
 // refuse everyone on a reading nobody took, and starts the window over.
 func TestLoadMonitor_Tick_LineUnreadable(t *testing.T) {
-	m, line := testMonitor(1000, 0, 0)
+	m, line := testMonitor(t, 1000, 0, 0)
 	at := time.Unix(1_000_000, 0)
 	m.tick(at)
 	for range 6 {
 		at = at.Add(loadTick)
-		line.sent += 2000 * 1000 / 8 * 2 // 2,000 kbit/s
+		line.sentBytes += 2000 * 1000 / 8 * 2 // 2,000 kbit/s
 		m.tick(at)
 	}
 	require.False(t, admits(m))
@@ -186,25 +174,30 @@ func TestLoadMonitor_Tick_LineUnreadable(t *testing.T) {
 	assert.True(t, admits(m))
 	assert.False(t, m.full.Load())
 	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)))
-	assert.Empty(t, m.samples, "the window starts over")
+
+	// The window starts over: the first reading after the gap has no rate,
+	// rather than one spanning time nobody measured.
+	line.lineErr = nil
+	m.tick(at.Add(loadTick))
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)), "the window starts over")
 }
 
 // An interface whose counter went back (a reset) reads as no rate, not a
 // negative one.
 func TestLoadMonitor_Tick_LineCounterReset(t *testing.T) {
-	m, line := testMonitor(1000, 0, 0)
+	m, line := testMonitor(t, 1000, 0, 0)
 	at := time.Unix(1_000_000, 0)
-	line.sent = 10_000_000
+	line.sentBytes = 10_000_000
 	m.tick(at)
 
-	line.sent = 0
+	line.sentBytes = 0
 	m.tick(at.Add(loadTick))
 
-	assert.Zero(t, m.egressKbps.Load())
+	assert.Zero(t, testutil.ToFloat64(m.egressGauge))
 }
 
 func TestLoadMonitor_Tick_FullAndRefusingOnMemory(t *testing.T) {
-	m, mem := testMonitor(0, 0, 80) // full at 80%, refusing from 88, room again at 72
+	m, mem := testMonitor(t, 0, 0, 80) // full at 80%, refusing from 88, room again at 72
 	at := time.Unix(1_000_000, 0)
 	// use sets the working set to percent of a 1 GiB limit and judges.
 	use := func(percent uint64) {
@@ -240,7 +233,7 @@ func TestLoadMonitor_Tick_FullAndRefusingOnMemory(t *testing.T) {
 // The heap Go holds free after a spike, not yet returned, is room: new
 // sessions reuse it. Without this a relay whose viewers have left would read
 // as nearly full for the minutes the runtime takes to return it.
-func TestReadMemory_HeapFreeIsRoom(t *testing.T) {
+func TestLessHeapFree(t *testing.T) {
 	tests := map[string]struct {
 		used, heapFree uint64
 		want           uint64
@@ -251,40 +244,38 @@ func TestReadMemory_HeapFreeIsRoom(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			read := func() (hostmem.Usage, error) { return hostmem.Usage{Used: tt.used, Limit: 1000}, nil }
+			got := lessHeapFree(hostmem.Usage{Used: tt.used, Limit: 1000}, tt.heapFree)
 
-			got, err := readMemory(read, func() uint64 { return tt.heapFree })
-
-			require.NoError(t, err)
 			assert.Equal(t, hostmem.Usage{Used: tt.want, Limit: 1000}, got)
 		})
 	}
-
-	_, err := readMemory(func() (hostmem.Usage, error) { return hostmem.Usage{}, errors.New("no cgroup") }, func() uint64 { return 0 })
-	assert.Error(t, err)
 }
 
-// The runtime reports the metric readMemory reads.
-func TestHeapFreeBytes_Reported(t *testing.T) {
+// The runtime reports the metric heapFreeBytes reads: were it renamed,
+// heapFreeBytes would read 0 and the relay would count its free heap as used.
+func TestHeapFreeMetric_Reported(t *testing.T) {
 	s := []metrics.Sample{{Name: heapFreeMetric}}
 	metrics.Read(s)
 
 	assert.Equal(t, metrics.KindUint64, s[0].Value.Kind(), "%s is a metric this Go reports", heapFreeMetric)
 }
 
+// Without a memory watermark the relay's memory decides nothing and is not
+// reported, however full.
 func TestLoadMonitor_Tick_NoMemoryWatermark(t *testing.T) {
-	m, _ := testMonitor(0, 0, 0)
+	m, mem := testMonitor(t, 0, 0, 0)
+	mem.memory = hostmem.Usage{Used: 99, Limit: 100}
 
 	m.tick(time.Unix(1_000_000, 0))
 
-	assert.Nil(t, m.readMemory, "without a watermark nothing is read")
+	assert.False(t, m.full.Load())
 	assert.True(t, math.IsNaN(testutil.ToFloat64(m.memoryGauge)))
 }
 
 // The client sessions are counted, for what the relay reports, and decide
 // nothing: any number is admitted while no resource is at its ceiling.
 func TestLoadMonitor_Reserve_CountsWithoutLimit(t *testing.T) {
-	m, _ := testMonitor(0, 0, 0)
+	m, _ := testMonitor(t, 0, 0, 0)
 	var releases []func()
 	for range 10_000 {
 		release, ok := m.reserve()
@@ -370,14 +361,20 @@ func TestServer_HandleWebTransport_Full(t *testing.T) {
 	}
 }
 
+// A negative watermark is none: nothing makes the relay full or refuses.
 func TestNewLoadMonitor_NegativeLimitsAreNone(t *testing.T) {
-	m := newLoadMonitor(-5, -5, -5)
+	m, load := testMonitor(t, -5, -5, -5)
+	at := time.Unix(1_000_000, 0)
+	load.memory = hostmem.Usage{Used: 100, Limit: 100}
+	m.tick(at)
 
-	assert.Zero(t, m.egress.max)
-	assert.Zero(t, m.cpu.max)
-	assert.Zero(t, m.memory.max)
-	assert.Nil(t, m.cpuMeter)
-	assert.Nil(t, m.readMemory)
+	load.sentBytes = 1 << 40
+	m.tick(at.Add(loadTick))
+
+	assert.False(t, m.full.Load())
+	assert.True(t, admits(m))
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.cpuGauge)), "the CPU is not read")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.memoryGauge)), "nor the memory")
 }
 
 // A server built without a Config has no limits.
@@ -396,21 +393,21 @@ func TestServer_AdmitClient_NoConfig(t *testing.T) {
 // Two ticks at the same instant measure no rate rather than divide by zero,
 // and a window with no new bytes measures zero.
 func TestLoadMonitor_Tick_NoElapsedTime(t *testing.T) {
-	m, line := testMonitor(1000, 0, 0)
+	m, line := testMonitor(t, 1000, 0, 0)
 	at := time.Unix(1_000_000, 0)
 
-	line.sent = 1_000_000
+	line.sentBytes = 1_000_000
 	m.tick(at)
-	line.sent = 2_000_000
+	line.sentBytes = 2_000_000
 	m.tick(at)
-	assert.Zero(t, m.egressKbps.Load(), "no time elapsed: no rate")
+	assert.True(t, math.IsNaN(testutil.ToFloat64(m.egressGauge)), "no time elapsed: no rate")
 
 	// 1,000,000 bytes since the window's first reading, 2 s ago: 4,000 kbit/s.
 	m.tick(at.Add(loadTick))
-	assert.Equal(t, int64(4000), m.egressKbps.Load())
+	assert.Equal(t, 4000.0, testutil.ToFloat64(m.egressGauge))
 
 	m.tick(at.Add(loadWindow + 2*loadTick))
-	assert.Zero(t, m.egressKbps.Load(), "no bytes across a whole window: zero")
+	assert.Zero(t, testutil.ToFloat64(m.egressGauge), "no bytes across a whole window: zero")
 }
 
 // A relay stops at startup on a watermark it can't read, rather than run

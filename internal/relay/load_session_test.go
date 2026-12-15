@@ -40,12 +40,8 @@ func TestServer_HandleWebTransport_WebSocketFull(t *testing.T) {
 // run judges on every tick until its context ends.
 func TestLoadMonitor_Run(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m, _ := testMonitor(1000, 0, 0)
-		var sent uint64
-		m.readLine = func() (uint64, error) {
-			sent += 1200 * 1000 / 8 * uint64(loadTick/time.Second) // 1,200 kbit/s
-			return sent, nil
-		}
+		m, line := testMonitor(t, 1000, 0, 0)
+		line.step = 1200 * 1000 / 8 * uint64(loadTick/time.Second) // 1,200 kbit/s
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
@@ -56,7 +52,6 @@ func TestLoadMonitor_Run(t *testing.T) {
 		time.Sleep(loadWindow + 2*loadTick)
 		synctest.Wait()
 
-		assert.Equal(t, int64(1200), m.egressKbps.Load())
 		assert.Equal(t, 1200.0, testutil.ToFloat64(m.egressGauge))
 		assert.True(t, m.full.Load())
 		assert.False(t, admits(m), "past the egress ceiling it refuses")

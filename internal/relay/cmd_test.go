@@ -152,6 +152,16 @@ func TestRun_RefusesQUMOAuthURL(t *testing.T) {
 	assert.ErrorContains(t, err, "QUMO_AUTH_URL is no longer supported")
 }
 
+// A relay still given a session cap refuses to start, rather than starting
+// without the cap it was given.
+func TestRun_RefusesMaxClientSessions(t *testing.T) {
+	t.Setenv("MAX_CLIENT_SESSIONS", "500")
+
+	err := Run(nil)
+
+	assert.ErrorContains(t, err, "MAX_CLIENT_SESSIONS is no longer supported")
+}
+
 // A relay told to dial peers without a CA and a peer identity stops at
 // startup rather than dialing with the wrong certificate.
 func TestRun_RefusesPeersWithoutPeerTrust(t *testing.T) {

@@ -118,6 +118,11 @@ func Run(args []string) error {
 		return errors.New("QUMO_AUTH_URL is no longer supported: the relay verifies credentials itself; " +
 			"unset it, and set QUMO_AUTH_KEYS to the key set")
 	}
+	// A relay still given a session cap must not start without one, silently.
+	if os.Getenv("MAX_CLIENT_SESSIONS") != "" {
+		return errors.New("MAX_CLIENT_SESSIONS is no longer supported: the relay is full on what it measures; " +
+			"unset it, and set MAX_MEMORY_PERCENT, MAX_CPU_PERCENT or MAX_EGRESS_KBPS")
+	}
 
 	gctune.Apply()
 
@@ -155,7 +160,7 @@ func Run(args []string) error {
 	}
 	// A watermark the relay can't keep stops it, as one it can't read does.
 	if maxEgressKbps > 0 {
-		if _, _, err := hostnet.Read(); err != nil {
+		if _, err := hostnet.Read(); err != nil {
 			return fmt.Errorf("%s needs the host's line counters: %w", watermark.EnvMaxEgressKbps, err)
 		}
 	}

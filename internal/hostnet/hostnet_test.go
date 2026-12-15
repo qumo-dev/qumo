@@ -1,7 +1,6 @@
 package hostnet
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,35 +20,28 @@ const dev = `Inter-|   Receive                                                | 
 tailscale0: 70 1 0 0 0 0 0 0 42 1 0 0 0 0 0 0
 `
 
-func files(m map[string]string) func(string) ([]byte, error) {
-	return func(name string) ([]byte, error) {
-		s, ok := m[name]
-		if !ok {
-			return nil, errors.New("no such file")
-		}
-		return []byte(s), nil
-	}
-}
-
+// The default route with the lowest metric is the line: eth0, not
+// tailscale0.
 func TestRead(t *testing.T) {
-	sent, iface, err := read(files(map[string]string{procNetRoute: routes, procNetDev: dev}))
+	sent, err := read(fakeFS{procNetRoute: routes, procNetDev: dev}.readFile)
 
 	require.NoError(t, err)
-	assert.Equal(t, "eth0", iface, "the default route with the lowest metric")
 	assert.Equal(t, uint64(987654321), sent)
 }
 
 func TestRead_Fails(t *testing.T) {
-	tests := map[string]map[string]string{
-		"no routes":          {procNetDev: dev},
-		"no default route":   {procNetRoute: "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth0 0000A8C0 00000000 0001 0 0 100 00FFFFFF\n", procNetDev: dev},
-		"no counters":        {procNetRoute: routes},
-		"interface unlisted": {procNetRoute: routes, procNetDev: "    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"},
-		"short counters":     {procNetRoute: routes, procNetDev: "  eth0: 1 2 3\n"},
+	tests := map[string]struct {
+		files fakeFS
+	}{
+		"no routes":          {files: fakeFS{procNetDev: dev}},
+		"no default route":   {files: fakeFS{procNetRoute: "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth0 0000A8C0 00000000 0001 0 0 100 00FFFFFF\n", procNetDev: dev}},
+		"no counters":        {files: fakeFS{procNetRoute: routes}},
+		"interface unlisted": {files: fakeFS{procNetRoute: routes, procNetDev: "    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"}},
+		"short counters":     {files: fakeFS{procNetRoute: routes, procNetDev: "  eth0: 1 2 3\n"}},
 	}
-	for name, fs := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := read(files(fs))
+			_, err := read(tt.files.readFile)
 
 			assert.ErrorContains(t, err, "read the line")
 		})
