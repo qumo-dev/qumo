@@ -3,7 +3,7 @@ module github.com/qumo-dev/qumo
 go 1.27.5
 
 require (
-	github.com/Eyevinn/mp4ff v0.64.0
+	github.com/Eyevinn/mp4ff v0.65.0
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/miekg/dns v1.1.74
 	github.com/okdaichi/qumo-ledger v0.5.1
