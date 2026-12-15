@@ -2,7 +2,8 @@
 // relay's egress watermark (internal/relay) and for `qumo doctor`, which
 // says whether a relay can keep one here. Linux only.
 //
-// The line is the interface of the host's default route: what a provider
+// The line is the interface of the host's IPv4 default route (an IPv6-only
+// host has none, and can't keep the watermark): what a provider
 // caps (Sakura's shared segment, 100 Mbps a server). Its counter is what
 // fills, headers, resends, peers and the OS included, so one watermark
 // holds for small audio packets and large video ones alike, where counting
@@ -24,31 +25,27 @@ const (
 	procNetDev   = "/proc/net/dev"
 )
 
-// Read is the bytes the default route's interface has sent, and its name.
-// It fails where the routes or counters are not reported (every system but
-// Linux) or there is no default route.
-func Read() (sent uint64, iface string, err error) {
+// Read is the bytes the default route's interface has sent. It fails where
+// the routes or counters are not reported (every system but Linux) or there
+// is no IPv4 default route.
+func Read() (uint64, error) {
 	return read(os.ReadFile)
 }
 
-func read(readFile func(string) ([]byte, error)) (uint64, string, error) {
+func read(readFile func(string) ([]byte, error)) (uint64, error) {
 	routes, err := readFile(procNetRoute)
 	if err != nil {
-		return 0, "", fmt.Errorf("read the line: %w", err)
+		return 0, fmt.Errorf("read the line: %w", err)
 	}
 	iface, err := defaultInterface(string(routes))
 	if err != nil {
-		return 0, "", err
+		return 0, err
 	}
 	dev, err := readFile(procNetDev)
 	if err != nil {
-		return 0, "", fmt.Errorf("read the line: %w", err)
+		return 0, fmt.Errorf("read the line: %w", err)
 	}
-	sent, err := transmitted(string(dev), iface)
-	if err != nil {
-		return 0, "", err
-	}
-	return sent, iface, nil
+	return transmitted(string(dev), iface)
 }
 
 // defaultInterface is the interface of the route to 00000000 with mask
@@ -71,7 +68,7 @@ func defaultInterface(routes string) (string, error) {
 		}
 	}
 	if best == "" {
-		return "", errors.New("read the line: no default route")
+		return "", errors.New("read the line: no IPv4 default route")
 	}
 	return best, nil
 }

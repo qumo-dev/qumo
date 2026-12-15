@@ -112,8 +112,6 @@ type loadMonitor struct {
 	// session id, so that an anonymous session's place moves to its tenant
 	// once its first ticket names it (retenant).
 	places map[string]string
-	// egressKbps is the line's rate over the last loadWindow.
-	egressKbps atomic.Int64
 	// refusing is set while a resource is at its ceiling, as of the last
 	// tick.
 	refusing atomic.Bool
@@ -138,7 +136,7 @@ type loadMonitor struct {
 	// cpuMeter measures the host's CPU; nil without a CPU watermark.
 	cpuMeter *cpuMeter
 	// readMemory reads the relay's memory against its limit
-	// (internal/hostmem); nil without a memory watermark.
+	// (internal/hostmem); read only with a memory watermark.
 	readMemory func() (hostmem.Usage, error)
 }
 
@@ -151,15 +149,13 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 		egressGauge: metricLoadEgressKbps,
 		cpuGauge:    metricLoadHostCPUPercent,
 		memoryGauge: metricLoadMemoryPercent,
-		readLine:    readLine,
+		readLine:    hostnet.Read,
+		readMemory:  readMemory,
 		tenants:     make(map[string]int64),
 		places:      make(map[string]string),
 	}
 	if m.cpu.max > 0 {
 		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
-	}
-	if m.memory.max > 0 {
-		m.readMemory = func() (hostmem.Usage, error) { return readMemory(hostmem.Read, heapFreeBytes) }
 	}
 	return m
 }
@@ -169,19 +165,25 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 // for new allocations meanwhile.
 const heapFreeMetric = "/memory/classes/heap/free:bytes"
 
-// readMemory is the relay's memory against its limit (read), less the heap
-// its runtime holds free (heapFree). The cgroup counts that heap as used
-// until the runtime returns it, so after a spike the relay would read as
-// nearly full while idle; new sessions reuse it rather than grow the
-// total, so it is room. What is left is what the relay holds, kernel
-// memory such as its sockets' buffers included: what the kernel kills on.
-func readMemory(read func() (hostmem.Usage, error), heapFree func() uint64) (hostmem.Usage, error) {
-	u, err := read()
+// readMemory is the relay's memory against its limit, less the heap its
+// runtime holds free (lessHeapFree).
+func readMemory() (hostmem.Usage, error) {
+	u, err := hostmem.Read()
 	if err != nil {
 		return hostmem.Usage{}, err
 	}
-	u.Used -= min(heapFree(), u.Used)
-	return u, nil
+	return lessHeapFree(u, heapFreeBytes()), nil
+}
+
+// lessHeapFree is u less heapFree, the heap the runtime holds free. The
+// cgroup counts that heap as used until the runtime returns it, so after a
+// spike the relay would read as nearly full while idle; new sessions reuse
+// it rather than grow the total, so it is room. What is left is what the
+// relay holds, kernel memory such as its sockets' buffers included: what the
+// kernel kills on.
+func lessHeapFree(u hostmem.Usage, heapFree uint64) hostmem.Usage {
+	u.Used -= min(heapFree, u.Used)
+	return u
 }
 
 // heapFreeBytes reads heapFreeMetric from the runtime.
@@ -192,12 +194,6 @@ func heapFreeBytes() uint64 {
 		return 0
 	}
 	return s[0].Value.Uint64()
-}
-
-// readLine is the bytes the host has sent on its line.
-func readLine() (uint64, error) {
-	sent, _, err := hostnet.Read()
-	return sent, err
 }
 
 // atCeiling reports whether a resource is at its ceiling, as of the last
@@ -262,7 +258,7 @@ func (m *loadMonitor) retenant(id, tenant string) {
 	m.shareMu.Lock()
 	defer m.shareMu.Unlock()
 	old, ok := m.places[id]
-	if !ok || old == tenant {
+	if !ok {
 		return
 	}
 	m.leave(old)
@@ -326,7 +322,6 @@ func (m *loadMonitor) tick(now time.Time) {
 	defer m.mu.Unlock()
 
 	kbps, egressKnown := m.measureEgress(now)
-	m.egressKbps.Store(kbps)
 	var cpuPercent int64
 	cpuKnown := false
 	if m.cpuMeter != nil {
@@ -385,9 +380,10 @@ func (m *loadMonitor) measureEgress(now time.Time) (kbps int64, known bool) {
 }
 
 // measureMemory is the share of its memory limit the relay uses, and
-// whether it is known.
+// whether it is known: never without a memory watermark, which is all it is
+// read for.
 func (m *loadMonitor) measureMemory() (percent int64, known bool) {
-	if m.readMemory == nil {
+	if m.memory.max <= 0 {
 		return 0, false
 	}
 	u, err := m.readMemory()

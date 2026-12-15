@@ -41,7 +41,7 @@ type capacityEnv struct {
 }
 
 func capacityEnvFromOS() capacityEnv {
-	_, _, lineErr := hostnet.Read()
+	_, lineErr := hostnet.Read()
 	_, cpuErr := hostcpu.Read()
 	_, memoryErr := hostmem.Read()
 	return capacityEnv{

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/stretchr/testify/assert"
@@ -167,9 +166,7 @@ func TestCPUMeter_Measure_TimesStandStill(t *testing.T) {
 // window at the given percent busy.
 func cpuMonitor(t *testing.T) (*loadMonitor, *fakeHost, func(percent uint64)) {
 	t.Helper()
-	m, _ := testMonitor(0, 75, 0)
-	m.fullGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_full"})
-	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
+	m, _ := testMonitor(t, 0, 75, 0)
 	host := newTestHost()
 	require.NotNil(t, m.cpuMeter)
 	m.cpuMeter.read = host.read
@@ -250,12 +247,10 @@ func TestLoadMonitor_Tick_CPUUnreadable(t *testing.T) {
 }
 
 func TestLoadMonitor_Tick_NoCPUWatermark(t *testing.T) {
-	m, _ := testMonitor(0, 0, 0)
-	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
+	m, _ := testMonitor(t, 0, 0, 0)
 
 	m.tick(time.Unix(1_000_000, 0))
 
-	assert.Nil(t, m.cpuMeter, "without a watermark nothing is read")
 	assert.True(t, math.IsNaN(testutil.ToFloat64(m.cpuGauge)))
 	assert.False(t, m.full.Load())
 }

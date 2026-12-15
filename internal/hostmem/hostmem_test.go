@@ -1,36 +1,29 @@
 package hostmem
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func files(m map[string]string) func(string) ([]byte, error) {
-	return func(name string) ([]byte, error) {
-		s, ok := m[name]
-		if !ok {
-			return nil, errors.New("no such file")
-		}
-		return []byte(s), nil
-	}
-}
-
 const (
 	cgroup  = "0::/nomad.slice/relay.scope\n"
 	dir     = cgroupRoot + "/nomad.slice/relay.scope"
+	parent  = cgroupRoot + "/nomad.slice"
 	meminfo = "MemTotal:        2000000 kB\nMemFree:          100000 kB\nMemAvailable:     500000 kB\n"
 )
 
+// host is the use meminfo reports: 1,500,000 kB of 2,000,000 kB.
+var host = Usage{Used: 1_500_000 * 1024, Limit: 2_000_000 * 1024}
+
 func TestRead(t *testing.T) {
 	tests := map[string]struct {
-		files map[string]string
+		files fakeFS
 		want  Usage
 	}{
 		"the cgroup's working set against its limit": {
-			files: map[string]string{
+			files: fakeFS{
 				procSelfCgroup:          cgroup,
 				dir + "/memory.max":     "1073741824\n",
 				dir + "/memory.current": "600000000\n",
@@ -38,20 +31,63 @@ func TestRead(t *testing.T) {
 			},
 			want: Usage{Used: 500_000_000, Limit: 1 << 30},
 		},
-		"a cgroup with no limit is judged against the host": {
-			files: map[string]string{
-				procSelfCgroup:      cgroup,
-				dir + "/memory.max": "max\n",
-				procMeminfo:         meminfo,
+		"an ancestor's limit nearer to being reached": {
+			files: fakeFS{
+				procSelfCgroup:             cgroup,
+				dir + "/memory.max":        "1000\n",
+				dir + "/memory.current":    "300\n",
+				dir + "/memory.stat":       "inactive_file 0\n",
+				parent + "/memory.max":     "500\n",
+				parent + "/memory.current": "400\n",
+				parent + "/memory.stat":    "inactive_file 0\n",
 			},
-			want: Usage{Used: 1_500_000 * 1024, Limit: 2_000_000 * 1024},
+			want: Usage{Used: 400, Limit: 500},
+		},
+		"its own limit nearer to being reached": {
+			files: fakeFS{
+				procSelfCgroup:             cgroup,
+				dir + "/memory.max":        "1000\n",
+				dir + "/memory.current":    "900\n",
+				dir + "/memory.stat":       "inactive_file 0\n",
+				parent + "/memory.max":     "5000\n",
+				parent + "/memory.current": "1000\n",
+				parent + "/memory.stat":    "inactive_file 0\n",
+			},
+			want: Usage{Used: 900, Limit: 1000},
+		},
+		"a limit set only on an ancestor": {
+			files: fakeFS{
+				procSelfCgroup:             cgroup,
+				dir + "/memory.max":        "max\n",
+				parent + "/memory.max":     "1000\n",
+				parent + "/memory.current": "250\n",
+				parent + "/memory.stat":    "inactive_file 50\n",
+			},
+			want: Usage{Used: 200, Limit: 1000},
+		},
+		"no limit over it is judged against the host": {
+			files: fakeFS{
+				procSelfCgroup:         cgroup,
+				dir + "/memory.max":    "max\n",
+				parent + "/memory.max": "max\n",
+				procMeminfo:            meminfo,
+			},
+			want: host,
+		},
+		"the root cgroup is judged against the host": {
+			files: fakeFS{procSelfCgroup: "0::/\n", procMeminfo: meminfo},
+			want:  host,
+		},
+		"memory kept under cgroup v1 is judged against the host": {
+			files: fakeFS{procSelfCgroup: "4:memory:/user.slice\n0::/user.slice\n", procMeminfo: meminfo},
+			want:  host,
 		},
 		"no cgroup v2 is judged against the host": {
-			files: map[string]string{procSelfCgroup: "1:memory:/\n", procMeminfo: meminfo},
-			want:  Usage{Used: 1_500_000 * 1024, Limit: 2_000_000 * 1024},
+			files: fakeFS{procSelfCgroup: "1:memory:/\n", procMeminfo: meminfo},
+			want:  host,
 		},
 		"reclaimable cache past the current reads as none in use": {
-			files: map[string]string{
+			files: fakeFS{
 				procSelfCgroup:          cgroup,
 				dir + "/memory.max":     "1000\n",
 				dir + "/memory.current": "100\n",
@@ -62,7 +98,7 @@ func TestRead(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := read(files(tt.files))
+			got, err := read(tt.files.readFile)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
@@ -71,16 +107,21 @@ func TestRead(t *testing.T) {
 }
 
 func TestRead_Fails(t *testing.T) {
-	tests := map[string]map[string]string{
-		"nothing reported": {},
+	tests := map[string]struct {
+		files fakeFS
+	}{
+		"nothing reported": {files: fakeFS{}},
 		"a limit without its use": {
-			procSelfCgroup: cgroup, dir + "/memory.max": "1000\n",
+			files: fakeFS{procSelfCgroup: cgroup, dir + "/memory.max": "1000\n"},
 		},
-		"meminfo without MemAvailable": {procMeminfo: "MemTotal: 2000 kB\n"},
+		"a limit that is not a number": {
+			files: fakeFS{procSelfCgroup: cgroup, dir + "/memory.max": "lots\n"},
+		},
+		"meminfo without MemAvailable": {files: fakeFS{procMeminfo: "MemTotal: 2000 kB\n"}},
 	}
-	for name, fs := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := read(files(fs))
+			_, err := read(tt.files.readFile)
 
 			assert.Error(t, err)
 		})
@@ -88,6 +129,17 @@ func TestRead_Fails(t *testing.T) {
 }
 
 func TestUsage_Percent(t *testing.T) {
-	assert.Equal(t, int64(46), Usage{Used: 500_000_000, Limit: 1 << 30}.Percent(), "rounded down")
-	assert.Zero(t, Usage{Used: 5}.Percent(), "no limit known: 0")
+	tests := map[string]struct {
+		usage Usage
+		want  int64
+	}{
+		"rounded down":      {usage: Usage{Used: 500_000_000, Limit: 1 << 30}, want: 46},
+		"no limit known: 0": {usage: Usage{Used: 5}, want: 0},
+		"all of it in use":  {usage: Usage{Used: 1000, Limit: 1000}, want: 100},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.usage.Percent())
+		})
+	}
 }
