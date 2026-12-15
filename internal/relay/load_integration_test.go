@@ -77,33 +77,30 @@ func startNativeRelay(t *testing.T, cfg *Config, authorize func(context.Context,
 }
 
 // A native-QUIC client is admitted like any client, so a full relay refuses
-// it too, with the reason "full"; once a session ends, it admits again.
+// it too, with the reason "full"; with room again, it admits.
 func TestServer_RelayPeer_NativeClientFull(t *testing.T) {
-	srv, dial := startNativeRelay(t, &Config{NodeID: "full", MaxClientSessions: 1}, admitUnchecked)
+	srv, dial := startNativeRelay(t, &Config{NodeID: "full"}, admitUnchecked)
 	// chainWaitReachable's probe session may still be ending.
 	require.Eventually(t, func() bool { return srv.load.clients.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
 	first, err := dial()
 	require.NoError(t, err)
-	second, err := dial()
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, second.CloseWithError(moqt.NoError, "done")) })
-	require.Eventually(t, func() bool { return srv.load.clients.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+	t.Cleanup(func() { assert.NoError(t, first.CloseWithError(moqt.NoError, "done")) })
+	require.Eventually(t, func() bool { return srv.load.clients.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+	srv.load.refusing.Store(true) // a resource at its ceiling
 
 	sess, err := dial()
 	refusal := refusalOf(t, sess, err)
 
 	assert.Equal(t, transport.ApplicationErrorCode(moqt.UnauthorizedSessionErrorCode), refusal.ErrorCode)
 	assert.Equal(t, refusalFull, refusal.ErrorMessage)
-	assert.Equal(t, int64(2), srv.load.clients.Load(), "the refused session took no place")
+	assert.Equal(t, int64(1), srv.load.clients.Load(), "the refused session took no place")
 
-	require.NoError(t, first.CloseWithError(moqt.NoError, "done"))
-	require.Eventually(t, func() bool { return srv.load.clients.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
-		"a native session that ends gives its place back")
-	third, err := dial()
+	srv.load.refusing.Store(false)
+	second, err := dial()
 	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, third.CloseWithError(moqt.NoError, "done")) })
+	t.Cleanup(func() { assert.NoError(t, second.CloseWithError(moqt.NoError, "done")) })
 	assert.Eventually(t, func() bool { return srv.load.clients.Load() == 2 }, 5*time.Second, 10*time.Millisecond,
-		"the session after one ended was admitted")
+		"with room again it admits")
 }
 
 // A native-QUIC client is told why it was refused, as a WebSocket one is:
@@ -129,35 +126,4 @@ func TestServer_RelayPeer_NativeClientRefusalReason(t *testing.T) {
 				"a refused session gives back its place")
 		})
 	}
-}
-
-// What a relay delivers to its subscribers is what its egress rate is
-// measured from.
-func TestTrackDistributor_DeliverGroup_CountsEgress(t *testing.T) {
-	const groups = 5
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	origin, leaf, pool := startRelayChain(t, ctx)
-	payload := int64(len("payload")) // writeGroup's one frame
-	publishToChain(t, ctx, origin, leaf, pool, func(tw *moqt.TrackWriter) {
-		for seq := range moqt.GroupSequence(groups) {
-			if err := writeGroup(ctx, tw, seq+1); err != nil {
-				return
-			}
-		}
-		<-tw.Context().Done()
-	})
-	before := leaf.sampler.egress()
-	tr := subscribeToChain(t, ctx, leaf, pool, &quic.Config{EnableDatagrams: true})
-
-	for range groups {
-		gr, err := tr.AcceptGroup(ctx)
-		require.NoError(t, err)
-		readGroup(gr)
-	}
-
-	// The count is added once a group's frames are written, just after the
-	// subscriber can read them.
-	assert.Eventually(t, func() bool { return leaf.sampler.egress()-before == groups*payload }, 5*time.Second, 10*time.Millisecond,
-		"egress counted %d bytes, want %d", leaf.sampler.egress()-before, groups*payload)
 }

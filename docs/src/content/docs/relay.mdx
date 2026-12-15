@@ -134,9 +134,10 @@ For several relays that peer, every service runs the same image with its own `RE
 ## Capacity
 
 A relay can say it is **full** before it is overloaded, so that whatever places clients
-offers it last: set `MAX_CLIENT_SESSIONS`, `MAX_EGRESS_KBPS` or `MAX_CPU_PERCENT`. At the
-value the relay reports `qumo_relay_full`; from 10% above it, it refuses new client sessions
-at connect. Peers are never refused. On a big host past about 15,000 sessions, raise
+offers it last: set `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT` or `MAX_MEMORY_PERCENT`, each a
+resource measured rather than a count of sessions. At the value the relay reports
+`qumo_relay_full`; from 10% above it, it refuses new client sessions at connect. Peers are
+never refused. On a big host past about 15,000 sessions, raise
 `RELAY_GOGC`. [Configuration](/configuration/#capacity) has the details, and
 [`qumo doctor`](/observability/#qumo-doctor) shows what a setting resolves to.
 

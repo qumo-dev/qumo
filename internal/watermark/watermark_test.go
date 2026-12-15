@@ -56,15 +56,15 @@ func TestFromEnv(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv(EnvMaxClientSessions, "")
+			t.Setenv(EnvMaxEgressKbps, "")
 			if tt.set {
-				t.Setenv(EnvMaxClientSessions, tt.value)
+				t.Setenv(EnvMaxEgressKbps, tt.value)
 			}
 
-			got, err := FromEnv(EnvMaxClientSessions)
+			got, err := FromEnv(EnvMaxEgressKbps)
 
 			if tt.wantErr {
-				assert.ErrorContains(t, err, EnvMaxClientSessions)
+				assert.ErrorContains(t, err, EnvMaxEgressKbps)
 				return
 			}
 			require.NoError(t, err)
@@ -126,14 +126,16 @@ func TestThresholds_Ordered(t *testing.T) {
 	}
 }
 
-func TestParse_CPUPercent(t *testing.T) {
-	for _, value := range []string{"", "0", "75", "90"} {
-		_, err := Parse(EnvMaxCPUPercent, value)
-		assert.NoError(t, err, value)
+func TestParse_Percent(t *testing.T) {
+	for _, key := range []string{EnvMaxCPUPercent, EnvMaxMemoryPercent} {
+		for _, value := range []string{"", "0", "75", "90"} {
+			_, err := Parse(key, value)
+			assert.NoError(t, err, key, value)
+		}
+		for _, value := range []string{"91", "100"} {
+			_, err := Parse(key, value)
+			assert.ErrorContains(t, err, key, value)
+		}
 	}
-	for _, value := range []string{"91", "100"} {
-		_, err := Parse(EnvMaxCPUPercent, value)
-		assert.ErrorContains(t, err, EnvMaxCPUPercent, value)
-	}
-	assert.Less(t, Ceiling(maxCPUPercent), int64(100), "the highest watermark still refuses before the host is full")
+	assert.Less(t, Ceiling(maxPercent), int64(100), "the highest watermark still refuses before the resource is spent")
 }

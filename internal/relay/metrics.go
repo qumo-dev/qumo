@@ -23,24 +23,33 @@ var (
 		Help:      "Current number of active MoQT relay sessions.",
 	})
 
-	// metricLoadFull is 1 while the relay is full (load.go): its client
-	// sessions, its egress or its host's CPU at their watermark, until back
-	// down to 90% of it. A control plane's heartbeat can report it (qumo-deploy's does), so
+	// metricLoadFull is 1 while the relay is full (load.go): its line, its
+	// host's CPU or its memory at their watermark, until back down to 90% of
+	// it. A control plane's heartbeat can report it (qumo-deploy's does), so
 	// that placement offers a full relay last.
 	metricLoadFull = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "full",
-		Help:      "1 while the relay is full: client sessions, egress or host CPU at the watermark (MAX_CLIENT_SESSIONS, MAX_EGRESS_KBPS, MAX_CPU_PERCENT), until back down to 90% of it.",
+		Help:      "1 while the relay is full: its line, host CPU or memory at the watermark (MAX_EGRESS_KBPS, MAX_CPU_PERCENT, MAX_MEMORY_PERCENT), until back down to 90% of it.",
 	})
 
-	// metricLoadEgressKbps is the rate the relay sends media to subscribers
-	// at, clients and peers alike, over the last 10 s (load.go).
+	// metricLoadEgressKbps is the rate the host sends at on its line over the
+	// last 10 s (load.go).
 	metricLoadEgressKbps = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "egress_kbps",
-		Help:      "Media the relay sends to subscribers (clients and peers), in kbit/s over the last 10 s.",
+		Help:      "What the host sends on its line (its default route's interface, headers and peers included), in kbit/s over the last 10 s. NaN while it is not known: until the first reading after another, or when the line's counters can't be read.",
+	})
+
+	// metricLoadMemoryPercent is the share of its memory limit the relay's
+	// working set takes, as the memory watermark is judged by (load.go).
+	metricLoadMemoryPercent = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "memory_percent",
+		Help:      "The relay's working set, in percent of the memory it is killed at (its cgroup's memory.max, else the host's). NaN while it is not known: without MAX_MEMORY_PERCENT, or when it can't be read.",
 	})
 
 	// metricLoadHostCPUPercent is how busy the host's CPU was over the last
@@ -59,7 +68,7 @@ var (
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "sessions_refused_total",
-		Help:      "Client sessions refused at connect for the relay's own reasons, by reason (full: at its ceiling, 10% above a watermark).",
+		Help:      "Client sessions refused at connect for the relay's own reasons, by reason (full: a resource at its ceiling, 10% above its watermark).",
 	}, []string{"reason"})
 
 	// metricSessionsTotal counts the sessions served, by transport
