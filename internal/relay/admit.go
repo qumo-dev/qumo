@@ -719,14 +719,17 @@ func (s *Server) admitClient(ctx context.Context, req auth.Request) (g *auth.Gra
 	g, err = s.admit(ctx, req, func(g *auth.Grant) error {
 		var err error
 		release, err = s.load.reserve(req.ID, tenantOf(g))
+		switch {
+		case errors.Is(err, errShare):
+			metricSessionsRefused.WithLabelValues(refusalShare).Inc()
+		case err != nil:
+			metricSessionsRefused.WithLabelValues(refusalFull).Inc()
+		}
 		return err
 	})
 	if err != nil {
 		if release != nil {
 			release()
-		}
-		if errors.Is(err, errFull) {
-			metricSessionsRefused.WithLabelValues(shareRefusal(err)).Inc()
 		}
 		return nil, func() {}, err
 	}
@@ -743,15 +746,6 @@ func tenantOf(g *auth.Grant) string {
 		return ""
 	}
 	return g.Tenant()
-}
-
-// shareRefusal is the metric reason for a session refused with err, one of
-// reserve's: full at the ceiling, share past its tenant's share.
-func shareRefusal(err error) string {
-	if errors.Is(err, errShare) {
-		return refusalShare
-	}
-	return refusalFull
 }
 
 // reportEnd records the end of a checked session admitted by req, with its

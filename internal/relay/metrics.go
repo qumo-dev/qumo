@@ -63,12 +63,13 @@ var (
 
 	// metricSessionsRefused counts client sessions refused at connect for the
 	// relay's own reasons rather than their credential's: full, at its
-	// ceiling (load.go).
+	// ceiling, and share, full with the session's tenant holding its share
+	// (load.go).
 	metricSessionsRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "sessions_refused_total",
-		Help:      "Client sessions refused at connect for the relay's own reasons, by reason (full: a resource at its ceiling, 10% above its watermark).",
+		Help:      "Client sessions refused at connect for the relay's own reasons, by reason (full: a resource at its ceiling, 10% above its watermark; share: full, and the session's tenant holds its equal share).",
 	}, []string{"reason"})
 
 	// metricSessionsTotal counts the sessions served, by transport
@@ -105,8 +106,9 @@ var (
 
 	// metricAuthRequests counts session admissions by event and result:
 	// admitted, refused (401/403), error (it could not be checked), busy
-	// (an anonymous session past MaxPendingAnonymous) or unchecked (auth
-	// off).
+	// (an anonymous session past MaxPendingAnonymous), unchecked (auth
+	// off), share (accepted, but its tenant holds its share of a full relay)
+	// or full (accepted, but the relay reached a ceiling during the check).
 	metricAuthRequests = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "qumo",

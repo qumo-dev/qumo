@@ -733,7 +733,7 @@ func TestVerifier_FirstTicket(t *testing.T) {
 // A grant's tenant is its key's, as the key set names it, so two keys of one
 // organization are one tenant; a key the set names no tenant for is a
 // tenant of its own, by its kid.
-func TestVerifier_GrantTenant(t *testing.T) {
+func TestGrant_Tenant(t *testing.T) {
 	first, second, alone := genKey(t, "acme/app"), genKey(t, "acme/app"), genKey(t, "acme/app")
 	keys := []token.Key{first.Public(), second.Public(), alone.Public()}
 	keys[0].Tenant, keys[1].Tenant = "org-1", "org-1"

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1186,20 +1185,25 @@ func TestServer_ServeAuth_FirstTicketMovesThePlace(t *testing.T) {
 	keys := newTicketTestKeys(t)
 	srv := newTicketTestServer(t, keys)
 	sess := dialTest(t, srv, "")
-	tenants := func() map[string]int64 {
-		srv.load.shareMu.Lock()
-		defer srv.load.shareMu.Unlock()
-		return maps.Clone(srv.load.tenants)
+	holdPlaces(t, srv.load, "other", 1)
+	// judged reports how a full relay judges one more session of the ticket
+	// key's tenant, and gives back the place it took. The server's own ticks
+	// judge the relay too, and find room, so each try marks it full anew.
+	judged := func() error {
+		srv.load.full.Store(true)
+		release, err := srv.load.reserve(newSessionID(), keys.session.ID)
+		if err == nil {
+			release()
+		}
+		return err
 	}
-	require.Eventually(t, func() bool { return tenants()[""] == 1 }, 5*time.Second, 10*time.Millisecond, "connected with no tenant")
+	require.NoError(t, judged(), "connected with no tenant: the key's tenant holds nothing")
 
 	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
 	require.NoError(t, err)
 
-	assert.Eventually(t, func() bool {
-		got := tenants()
-		return got[keys.session.ID] == 1 && got[""] == 0
-	}, 5*time.Second, 10*time.Millisecond, "the place moved to the ticket key's tenant: %v", tenants())
+	assert.Eventually(t, func() bool { return errors.Is(judged(), errShare) }, 5*time.Second, 10*time.Millisecond,
+		"the place moved to the ticket key's tenant: it holds 1 of 2, its share")
 }
 
 // A ticket binds an anonymous session to its key only while it is granted:
