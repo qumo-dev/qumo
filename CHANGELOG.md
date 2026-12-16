@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.24.261216] - 2026-12-16
+
+A relay now says it is full, and refuses new viewers, on what actually runs out (its line, its CPU, its memory) instead of a session count, and shares a full relay fairly between customers. Operators who set `MAX_CLIENT_SESSIONS` must unset it before upgrading: the relay won't start with it. Everyone should upgrade for the Go 1.27.5 HTTP/2 security fix.
+
+### Highlights
+
+- `MAX_MEMORY_PERCENT`: a relay near its container's or host's memory limit stops taking new viewers before it is killed.
+- A full relay is shared between customers: each gets an equal share of its sessions, so one busy customer no longer locks the others out.
+- `MAX_EGRESS_KBPS` now counts what the host really puts on its line, headers and resends included.
+
 > **Breaking for capacity settings.** `MAX_CLIENT_SESSIONS` is gone: a relay with it set refuses to start, rather than start without the cap it was given; unset it. Use `MAX_MEMORY_PERCENT` against being killed, and `MAX_CPU_PERCENT` and `MAX_EGRESS_KBPS` against overload. `MAX_EGRESS_KBPS` now counts the host's line, not the media the relay writes, so a value set for media is reached sooner.
 
 ### Changed
