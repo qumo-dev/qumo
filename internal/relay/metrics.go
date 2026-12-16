@@ -40,16 +40,17 @@ var (
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "egress_kbps",
-		Help:      "What the host sends on its line (its default route's interface, headers and peers included), in kbit/s over the last 10 s. NaN while it is not known: until the first reading after another, or when the line's counters can't be read.",
+		Help:      "What the host sends on its line (its default route's interface, headers and peers included), in kbit/s over the last 10 s. NaN while it is not known: until its readings span 10 s, or when the line's counters have not been read for 10 s.",
 	})
 
 	// metricLoadMemoryPercent is the share of its memory limit the relay's
-	// working set takes, as the memory watermark is judged by (load.go).
+	// working set takes, less the heap Go holds free, as the memory watermark
+	// is judged by (memory.go).
 	metricLoadMemoryPercent = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "memory_percent",
-		Help:      "The relay's working set, in percent of the memory it is killed at (its cgroup's memory.max, else the host's). NaN while it is not known: without MAX_MEMORY_PERCENT, or when it can't be read.",
+		Help:      "The relay's working set less the heap Go holds free, in percent of the memory it is killed at (the tightest cgroup memory.max over it, else the host's). NaN while it is not known: without MAX_MEMORY_PERCENT, or when it has not been read for 10 s.",
 	})
 
 	// metricLoadHostCPUPercent is how busy the host's CPU was over the last

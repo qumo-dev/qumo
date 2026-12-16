@@ -25,27 +25,38 @@ const (
 	procNetDev   = "/proc/net/dev"
 )
 
-// Read is the bytes the default route's interface has sent. It fails where
-// the routes or counters are not reported (every system but Linux) or there
-// is no IPv4 default route.
-func Read() (uint64, error) {
+// Line is the bytes the host has sent on its line, and the interface they
+// were counted on: a counter is comparable only with the same interface's.
+type Line struct {
+	Interface string
+	Sent      uint64
+}
+
+// Read reads the default route's interface and the bytes it has sent. It
+// fails where the routes or counters are not reported (every system but
+// Linux) or there is no IPv4 default route.
+func Read() (Line, error) {
 	return read(os.ReadFile)
 }
 
-func read(readFile func(string) ([]byte, error)) (uint64, error) {
+func read(readFile func(string) ([]byte, error)) (Line, error) {
 	routes, err := readFile(procNetRoute)
 	if err != nil {
-		return 0, fmt.Errorf("read the line: %w", err)
+		return Line{}, fmt.Errorf("read the line: %w", err)
 	}
 	iface, err := defaultInterface(string(routes))
 	if err != nil {
-		return 0, err
+		return Line{}, err
 	}
 	dev, err := readFile(procNetDev)
 	if err != nil {
-		return 0, fmt.Errorf("read the line: %w", err)
+		return Line{}, fmt.Errorf("read the line: %w", err)
 	}
-	return transmitted(string(dev), iface)
+	sent, err := transmitted(string(dev), iface)
+	if err != nil {
+		return Line{}, err
+	}
+	return Line{Interface: iface, Sent: sent}, nil
 }
 
 // defaultInterface is the interface of the route to 00000000 with mask

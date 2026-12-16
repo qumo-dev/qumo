@@ -19,21 +19,22 @@ import (
 func TestServer_HandleWebTransport_WebSocketFull(t *testing.T) {
 	fake := &fakeAuth{}
 	srv := newWebSocketTestServer(t, fake)
+	m, load := swapLoad(t, srv)
 
 	first := dialTest(t, srv, "")
-	require.Eventually(t, func() bool { return srv.load.clients.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
-	srv.load.refusing.Store(true)
+	require.Eventually(t, func() bool { return m.clients() == 1 }, 5*time.Second, 10*time.Millisecond)
+	useMemory(t, m, load, 95) // a resource at its ceiling
 
 	_, err := dialWebSocket(t, srv, "/acme")
 
 	require.Error(t, err, "the handshake is refused: no session opens")
 	assert.Len(t, fake.received(), 1, "the refused session was not checked")
-	assert.Equal(t, int64(1), srv.load.clients.Load(), "the session it holds stays")
+	assert.Equal(t, 1, m.clients(), "the session it holds stays")
 
-	srv.load.refusing.Store(false)
+	useMemory(t, m, load, 50)
 	dialTest(t, srv, "")
 	assert.Len(t, fake.received(), 2, "with room again it admits")
-	assert.Eventually(t, func() bool { return srv.load.clients.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool { return m.clients() == 2 }, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, first.CloseWithError(moqt.NoError, "done"))
 }
 

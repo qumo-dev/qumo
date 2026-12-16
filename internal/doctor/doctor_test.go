@@ -79,6 +79,10 @@ func TestReport_Capacity(t *testing.T) {
 				"MAX_MEMORY_PERCENT needs the relay's memory limit (no cgroup): the relay will not start with it",
 			},
 		},
+		"a session cap left set": {
+			env:         capacityEnv{maxClientSessions: "500"},
+			wantContain: []string{"MAX_CLIENT_SESSIONS is no longer supported: the relay will not start with it"},
+		},
 		"no watermark where nothing can be measured": {
 			env:         capacityEnv{lineErr: errors.New("x"), cpuErr: errors.New("x"), memoryErr: errors.New("x")},
 			wantContain: []string{"Egress:   no limit", "Host CPU: no limit", "Memory:   no limit"},

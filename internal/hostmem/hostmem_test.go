@@ -74,9 +74,19 @@ func TestRead(t *testing.T) {
 			},
 			want: host,
 		},
-		"the root cgroup is judged against the host": {
+		"the host's root cgroup, which has no limit, is judged against the host": {
 			files: fakeFS{procSelfCgroup: "0::/\n", procMeminfo: meminfo},
 			want:  host,
+		},
+		"a container's own cgroup namespace reads its limit at the root": {
+			files: fakeFS{
+				procSelfCgroup:                 "0::/\n",
+				cgroupRoot + "/memory.max":     "2000\n",
+				cgroupRoot + "/memory.current": "1500\n",
+				cgroupRoot + "/memory.stat":    "inactive_file 500\n",
+				procMeminfo:                    meminfo,
+			},
+			want: Usage{Used: 1000, Limit: 2000},
 		},
 		"memory kept under cgroup v1 is judged against the host": {
 			files: fakeFS{procSelfCgroup: "4:memory:/user.slice\n0::/user.slice\n", procMeminfo: meminfo},

@@ -84,9 +84,9 @@ type Config struct {
 	// before the line. Zero or less is no limit. Linux only.
 	MaxCPUPercent int64
 
-	// MaxMemoryPercent is the share of the relay's memory limit (its
-	// cgroup's memory.max, else the host's memory) its working set may take
-	// before the relay is full, with the same ceiling 10% above it: past the
+	// MaxMemoryPercent is the share of the relay's memory limit (the tightest
+	// cgroup memory.max over it, else the host's memory) its working set,
+	// less the heap Go holds free, may take before the relay is full, with the same ceiling 10% above it: past the
 	// limit the kernel kills the relay and every session with it. Zero or
 	// less is no limit. Linux only.
 	MaxMemoryPercent int64

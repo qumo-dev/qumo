@@ -1184,26 +1184,40 @@ func TestServer_ServeAuth_AnonymousConcurrentTickets(t *testing.T) {
 func TestServer_ServeAuth_FirstTicketMovesThePlace(t *testing.T) {
 	keys := newTicketTestKeys(t)
 	srv := newTicketTestServer(t, keys)
+	m, load := swapLoad(t, srv)
+	holdPlaces(t, m, "other", 1)
 	sess := dialTest(t, srv, "")
-	holdPlaces(t, srv.load, "other", 1)
-	// judged reports how a full relay judges one more session of the ticket
-	// key's tenant, and gives back the place it took. The server's own ticks
-	// judge the relay too, and find room, so each try marks it full anew.
-	judged := func() error {
-		srv.load.full.Store(true)
-		release, err := srv.load.reserve(newSessionID(), keys.session.ID)
-		if err == nil {
-			release()
-		}
-		return err
-	}
-	require.NoError(t, judged(), "connected with no tenant: the key's tenant holds nothing")
+	useMemory(t, m, load, 85) // full, below the ceiling
+	require.NoError(t, m.judgeShare(keys.session.ID), "connected with no tenant: the key's tenant holds nothing")
 
 	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
 	require.NoError(t, err)
 
-	assert.Eventually(t, func() bool { return errors.Is(judged(), errShare) }, 5*time.Second, 10*time.Millisecond,
+	// The place moves once the grant is applied, just after it is answered.
+	assert.Eventually(t, func() bool { return errors.Is(m.judgeShare(keys.session.ID), errShare) }, 5*time.Second, 10*time.Millisecond,
 		"the place moved to the ticket key's tenant: it holds 1 of 2, its share")
+}
+
+// On a full relay the first ticket of a session that connected without a
+// credential is judged by its tenant's share, as a connect with one is:
+// connecting without one first does not get past the share. The ticket is
+// refused as full, and its place stays no one's.
+func TestServer_ServeAuth_FirstTicketJudgedByShare(t *testing.T) {
+	keys := newTicketTestKeys(t)
+	srv := newTicketTestServer(t, keys)
+	m, load := swapLoad(t, srv)
+	holdPlaces(t, m, keys.session.ID, 2)
+	holdPlaces(t, m, "other", 1)
+	sess := dialTest(t, srv, "")
+	useMemory(t, m, load, 85) // full, below the ceiling
+	refused := metricSessionsRefused.WithLabelValues(refusalShare)
+
+	var err error
+	delta := counterDelta(t, func() { _, err = authTest(t, sess, signTest(t, keys.session, listenRoom)) }, refused)
+
+	assert.ErrorContains(t, err, refusalFull)
+	assert.Equal(t, 1.0, delta)
+	assert.NoError(t, m.judgeShare("other"), "the key's tenant still holds 2 of 3: other is below its share")
 }
 
 // A ticket binds an anonymous session to its key only while it is granted:

@@ -35,9 +35,12 @@ type capacityEnv struct {
 	maxEgressKbps    string
 	maxCPUPercent    string
 	maxMemoryPercent string
-	lineErr          error
-	cpuErr           error
-	memoryErr        error
+	// maxClientSessions is MAX_CLIENT_SESSIONS, which a relay no longer
+	// starts with.
+	maxClientSessions string
+	lineErr           error
+	cpuErr            error
+	memoryErr         error
 }
 
 func capacityEnvFromOS() capacityEnv {
@@ -45,12 +48,13 @@ func capacityEnvFromOS() capacityEnv {
 	_, cpuErr := hostcpu.Read()
 	_, memoryErr := hostmem.Read()
 	return capacityEnv{
-		maxEgressKbps:    os.Getenv(watermark.EnvMaxEgressKbps),
-		maxCPUPercent:    os.Getenv(watermark.EnvMaxCPUPercent),
-		maxMemoryPercent: os.Getenv(watermark.EnvMaxMemoryPercent),
-		lineErr:          lineErr,
-		cpuErr:           cpuErr,
-		memoryErr:        memoryErr,
+		maxEgressKbps:     os.Getenv(watermark.EnvMaxEgressKbps),
+		maxCPUPercent:     os.Getenv(watermark.EnvMaxCPUPercent),
+		maxMemoryPercent:  os.Getenv(watermark.EnvMaxMemoryPercent),
+		maxClientSessions: os.Getenv("MAX_CLIENT_SESSIONS"),
+		lineErr:           lineErr,
+		cpuErr:            cpuErr,
+		memoryErr:         memoryErr,
 	}
 }
 
@@ -77,14 +81,20 @@ func capacitySection(ew *errWriter, env capacityEnv) {
 	limitLine(ew, "Egress:  ", watermark.EnvMaxEgressKbps, env.maxEgressKbps, " kbit/s", "the host's line counters", env.lineErr)
 	limitLine(ew, "Host CPU:", watermark.EnvMaxCPUPercent, env.maxCPUPercent, "%", "the host's CPU times", env.cpuErr)
 	limitLine(ew, "Memory:  ", watermark.EnvMaxMemoryPercent, env.maxMemoryPercent, "%", "the relay's memory limit", env.memoryErr)
+	if env.maxClientSessions != "" {
+		ew.printf("  Warning:      MAX_CLIENT_SESSIONS is no longer supported: the relay will not start with it;\n")
+		ew.printf("                unset it, and set the watermarks above\n")
+	}
 	ew.printf("  Guidance:     Full is reported as qumo_relay_full: a control plane that reads it\n")
 	ew.printf("                offers the relay last. At the ceiling, 10%% above, the relay refuses\n")
 	ew.printf("                new client sessions at connect (503, or a close with \"full\") and the\n")
 	ew.printf("                client tries its next relay; sessions it holds and relay peers are\n")
 	ew.printf("                never refused. Each watermark is a resource, never a session count:\n")
-	ew.printf("                egress is the default route's interface, headers and peers included;\n")
-	ew.printf("                CPU the whole host's, steal included; memory the relay's working set\n")
-	ew.printf("                against the limit it is killed at. Set a hub's %s below\n", watermark.EnvMaxEgressKbps)
+	ew.printf("                egress is the default route's interface, headers and peers included\n")
+	ew.printf("                (host networking: in a network namespace of its own it is the\n")
+	ew.printf("                container's); CPU the whole host's, steal included; memory the relay's\n")
+	ew.printf("                working set, less the heap Go holds free, against the limit it is\n")
+	ew.printf("                killed at. Set a hub's %s below\n", watermark.EnvMaxEgressKbps)
 	ew.printf("                an edge's, so that a hub busy feeding its edges sends clients to them.\n")
 	ew.printf("                All three are Linux only.\n")
 }

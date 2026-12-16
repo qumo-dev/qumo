@@ -76,8 +76,8 @@ func TestCPUMeter_Measure_OverTheWindow(t *testing.T) {
 }
 
 // settled is a meter that knows its host is percent busy.
-func settled(t *testing.T, percent uint64) (*cpuMeter, *fakeHost) {
-	t.Helper()
+func settled(tb testing.TB, percent uint64) (*cpuMeter, *fakeHost) {
+	tb.Helper()
 	host := newTestHost()
 	m := &cpuMeter{read: host.read}
 	m.measure(host.at)
@@ -86,8 +86,8 @@ func settled(t *testing.T, percent uint64) (*cpuMeter, *fakeHost) {
 		m.measure(host.at)
 	}
 	got, known := m.measure(host.at)
-	require.True(t, known)
-	require.Equal(t, int64(percent), got)
+	require.True(tb, known)
+	require.Equal(tb, int64(percent), got)
 	return m, host
 }
 
@@ -164,11 +164,11 @@ func TestCPUMeter_Measure_TimesStandStill(t *testing.T) {
 // cpuMonitor is a monitor with a CPU watermark of 75 (refusing from 83, room
 // again at 67) over a fake host, and a step that ticks it through a whole
 // window at the given percent busy.
-func cpuMonitor(t *testing.T) (*loadMonitor, *fakeHost, func(percent uint64)) {
-	t.Helper()
-	m, _ := testMonitor(t, 0, 75, 0)
+func cpuMonitor(tb testing.TB) (*loadMonitor, *fakeHost, func(percent uint64)) {
+	tb.Helper()
+	m, _ := testMonitor(tb, 0, 75, 0)
 	host := newTestHost()
-	require.NotNil(t, m.cpuMeter)
+	require.NotNil(tb, m.cpuMeter)
 	m.cpuMeter.read = host.read
 	m.tick(host.at)
 	return m, host, func(percent uint64) {
