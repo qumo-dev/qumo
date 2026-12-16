@@ -668,6 +668,7 @@ func (s *Server) admit(ctx context.Context, req auth.Request, place func(*auth.G
 	}
 	g, err := s.Authorize(ctx, req)
 	outcome := authOutcome(g, err)
+	tenant := tenantOf(g)
 	if outcome == authAdmitted || outcome == authUnchecked {
 		if err = place(g); err != nil {
 			g, outcome = nil, authFull
@@ -689,7 +690,7 @@ func (s *Server) admit(ctx context.Context, req auth.Request, place func(*auth.G
 			"remote", req.Remote, "path", req.Path, "limit", s.maxPendingAnonymous())
 	case authShare:
 		slog.Debug("relay: session refused: full, and its tenant holds its share", "transport", req.Transport,
-			"remote", req.Remote, "path", req.Path, "reason", err)
+			"remote", req.Remote, "path", req.Path, "tenant", tenant)
 	case authFull:
 		slog.Debug("relay: session refused: at capacity", "transport", req.Transport,
 			"remote", req.Remote, "path", req.Path)
@@ -1063,12 +1064,14 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 
 	anonymous := g.Anonymous()
 	var tg *auth.Grant
+	first := false
 	switch key := a.boundKey(); {
 	case !anonymous:
 		tg, err = s.Tickets.Ticket(string(r.Token), g.KeyID(), a.published.Load())
 	case key != "":
 		tg, err = s.Tickets.Ticket(string(r.Token), key, a.published.Load())
 	default:
+		first = true
 		tg, err = s.Tickets.FirstTicket(string(r.Token))
 	}
 	if err != nil {
@@ -1090,6 +1093,23 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		slog.Info("relay: ticket refused: the session is bound to another key", "id", a.req.ID, "kid", tg.KeyID())
 		_ = w.Refuse(moqt.UnauthorizedSessionErrorCode, "ticket refused")
 		return
+	}
+	if first {
+		// The first ticket names the tenant of a session that connected
+		// without a credential: on a full relay it is judged as a session
+		// that connected with one is at connect. Refused, the session holds
+		// no grant and is closed at its deadline; its client tries its next
+		// relay.
+		if err := s.load.retenant(a.req.ID, tenantOf(tg)); err != nil {
+			a.settleRefused()
+			metricTickets.WithLabelValues(ticketRefused).Inc()
+			metricSessionsRefused.WithLabelValues(refusalShare).Inc()
+			slog.Debug("relay: ticket refused: full, and its tenant holds its share", "id", a.req.ID, "tenant", tenantOf(tg))
+			if err := w.Refuse(moqt.UnauthorizedSessionErrorCode, refusalFull); err != nil {
+				slog.Debug("relay: the refusal could not be sent", "id", a.req.ID, "error", err)
+			}
+			return
+		}
 	}
 	// AUTH_OK tells the presenter when it lapses, so it can present a fresh
 	// ticket in time.
@@ -1147,8 +1167,6 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		a.settleGranted(publishes,
 			func(publishes bool) {
 				s.usage.open(a.req.ID, usageSession{kid: tg.KeyID(), publishes: publishes})
-				// Bound for good: its place on a full relay is its tenant's now.
-				s.load.retenant(a.req.ID, tenantOf(tg))
 			},
 			func() { s.usage.publishing(a.req.ID) })
 	}

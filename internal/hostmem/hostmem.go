@@ -59,8 +59,11 @@ func read(readFile func(string) ([]byte, error)) (Usage, error) {
 	var tightest Usage
 	limited := false
 	// The kernel kills on whichever limit over the process is reached
-	// first: take the cgroup nearest to its own.
-	for ; strings.HasPrefix(dir, cgroupRoot+"/"); dir = path.Dir(dir) {
+	// first: take the cgroup nearest to its own. The root is read too: in a
+	// container with its own cgroup namespace the process's cgroup reads as
+	// the root, and its memory.max is the container's; the host's own root
+	// has none.
+	for ; dir == cgroupRoot || strings.HasPrefix(dir, cgroupRoot+"/"); dir = path.Dir(dir) {
 		u, ok, err := readCgroup(readFile, dir)
 		if err != nil {
 			return Usage{}, err
@@ -90,8 +93,8 @@ func cgroupDir(readFile func(string) ([]byte, error)) (string, error) {
 }
 
 // readCgroup is dir's working set against its memory.max, and whether it
-// sets one: not when it reads "max", nor when the file is missing (the root
-// cgroup, or a host that keeps memory under cgroup v1).
+// sets one: not when it reads "max", nor when the file is missing (the host's
+// root cgroup, or a host that keeps memory under cgroup v1).
 func readCgroup(readFile func(string) ([]byte, error), dir string) (Usage, bool, error) {
 	maxText, err := readFile(dir + "/memory.max")
 	if errors.Is(err, fs.ErrNotExist) {

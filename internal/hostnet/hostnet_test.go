@@ -23,10 +23,10 @@ tailscale0: 70 1 0 0 0 0 0 0 42 1 0 0 0 0 0 0
 // The default route with the lowest metric is the line: eth0, not
 // tailscale0.
 func TestRead(t *testing.T) {
-	sent, err := read(fakeFS{procNetRoute: routes, procNetDev: dev}.readFile)
+	line, err := read(fakeFS{procNetRoute: routes, procNetDev: dev}.readFile)
 
 	require.NoError(t, err)
-	assert.Equal(t, uint64(987654321), sent)
+	assert.Equal(t, Line{Interface: "eth0", Sent: 987654321}, line)
 }
 
 func TestRead_Fails(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"runtime/metrics"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -14,18 +13,17 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/qumo-dev/qumo/internal/hostcpu"
-	"github.com/qumo-dev/qumo/internal/hostmem"
 	"github.com/qumo-dev/qumo/internal/hostnet"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
 
 // errFull refuses a client session while the relay is at its ceiling: it is
-// unavailable here, and the client tries its next relay (load.go).
+// unavailable here, and the client tries its next relay.
 var errFull = errors.New("relay: at capacity")
 
 // errShare refuses a client session while the relay is full and its tenant
-// holds its share (loadMonitor.reserve). To the client it is errFull: it
-// tries its next relay.
+// holds its share (loadMonitor.reserve, loadMonitor.retenant). To the
+// client it is errFull: it tries its next relay.
 var errShare = fmt.Errorf("%w: its tenant holds its share", errFull)
 
 const (
@@ -33,8 +31,9 @@ const (
 	// its memory, and judges whether it is full.
 	loadTick = 2 * time.Second
 	// loadWindow is the span the egress rate and the CPU share are measured
-	// over: both jump from one second to the next (cpu.go). Memory is a
-	// level, read as it is at each tick.
+	// over: both jump from one second to the next (egress.go, cpu.go).
+	// Memory is a level, read as it is at each tick. A missed reading of any
+	// of them leaves the last value standing for up to a window.
 	loadWindow = 10 * time.Second
 	// fullRetryAfter is the Retry-After a refused WebTransport client gets:
 	// about when the relay may have room again. A client with another relay
@@ -48,6 +47,11 @@ const (
 type limit struct {
 	max  int64
 	full bool
+}
+
+// watermark is where the resource is full.
+func (l limit) watermark() int64 {
+	return l.max
 }
 
 // ceiling is where new client sessions are refused (watermark.Ceiling).
@@ -74,12 +78,6 @@ func (l limit) refuses(value int64) bool {
 	return l.max > 0 && value >= l.ceiling()
 }
 
-// egressSample is the line's sent-byte total at a time.
-type egressSample struct {
-	at    time.Time
-	bytes int64
-}
-
 // loadMonitor is what the relay knows of its own load: the rate its host
 // sends at on its line, how busy its host's CPU is and how much of its
 // memory limit it uses, against their watermarks (Config.MaxEgressKbps,
@@ -97,9 +95,6 @@ type egressSample struct {
 // lower watermark is for. CPU counts the whole host for the same reason:
 // whatever makes it busy, the relay's viewers wait.
 type loadMonitor struct {
-	// clients is the client sessions admitted and not yet ended, what the
-	// relay reports it holds.
-	clients atomic.Int64
 	// shareMu guards tenants and places, and makes judging a session's share
 	// and counting it one step, so a burst of one tenant's connects can't
 	// all pass its share before any is counted.
@@ -126,74 +121,40 @@ type loadMonitor struct {
 	cpuGauge    prometheus.Gauge
 	memoryGauge prometheus.Gauge
 
-	mu      sync.Mutex // guards the fields below: tick's
-	egress  limit
-	cpu     limit
-	memory  limit
-	samples []egressSample
-	// readLine reads the line's sent bytes (internal/hostnet).
-	readLine func() (uint64, error)
+	mu     sync.Mutex // guards the fields below: tick's
+	egress limit
+	cpu    limit
+	memory limit
+	// egressMeter measures the line (internal/hostnet), with or without an
+	// egress watermark: qumo_relay_egress_kbps reports it either way.
+	egressMeter *egressMeter
 	// cpuMeter measures the host's CPU; nil without a CPU watermark.
 	cpuMeter *cpuMeter
-	// readMemory reads the relay's memory against its limit
-	// (internal/hostmem); read only with a memory watermark.
-	readMemory func() (hostmem.Usage, error)
+	// memoryMeter reads the relay's memory against its limit
+	// (internal/hostmem); nil without a memory watermark.
+	memoryMeter *memoryMeter
 }
 
 func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadMonitor {
 	m := &loadMonitor{
-		egress:      limit{max: max(maxEgressKbps, 0)},
-		cpu:         limit{max: max(maxCPUPercent, 0)},
-		memory:      limit{max: max(maxMemoryPercent, 0)},
+		egress:      limit{max: maxEgressKbps},
+		cpu:         limit{max: maxCPUPercent},
+		memory:      limit{max: maxMemoryPercent},
 		fullGauge:   metricLoadFull,
 		egressGauge: metricLoadEgressKbps,
 		cpuGauge:    metricLoadHostCPUPercent,
 		memoryGauge: metricLoadMemoryPercent,
-		readLine:    hostnet.Read,
-		readMemory:  readMemory,
+		egressMeter: &egressMeter{read: hostnet.Read},
 		tenants:     make(map[string]int64),
 		places:      make(map[string]string),
 	}
 	if m.cpu.max > 0 {
 		m.cpuMeter = &cpuMeter{read: hostcpu.Read}
 	}
+	if m.memory.max > 0 {
+		m.memoryMeter = &memoryMeter{read: readMemory}
+	}
 	return m
-}
-
-// heapFreeMetric is the Go heap the runtime holds free and has not yet given
-// back to the system: it returns it gradually, over minutes, and reuses it
-// for new allocations meanwhile.
-const heapFreeMetric = "/memory/classes/heap/free:bytes"
-
-// readMemory is the relay's memory against its limit, less the heap its
-// runtime holds free (lessHeapFree).
-func readMemory() (hostmem.Usage, error) {
-	u, err := hostmem.Read()
-	if err != nil {
-		return hostmem.Usage{}, err
-	}
-	return lessHeapFree(u, heapFreeBytes()), nil
-}
-
-// lessHeapFree is u less heapFree, the heap the runtime holds free. The
-// cgroup counts that heap as used until the runtime returns it, so after a
-// spike the relay would read as nearly full while idle; new sessions reuse
-// it rather than grow the total, so it is room. What is left is what the
-// relay holds, kernel memory such as its sockets' buffers included: what the
-// kernel kills on.
-func lessHeapFree(u hostmem.Usage, heapFree uint64) hostmem.Usage {
-	u.Used -= min(heapFree, u.Used)
-	return u
-}
-
-// heapFreeBytes reads heapFreeMetric from the runtime.
-func heapFreeBytes() uint64 {
-	s := []metrics.Sample{{Name: heapFreeMetric}}
-	metrics.Read(s)
-	if s[0].Value.Kind() != metrics.KindUint64 {
-		return 0
-	}
-	return s[0].Value.Uint64()
 }
 
 // atCeiling reports whether a resource is at its ceiling, as of the last
@@ -216,11 +177,10 @@ func (m *loadMonitor) atCeiling() bool {
 // still gets in. A tenant alone may take the whole relay. There is no
 // share while the relay has room: shares matter only when there is not
 // enough for everyone. A session with no tenant yet ("", one that connected
-// without a credential) is not judged: it may name its tenant only with a
-// ticket after it connects (retenant), and the relay bounds such sessions
-// already (Server.MaxPendingAnonymous, Server.AuthDeadline). Judging them
-// together would make every customer's not-yet-identified viewers one
-// tenant, the one refused first.
+// without a credential) is not judged here: it names its tenant only with
+// its first ticket, which is judged then and moves its place to that
+// tenant (retenant). Judging them together here would make every
+// customer's not-yet-identified viewers one tenant, the one refused first.
 func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	if m == nil {
 		return func() {}, nil
@@ -230,12 +190,11 @@ func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	}
 	m.shareMu.Lock()
 	defer m.shareMu.Unlock()
-	if tenant != "" && m.full.Load() && !m.withinShare(tenant) {
-		return nil, errShare
+	if err := m.judgeShareLocked(tenant); err != nil {
+		return nil, err
 	}
 	m.tenants[tenant]++
 	m.places[id] = tenant
-	m.clients.Add(1)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -243,27 +202,48 @@ func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 			defer m.shareMu.Unlock()
 			m.leave(m.places[id])
 			delete(m.places, id)
-			m.clients.Add(-1)
 		})
 	}, nil
 }
 
-// retenant counts session id's place under tenant from now on: an anonymous
-// session's, once its first ticket named its tenant. It refuses nothing: the
-// session is open, and the share judges the sessions that come after it.
-func (m *loadMonitor) retenant(id, tenant string) {
+// judgeShareLocked reports errShare when the relay is full and tenant holds
+// its share. m.shareMu is held.
+func (m *loadMonitor) judgeShareLocked(tenant string) error {
+	if tenant != "" && m.full.Load() && !m.withinShare(tenant) {
+		return errShare
+	}
+	return nil
+}
+
+// clients is the client sessions holding a place.
+func (m *loadMonitor) clients() int {
+	m.shareMu.Lock()
+	defer m.shareMu.Unlock()
+	return len(m.places)
+}
+
+// retenant judges the first ticket of session id, which connected without a
+// credential, by its tenant's share, as reserve judges a session that
+// connected with one, and if it is admitted counts its place under tenant
+// from now on. Judging and moving are one step, so a burst of one tenant's
+// first tickets can't all pass its share before any is counted.
+func (m *loadMonitor) retenant(id, tenant string) error {
 	if m == nil {
-		return
+		return nil
 	}
 	m.shareMu.Lock()
 	defer m.shareMu.Unlock()
 	old, ok := m.places[id]
 	if !ok {
-		return
+		return nil
+	}
+	if err := m.judgeShareLocked(tenant); err != nil {
+		return err
 	}
 	m.leave(old)
 	m.tenants[tenant]++
 	m.places[id] = tenant
+	return nil
 }
 
 // leave takes one session from tenant's count. m.shareMu is held.
@@ -291,7 +271,7 @@ func (m *loadMonitor) withinShare(tenant string) bool {
 	if n <= 1 {
 		return true
 	}
-	total := m.clients.Load() - unknown
+	total := int64(len(m.places)) - unknown
 	share := (total + n - 1) / n
 	return held < share
 }
@@ -314,38 +294,41 @@ func (m *loadMonitor) run(ctx context.Context) {
 }
 
 // tick measures the line, the CPU and the memory at now, and judges the
-// relay from them. A resource it can't measure is unknown: it neither makes
-// the relay full nor refuses, since refusing everyone on a reading nobody
-// took would be worse.
+// relay from them. A missed reading leaves the last value standing (the
+// meters), so one failed read does not let a burst in; a resource with no
+// reading for a whole window is unknown: it neither makes the relay full nor
+// refuses, since refusing everyone on a reading nobody took would be worse.
 func (m *loadMonitor) tick(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	kbps, egressKnown := m.measureEgress(now)
-	var cpuPercent int64
-	cpuKnown := false
+	kbps, egressKnown := m.egressMeter.measure(now)
+	var cpuPercent, memoryPercent int64
+	var cpuKnown, memoryKnown bool
 	if m.cpuMeter != nil {
 		cpuPercent, cpuKnown = m.cpuMeter.measure(now)
 	}
-	memoryPercent, memoryKnown := m.measureMemory()
+	if m.memoryMeter != nil {
+		memoryPercent, memoryKnown = m.memoryMeter.measure(now)
+	}
 
 	m.egress.judge(kbps)
 	m.cpu.judge(cpuPercent)
 	m.memory.judge(memoryPercent)
 	full := m.egress.full || m.cpu.full || m.memory.full
 	refusing := m.egress.refuses(kbps) || m.cpu.refuses(cpuPercent) || m.memory.refuses(memoryPercent)
+	readings := []watermarkReading{
+		{name: "egress_kbps", limit: m.egress, value: kbps},
+		{name: "host_cpu_percent", limit: m.cpu, value: cpuPercent},
+		{name: "memory_percent", limit: m.memory, value: memoryPercent},
+	}
 	if m.full.Swap(full) != full {
-		slog.Info("relay: load: full changed", "full", full,
-			"client_sessions", m.clients.Load(),
-			"egress_kbps", kbps, "max_egress_kbps", m.egress.max,
-			"host_cpu_percent", cpuPercent, "max_cpu_percent", m.cpu.max,
-			"memory_percent", memoryPercent, "max_memory_percent", m.memory.max)
+		attrs := append([]any{"full", full, "client_sessions", m.clients()}, watermarkAttrs(readings, "max", limit.watermark)...)
+		slog.Info("relay: load: full changed", attrs...)
 	}
 	if m.refusing.Swap(refusing) != refusing {
-		slog.Info("relay: load: refusing new client sessions changed", "refusing", refusing,
-			"egress_kbps", kbps, "egress_ceiling_kbps", m.egress.ceiling(),
-			"host_cpu_percent", cpuPercent, "cpu_ceiling_percent", m.cpu.ceiling(),
-			"memory_percent", memoryPercent, "memory_ceiling_percent", m.memory.ceiling())
+		attrs := append([]any{"refusing", refusing}, watermarkAttrs(readings, "ceiling", limit.ceiling)...)
+		slog.Info("relay: load: refusing new client sessions changed", attrs...)
 	}
 	m.fullGauge.Set(boolGauge(full))
 	m.egressGauge.Set(knownGauge(kbps, egressKnown))
@@ -353,44 +336,25 @@ func (m *loadMonitor) tick(now time.Time) {
 	m.memoryGauge.Set(knownGauge(memoryPercent, memoryKnown))
 }
 
-// measureEgress reads the line at now and returns its rate over the window,
-// in kbit/s, and whether it is known. A failed reading forgets the window:
-// a rate across a gap would be a guess.
-func (m *loadMonitor) measureEgress(now time.Time) (kbps int64, known bool) {
-	sent, err := m.readLine()
-	if err != nil {
-		m.samples = nil
-		return 0, false
-	}
-	m.samples = append(m.samples, egressSample{at: now, bytes: int64(sent)})
-	// Keep the newest sample at or before the window's start, so the rate
-	// spans the whole window once there is one.
-	start := 0
-	for start+1 < len(m.samples) && now.Sub(m.samples[start+1].at) >= loadWindow {
-		start++
-	}
-	m.samples = m.samples[start:]
-	first := m.samples[0]
-	elapsed := now.Sub(first.at)
-	if len(m.samples) < 2 || elapsed <= 0 {
-		return 0, false
-	}
-	// A counter that went back (an interface reset) counts as still.
-	return max(int64(sent)-first.bytes, 0) * 8 * int64(time.Millisecond) / int64(elapsed), true
+// watermarkReading is a resource's value at a tick against its watermark,
+// for the log lines tick writes when the relay's state changes.
+type watermarkReading struct {
+	name  string
+	limit limit
+	value int64
 }
 
-// measureMemory is the share of its memory limit the relay uses, and
-// whether it is known: never without a memory watermark, which is all it is
-// read for.
-func (m *loadMonitor) measureMemory() (percent int64, known bool) {
-	if m.memory.max <= 0 {
-		return 0, false
+// watermarkAttrs is each set watermark's value and its bound, the bound
+// named name_kind (max_egress_kbps, ceiling_memory_percent): unset ones are
+// left out, since a bound of 0 would read as one reached at once.
+func watermarkAttrs(readings []watermarkReading, kind string, bound func(limit) int64) []any {
+	var attrs []any
+	for _, r := range readings {
+		if r.limit.max > 0 {
+			attrs = append(attrs, r.name, r.value, kind+"_"+r.name, bound(r.limit))
+		}
 	}
-	u, err := m.readMemory()
-	if err != nil {
-		return 0, false
-	}
-	return u.Percent(), true
+	return attrs
 }
 
 // retryAfter is d as a Retry-After value: whole seconds, rounded up.
