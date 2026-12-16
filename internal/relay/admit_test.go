@@ -1188,14 +1188,14 @@ func TestServer_ServeAuth_FirstTicketMovesThePlace(t *testing.T) {
 	holdPlaces(t, m, "other", 1)
 	sess := dialTest(t, srv, "")
 	useMemory(t, m, load, 85) // full, below the ceiling
-	require.NoError(t, m.judgeShare(keys.session.ID), "connected with no tenant: the key's tenant holds nothing")
 
 	_, err := authTest(t, sess, signTest(t, keys.session, listenRoom))
 	require.NoError(t, err)
 
-	// The place moves once the grant is applied, just after it is answered.
-	assert.Eventually(t, func() bool { return errors.Is(m.judgeShare(keys.session.ID), errShare) }, 5*time.Second, 10*time.Millisecond,
-		"the place moved to the ticket key's tenant: it holds 1 of 2, its share")
+	// The place moved before the grant was answered: the key's tenant holds
+	// 1 of 2, its share, so another of its sessions is refused.
+	_, err = m.reserve(newSessionID(), keys.session.ID)
+	assert.ErrorIs(t, err, errShare)
 }
 
 // On a full relay the first ticket of a session that connected without a
@@ -1217,7 +1217,8 @@ func TestServer_ServeAuth_FirstTicketJudgedByShare(t *testing.T) {
 
 	assert.ErrorContains(t, err, refusalFull)
 	assert.Equal(t, 1.0, delta)
-	assert.NoError(t, m.judgeShare("other"), "the key's tenant still holds 2 of 3: other is below its share")
+	_, err = m.reserve(newSessionID(), "other")
+	assert.NoError(t, err, "the key's tenant still holds 2 of 3: other is below its share")
 }
 
 // A ticket binds an anonymous session to its key only while it is granted:

@@ -1100,7 +1100,7 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		// that connected with one is at connect. Refused, the session holds
 		// no grant and is closed at its deadline; its client tries its next
 		// relay.
-		if err := s.load.judgeShare(tenantOf(tg)); err != nil {
+		if err := s.load.retenant(a.req.ID, tenantOf(tg)); err != nil {
 			a.settleRefused()
 			metricTickets.WithLabelValues(ticketRefused).Inc()
 			metricSessionsRefused.WithLabelValues(refusalShare).Inc()
@@ -1167,8 +1167,6 @@ func (s *Server) serveTicket(w *moqt.AuthWriter, r *moqt.AuthRequest) {
 		a.settleGranted(publishes,
 			func(publishes bool) {
 				s.usage.open(a.req.ID, usageSession{kid: tg.KeyID(), publishes: publishes})
-				// Bound for good: its place on a full relay is its tenant's now.
-				s.load.retenant(a.req.ID, tenantOf(tg))
 			},
 			func() { s.usage.publishing(a.req.ID) })
 	}

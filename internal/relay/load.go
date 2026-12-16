@@ -22,7 +22,7 @@ import (
 var errFull = errors.New("relay: at capacity")
 
 // errShare refuses a client session while the relay is full and its tenant
-// holds its share (loadMonitor.reserve, loadMonitor.judgeShare). To the
+// holds its share (loadMonitor.reserve, loadMonitor.retenant). To the
 // client it is errFull: it tries its next relay.
 var errShare = fmt.Errorf("%w: its tenant holds its share", errFull)
 
@@ -178,8 +178,8 @@ func (m *loadMonitor) atCeiling() bool {
 // share while the relay has room: shares matter only when there is not
 // enough for everyone. A session with no tenant yet ("", one that connected
 // without a credential) is not judged here: it names its tenant only with
-// its first ticket, which is judged then (judgeShare) before its place moves
-// to that tenant (retenant). Judging them together here would make every
+// its first ticket, which is judged then and moves its place to that
+// tenant (retenant). Judging them together here would make every
 // customer's not-yet-identified viewers one tenant, the one refused first.
 func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	if m == nil {
@@ -206,20 +206,8 @@ func (m *loadMonitor) reserve(id, tenant string) (release func(), err error) {
 	}, nil
 }
 
-// judgeShare reports errShare when the relay is full and tenant holds its
-// share: the first ticket of a session that connected without a credential
-// is judged by it, as a session that connected with one is at reserve, so
-// connecting without one first does not get past the share.
-func (m *loadMonitor) judgeShare(tenant string) error {
-	if m == nil {
-		return nil
-	}
-	m.shareMu.Lock()
-	defer m.shareMu.Unlock()
-	return m.judgeShareLocked(tenant)
-}
-
-// judgeShareLocked is judgeShare with m.shareMu held.
+// judgeShareLocked reports errShare when the relay is full and tenant holds
+// its share. m.shareMu is held.
 func (m *loadMonitor) judgeShareLocked(tenant string) error {
 	if tenant != "" && m.full.Load() && !m.withinShare(tenant) {
 		return errShare
@@ -234,21 +222,28 @@ func (m *loadMonitor) clients() int {
 	return len(m.places)
 }
 
-// retenant counts session id's place under tenant from now on: an anonymous
-// session's, once its first ticket, judged by judgeShare, named its tenant.
-func (m *loadMonitor) retenant(id, tenant string) {
+// retenant judges the first ticket of session id, which connected without a
+// credential, by its tenant's share, as reserve judges a session that
+// connected with one, and if it is admitted counts its place under tenant
+// from now on. Judging and moving are one step, so a burst of one tenant's
+// first tickets can't all pass its share before any is counted.
+func (m *loadMonitor) retenant(id, tenant string) error {
 	if m == nil {
-		return
+		return nil
 	}
 	m.shareMu.Lock()
 	defer m.shareMu.Unlock()
 	old, ok := m.places[id]
 	if !ok {
-		return
+		return nil
+	}
+	if err := m.judgeShareLocked(tenant); err != nil {
+		return err
 	}
 	m.leave(old)
 	m.tenants[tenant]++
 	m.places[id] = tenant
+	return nil
 }
 
 // leave takes one session from tenant's count. m.shareMu is held.

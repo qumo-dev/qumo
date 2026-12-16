@@ -403,7 +403,7 @@ func TestLoadMonitor_Retenant(t *testing.T) {
 	_, err = m.reserve(newSessionID(), "org-1")
 	require.NoError(t, err, "org-1 is the only tenant: the anonymous session is no one's")
 
-	m.retenant(anon, "org-2")
+	require.NoError(t, m.retenant(anon, "org-2"))
 
 	_, err = m.reserve(newSessionID(), "org-1")
 	assert.ErrorIs(t, err, errShare, "org-1 holds 11 of 12, with org-2 holding the other")
@@ -415,26 +415,30 @@ func TestLoadMonitor_Retenant(t *testing.T) {
 	_, err = m.reserve(newSessionID(), "org-1")
 	assert.NoError(t, err, "the release came off org-2, where the place was: org-1 is alone again")
 
-	m.retenant("gone", "org-3")
+	require.NoError(t, m.retenant("gone", "org-3"))
 	_, err = m.reserve(newSessionID(), "org-1")
 	assert.NoError(t, err, "a session that has ended is not moved: org-3 holds nothing")
 }
 
 // The first ticket of a session that connected without a credential is
 // judged as a connect with one is, so connecting without one first does not
-// get past the share; with room there are no shares.
-func TestLoadMonitor_JudgeShare(t *testing.T) {
+// get past the share; a refused ticket leaves the place no one's, and with
+// room there are no shares.
+func TestLoadMonitor_Retenant_JudgedByShare(t *testing.T) {
 	m, load := shareMonitor(t)
 	holdPlaces(t, m, "big", 90)
 	holdPlaces(t, m, "small", 10)
-	holdPlaces(t, m, "", 1) // the session whose ticket is judged
+	for _, id := range []string{"anon-1", "anon-2"} {
+		_, err := m.reserve(id, "")
+		require.NoError(t, err)
+	}
 	useMemory(t, m, load, 85)
 
-	assert.ErrorIs(t, m.judgeShare("big"), errShare)
-	assert.NoError(t, m.judgeShare("small"))
+	assert.ErrorIs(t, m.retenant("anon-1", "big"), errShare)
+	assert.NoError(t, m.retenant("anon-1", "small"), "refused, the place stayed no one's and can still move")
 
 	useMemory(t, m, load, 50)
-	assert.NoError(t, m.judgeShare("big"), "with room there are no shares")
+	assert.NoError(t, m.retenant("anon-2", "big"), "with room there are no shares")
 }
 
 // Shares matter only while the relay is full; at a resource's ceiling every
