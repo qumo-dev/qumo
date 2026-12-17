@@ -213,18 +213,58 @@ func TestSubscribeCheck(t *testing.T) {
 	}
 }
 
-func TestViewerAccessFromEnv(t *testing.T) {
+// The key set is read only when something uses it: the usage reports, which
+// name keys from it, or viewers' checks. Behind a CDN that checks tokens, a
+// metered egress reads it and checks no viewer.
+func TestKeySetFromEnv(t *testing.T) {
 	keys, _ := writeKeySet(t)
 	tests := map[string]struct {
-		keys, param string
-		wantParam   string
-		wantCheck   bool
-		wantErr     bool
+		keys, check      string
+		metered          bool
+		wantKeys         bool
+		wantCheckViewers bool
+		wantErr          bool
 	}{
 		"off":                       {},
-		"a parameter for a CDN":     {param: "cdn-token_2", wantParam: "cdn-token_2"},
-		"a key set":                 {keys: keys, wantParam: "jwt", wantCheck: true},
-		"a key set and a parameter": {keys: keys, param: "token", wantParam: "token", wantCheck: true},
+		"a key set nothing uses":    {keys: keys},
+		"metered":                   {keys: keys, metered: true, wantKeys: true},
+		"checked":                   {keys: keys, check: "true", wantKeys: true, wantCheckViewers: true},
+		"metered and checked":       {keys: keys, check: "on", metered: true, wantKeys: true, wantCheckViewers: true},
+		"checked without a key set": {check: "true", wantErr: true},
+		"not a switch":              {keys: keys, check: "maybe", wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("QUMO_AUTH_KEYS", tt.keys)
+			t.Setenv("HLS_CHECK_VIEWERS", tt.check)
+
+			v, checkViewers, err := keySetFromEnv(tt.metered)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantKeys, v != nil)
+			assert.Equal(t, tt.wantCheckViewers, checkViewers)
+		})
+	}
+}
+
+func TestViewerAccessFromEnv(t *testing.T) {
+	set, _ := writeKeySet(t)
+	keys, err := auth.NewVerifier(auth.VerifierConfig{Keys: set})
+	require.NoError(t, err)
+	tests := map[string]struct {
+		keys      *auth.Verifier
+		param     string
+		wantParam string
+		wantErr   bool
+	}{
+		"off":                      {},
+		"a parameter for a CDN":    {param: "cdn-token_2", wantParam: "cdn-token_2"},
+		"checked":                  {keys: keys, wantParam: "jwt"},
+		"checked with a parameter": {keys: keys, param: "token", wantParam: "token"},
 		// The manifests splice the name into every URI they name.
 		"a character it bars":  {param: "jwt=", wantErr: true},
 		"a space":              {keys: keys, param: "my token", wantErr: true},
@@ -232,10 +272,9 @@ func TestViewerAccessFromEnv(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("QUMO_AUTH_KEYS", tt.keys)
 			t.Setenv("HLS_TOKEN_PARAM", tt.param)
 
-			access, _, _, err := viewerAccessFromEnv(t.Context())
+			access, _, err := viewerAccessFromEnv(tt.keys)
 
 			if tt.wantErr {
 				assert.Error(t, err)
@@ -243,7 +282,7 @@ func TestViewerAccessFromEnv(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantParam, access.param)
-			assert.Equal(t, tt.wantCheck, access.check != nil)
+			assert.Equal(t, tt.keys != nil, access.check != nil)
 		})
 	}
 }

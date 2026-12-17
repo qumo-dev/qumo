@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
 	"github.com/qumo-dev/qumo/internal/meter"
@@ -81,11 +82,18 @@ import (
 //	                     certificate is picked up.
 //	QUIC_*               - QUIC transport settings of the session to the relay
 //	                     (quicconfig.FromEnv lists them).
-//	QUMO_AUTH_KEYS, QUMO_AUTH_KEYS_CACHE, QUMO_RELAY_TOKEN, HLS_TOKEN_PARAM
-//	                     - how viewers are let in (viewerAccessFromEnv lists them):
-//	                     with QUMO_AUTH_KEYS, every request needs a token, as
-//	                     ?jwt=, that may subscribe to its broadcast, carried by
-//	                     the manifests onto every URL they name.
+//	QUMO_AUTH_KEYS, QUMO_AUTH_KEYS_CACHE, QUMO_RELAY_TOKEN, HLS_CHECK_VIEWERS
+//	                     - the key set usage is reported under, and whether
+//	                     viewers are checked against it (keySetFromEnv lists
+//	                     them): every request then needs a token, as ?jwt=,
+//	                     that may subscribe to its broadcast.
+//	HLS_TOKEN_PARAM      - the query parameter tokens travel in, carried by the
+//	                     manifests onto every URL they name
+//	                     (viewerAccessFromEnv).
+//	HLS_ORIGIN_HEADER,
+//	HLS_ORIGIN_SECRET_FILE - only requests carrying one of the file's secrets
+//	                     in the header are answered, for a CDN in front that
+//	                     checks viewers' tokens (originCheckFromEnv lists them).
 //	QUMO_USAGE_URL       - where the seconds each broadcast is packaged are
 //	                     reported (usage.HLSPackageSeconds), under the key that
 //	                     holds its opt-in in QUMO_AUTH_KEYS, which it needs
@@ -142,12 +150,9 @@ func Run(_ []string) error {
 		return fmt.Errorf("hls: open LEDGER_URI: %w", err)
 	}
 
-	access, accessName, keys, err := viewerAccessFromEnv(ctx)
+	origin, err := originCheckFromEnv(ctx)
 	if err != nil {
 		return err
-	}
-	if keys != nil {
-		cfg.keys = keys
 	}
 	cfg.meter, err = meter.FromEnv("hls")
 	if err != nil {
@@ -157,6 +162,24 @@ func Run(_ []string) error {
 	// and recorded its close: the feeds are waited for (<-fed) before the
 	// deferred calls run.
 	defer cfg.meter.Start()()
+	keys, checkViewers, err := keySetFromEnv(cfg.meter != nil)
+	if err != nil {
+		return err
+	}
+	var viewerKeys *auth.Verifier
+	if keys != nil {
+		go keys.Run(ctx)
+		if cfg.meter != nil {
+			cfg.keys = keys
+		}
+		if checkViewers {
+			viewerKeys = keys
+		}
+	}
+	access, accessName, err := viewerAccessFromEnv(viewerKeys)
+	if err != nil {
+		return err
+	}
 	mux := newStreamMux(liveTimeout, access)
 
 	// fed closes once every announcement's feed has finished.
@@ -169,8 +192,8 @@ func Run(_ []string) error {
 	httpServer := &http.Server{
 		Addr: addr,
 		// CORS outermost so its headers reach every response, including the
-		// 503 a stale feed produces.
-		Handler:           withCORS(mux, cors.LoadAllowed()),
+		// 503 a stale feed produces and the 403 of the origin check.
+		Handler:           withCORS(origin.wrap(mux), cors.LoadAllowed()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -182,7 +205,7 @@ func Run(_ []string) error {
 	}()
 
 	slog.Info("hls: serving", "addr", addr, "store", fmt.Sprint(objects), "announce_prefix", announcePrefix,
-		"viewers", accessName, "token_param", access.param)
+		"viewers", accessName, "token_param", access.param, "origin_checked", origin != nil)
 
 	<-ctx.Done()
 
