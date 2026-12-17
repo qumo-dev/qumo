@@ -157,6 +157,24 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 	return m
 }
 
+// exportWatermarks sets a series of g to each watermark m has, under the
+// name its reading is exported by; an unset one gets none, as 0 would read
+// as a relay with no room.
+func (m *loadMonitor) exportWatermarks(g *prometheus.GaugeVec) {
+	for _, w := range []struct {
+		resource string
+		max      int64
+	}{
+		{"egress_kbps", m.egress.max},
+		{"host_cpu_percent", m.cpu.max},
+		{"memory_percent", m.memory.max},
+	} {
+		if w.max > 0 {
+			g.WithLabelValues(w.resource).Set(float64(w.max))
+		}
+	}
+}
+
 // atCeiling reports whether a resource is at its ceiling, as of the last
 // tick: every new client session is refused, before its credential is
 // checked.

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
+
 ## [v0.24.261216] - 2026-12-16
 
 A relay now says it is full, and refuses new viewers, on what actually runs out (its line, its CPU, its memory) instead of a session count, and shares a full relay fairly between customers. Operators who set `MAX_CLIENT_SESSIONS` must unset it before upgrading: the relay won't start with it. Everyone should upgrade for the Go 1.27.5 HTTP/2 security fix.
