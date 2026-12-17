@@ -33,6 +33,7 @@ import (
 	"github.com/qumo-dev/qumo/internal/hostmem"
 	"github.com/qumo-dev/qumo/internal/hostnet"
 	"github.com/qumo-dev/qumo/internal/meter"
+	"github.com/qumo-dev/qumo/internal/placement"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/watermark"
 )
@@ -61,7 +62,8 @@ func sanitizeLog(s string) string {
 //	                               name; set together, and only with CA_FILE.
 //	                               Needed to dial PEERS and to be dialed.
 //	                               Also signs the key-set and usage
-//	                               requests (internal/reqsign).
+//	                               requests and the placement heartbeat
+//	                               (internal/reqsign).
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
 //	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
 //	MAX_GROUP_BYTES              - memory one group may take in the cache
@@ -100,6 +102,12 @@ func sanitizeLog(s string) string {
 //	                           HTTP only, for a proxy that terminates TLS.
 //	WS_ENABLE                - "0" to take no WebSocket upgrades at all
 //	                           (default: on).
+//	QUMO_HEARTBEAT_URL       - the relay's own URL in a control plane's
+//	                           relay registry (PUT /v1/relays/<relay id>);
+//	                           unset: no heartbeat (internal/placement). Needs
+//	                           --role hub or edge.
+//	QUMO_HEARTBEAT_HOST      - the relay's public name, reported with it
+//	QUMO_HEARTBEAT_REGION    - the zone it runs in, reported with it
 func Run(args []string) error {
 	// Execution modes are flags (discoverable, self-documenting); secrets and
 	// deployment configuration stay env vars (see relay-config.example.env).
@@ -228,11 +236,28 @@ func Run(args []string) error {
 	// With a peer identity, the key-set and usage requests are signed with
 	// it (qumo-dev/qumo#601), beside the token: the control plane then knows
 	// which relay calls from a key only that relay holds.
-	signer, err := requestSigner(trust, usageURL != "" || auth.KeysDownloaded(verifierCfg.Keys))
+	signer, err := requestSigner(trust, usageURL != "" || auth.KeysDownloaded(verifierCfg.Keys) || os.Getenv(envHeartbeatURL) != "")
 	if err != nil {
 		return err
 	}
 	verifierCfg.Signer = signer
+	// The placement heartbeat (internal/placement): the relay reports itself
+	// to a control plane, signed with its peer identity.
+	var heartbeat *placement.Reporter
+	heartbeatCfg, reports, err := heartbeatConfigFromEnv(flags.Role, addr)
+	if err != nil {
+		return err
+	}
+	if reports {
+		heartbeatCfg.Token, heartbeatCfg.Signer = verifierCfg.Token, signer
+		heartbeat, err = placement.New(heartbeatCfg)
+		if err != nil {
+			return fmt.Errorf("%s: %w", envHeartbeatURL, err)
+		}
+		if signer == nil {
+			slog.Warn("relay: the placement heartbeat is not signed (no PEER_CERT_FILE): a control plane that checks relay certificates refuses it")
+		}
+	}
 
 	// The certificates are re-read while the relay runs (cert_reload.go):
 	// every TLS configuration asks the reloader at each handshake. The
@@ -438,6 +463,9 @@ func Run(args []string) error {
 	} else {
 		log.Printf("\t%-8s: off (no QUMO_AUTH_KEYS): every session is admitted unchecked\n", "Auth")
 	}
+	if heartbeat != nil {
+		log.Printf("\t%-8s: %s\n", "Placement", sanitizeLog(heartbeat.URL()))
+	}
 
 	// The verifier refreshes its key set until the relay stops; the usage
 	// meter sends usage until sessions finish reporting their end and then
@@ -474,8 +502,18 @@ func Run(args []string) error {
 	// Ends with ctx; it only swaps what new handshakes are given.
 	go certreload.Run(ctx, certs.reload)
 
+	// The heartbeat reports serving while the relay runs, and draining when
+	// it shuts down, before its sessions are sent GOAWAY.
+	var relayComponent server = relayServer
+	if heartbeat != nil {
+		relayServer.init() // the load monitor the heartbeat reads
+		stopHeartbeat := heartbeat.Start(relayServer.heartbeatLoad)
+		defer stopHeartbeat()
+		relayComponent = drainFirst{server: relayServer, drain: stopHeartbeat}
+	}
+
 	// Delegate to testable helper that runs servers until ctx is cancelled
-	if err := serveComponents(ctx, relayServer, httpServers, 10*time.Second); err != nil {
+	if err := serveComponents(ctx, relayComponent, httpServers, 10*time.Second); err != nil {
 		slog.Error("serveComponents failed", "err", err)
 		cancel()
 		return err
@@ -493,6 +531,18 @@ const endReportGrace = 5 * time.Second
 type server interface {
 	ListenAndServe() error
 	Shutdown(ctx context.Context) error
+}
+
+// drainFirst is a server whose Shutdown first runs drain: the relay reports
+// draining to its control plane before it sends its sessions GOAWAY.
+type drainFirst struct {
+	server
+	drain func()
+}
+
+func (d drainFirst) Shutdown(ctx context.Context) error {
+	d.drain()
+	return d.server.Shutdown(ctx)
 }
 
 // webSocketSettings is how the relay takes WebSocket upgrades.

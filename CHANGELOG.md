@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The relay reports itself to its control plane (`internal/placement`).** With `QUMO_HEARTBEAT_URL` set (and `--role hub` or `--role edge`), `qumo relay` sends the placement heartbeat qumo-deploy reads, signed with its peer identity: serving every 15 s and within 2 s of becoming full or having room again, with its load, its watermarks and its session counts, and draining when it shuts down, before its sessions get GOAWAY. `QUMO_HEARTBEAT_HOST` and `QUMO_HEARTBEAT_REGION` say where clients reach it. A relay needs no script beside it to be placed.
 - **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
 
 ## [v0.24.261216] - 2026-12-16
