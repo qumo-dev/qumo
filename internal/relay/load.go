@@ -133,6 +133,36 @@ type loadMonitor struct {
 	// memoryMeter reads the relay's memory against its limit
 	// (internal/hostmem); nil without a memory watermark.
 	memoryMeter *memoryMeter
+	// last is what the last tick measured and judged (reading).
+	last loadReading
+}
+
+// loadReading is what a tick measured and judged: what the placement
+// heartbeat reports of the relay's load (heartbeat.go). A figure not known
+// is reported as nothing.
+type loadReading struct {
+	full bool
+	// egressKbps, cpuPercent and memoryPercent are the readings the
+	// watermarks are judged by, each with whether it is known.
+	egressKbps, cpuPercent, memoryPercent int64
+	egressKnown, cpuKnown, memoryKnown    bool
+	// lineSent is the bytes the host has sent on its line, as last read,
+	// while the last read succeeded.
+	lineSent      uint64
+	lineSentKnown bool
+	// maxEgressKbps, maxCPUPercent and maxMemoryPercent are the
+	// watermarks, 0 for one unset.
+	maxEgressKbps, maxCPUPercent, maxMemoryPercent int64
+}
+
+// reading is what the last tick measured and judged; before the first, the
+// relay is not full and nothing is known.
+func (m *loadMonitor) reading() loadReading {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.last
+	r.maxEgressKbps, r.maxCPUPercent, r.maxMemoryPercent = m.egress.max, m.cpu.max, m.memory.max
+	return r
 }
 
 func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadMonitor {
@@ -347,6 +377,13 @@ func (m *loadMonitor) tick(now time.Time) {
 	if m.refusing.Swap(refusing) != refusing {
 		attrs := append([]any{"refusing", refusing}, watermarkAttrs(readings, "ceiling", limit.ceiling)...)
 		slog.Info("relay: load: refusing new client sessions changed", attrs...)
+	}
+	sent, sentKnown := m.egressMeter.sent()
+	m.last = loadReading{
+		full:       full,
+		egressKbps: kbps, cpuPercent: cpuPercent, memoryPercent: memoryPercent,
+		egressKnown: egressKnown, cpuKnown: cpuKnown, memoryKnown: memoryKnown,
+		lineSent: sent, lineSentKnown: sentKnown,
 	}
 	m.fullGauge.Set(boolGauge(full))
 	m.egressGauge.Set(knownGauge(kbps, egressKnown))
