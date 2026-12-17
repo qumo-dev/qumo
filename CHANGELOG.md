@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.25.261218] - 2026-12-18
+
+A relay now publishes the capacity limits it was started with, so a control plane can tell how much room it has without keeping its own copy of them. Nothing changes for operators who don't run a control plane against their relays.
+
+### Highlights
+
+- `qumo_relay_watermark{resource}` reports the relay's `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT` and `MAX_MEMORY_PERCENT`, next to the readings they are judged against.
+
 ### Added
 
 - **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
