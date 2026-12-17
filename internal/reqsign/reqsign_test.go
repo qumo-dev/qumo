@@ -130,56 +130,6 @@ func TestSigner_Sign_BindsTheRequest(t *testing.T) {
 	}
 }
 
-// A heartbeat verifies as the control plane checks a heartbeat, naming the
-// relay of its certificate, and is bound in each part it signs: the query is
-// not one of them, as the control plane signs the path alone.
-func TestSigner_SignHeartbeat(t *testing.T) {
-	signed := []byte(`{"region":"tk1a","status":"serving","full":false}`)
-	tests := map[string]struct {
-		change  func(*http.Request) []byte // returns the body received
-		wantErr bool
-	}{
-		"unchanged":         {change: func(*http.Request) []byte { return signed }},
-		"another query":     {change: func(r *http.Request) []byte { r.URL.RawQuery = "x=2"; return signed }},
-		"another body":      {change: func(*http.Request) []byte { return []byte(`{"status":"draining"}`) }, wantErr: true},
-		"another method":    {change: func(r *http.Request) []byte { r.Method = http.MethodPost; return signed }, wantErr: true},
-		"another relay":     {change: func(r *http.Request) []byte { r.URL.Path = "/v1/relays/qumo-relay-tk1a-2"; return signed }, wantErr: true},
-		"another timestamp": {change: func(r *http.Request) []byte { r.Header.Set(reqsign.HeaderTimestamp, "1"); return signed }, wantErr: true},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPut, "/v1/relays/qumo-relay-tk1a-1", nil)
-			require.NoError(t, reqsigntest.Signer(t).SignHeartbeat(req, signed))
-
-			ts, relay, err := reqsigntest.VerifyHeartbeat(req, tt.change(req))
-
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, "qumo-relay-tk1a-1", relay)
-			assert.InDelta(t, time.Now().Unix(), ts, 5)
-		})
-	}
-}
-
-// A heartbeat's signature stands for nothing else: it is not a signed
-// request's, and a signed request's is not a heartbeat's.
-func TestSigner_SignHeartbeat_NotARequest(t *testing.T) {
-	signer := reqsigntest.Signer(t)
-	body := []byte(`{}`)
-	heartbeat := httptest.NewRequest(http.MethodPut, "/v1/relays/qumo-relay-tk1a-1", nil)
-	require.NoError(t, signer.SignHeartbeat(heartbeat, body))
-	request := httptest.NewRequest(http.MethodPut, "/v1/relays/qumo-relay-tk1a-1", nil)
-	require.NoError(t, signer.Sign(request, body))
-
-	_, err := reqsigntest.Verify(heartbeat, body)
-	assert.Error(t, err)
-	_, _, err = reqsigntest.VerifyHeartbeat(request, body)
-	assert.Error(t, err)
-}
-
 // Without a peer identity nothing is signed.
 func TestSigner_Sign_Nil(t *testing.T) {
 	var signer *reqsign.Signer

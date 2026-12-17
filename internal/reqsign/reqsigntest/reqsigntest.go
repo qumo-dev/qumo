@@ -79,9 +79,26 @@ func Signer(tb testing.TB) *reqsign.Signer {
 // handler and leave the test waiting; the test asserts on what it hands
 // back.
 func Verify(r *http.Request, body []byte) (int64, error) {
-	cert, sig, timestamp, ts, err := signedHeaders(r)
+	certPEM, err := base64.StdEncoding.DecodeString(r.Header.Get(reqsign.HeaderCertificate))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("certificate header: %w", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return 0, errors.New("certificate header: no PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return 0, fmt.Errorf("certificate: %w", err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(r.Header.Get(reqsign.HeaderSignature))
+	if err != nil || len(sig) == 0 {
+		return 0, errors.New("signature header: missing or not base64")
+	}
+	timestamp := r.Header.Get(reqsign.HeaderTimestamp)
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("timestamp header: %w", err)
 	}
 	sum := sha256.Sum256(body)
 	msg := "qumo-relay-request\n" + r.Method + "\n" + r.URL.RequestURI() + "\n" + timestamp + "\n" + hex.EncodeToString(sum[:])
@@ -89,49 +106,4 @@ func Verify(r *http.Request, body []byte) (int64, error) {
 		return 0, fmt.Errorf("signature: %w", err)
 	}
 	return ts, nil
-}
-
-// VerifyHeartbeat checks r, a placement heartbeat received with body, as the
-// control plane does (its placement package, signedHeartbeat): the
-// certificate from its header, and its key's signature over the context,
-// method, path and timestamp, one per line, and the body itself after them.
-// It returns the timestamp signed and the certificate's common name, the
-// relay the control plane takes it for. It reports by error, as Verify does.
-func VerifyHeartbeat(r *http.Request, body []byte) (int64, string, error) {
-	cert, sig, timestamp, ts, err := signedHeaders(r)
-	if err != nil {
-		return 0, "", err
-	}
-	msg := append([]byte("qumo-relay-heartbeat\n"+r.Method+"\n"+r.URL.Path+"\n"+timestamp+"\n"), body...)
-	if err := cert.CheckSignature(x509.ECDSAWithSHA256, msg, sig); err != nil {
-		return 0, "", fmt.Errorf("signature: %w", err)
-	}
-	return ts, cert.Subject.CommonName, nil
-}
-
-// signedHeaders reads a signed request's certificate, signature and
-// timestamp (as sent, and parsed).
-func signedHeaders(r *http.Request) (cert *x509.Certificate, sig []byte, timestamp string, ts int64, err error) {
-	certPEM, err := base64.StdEncoding.DecodeString(r.Header.Get(reqsign.HeaderCertificate))
-	if err != nil {
-		return nil, nil, "", 0, fmt.Errorf("certificate header: %w", err)
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		return nil, nil, "", 0, errors.New("certificate header: no PEM block")
-	}
-	cert, err = x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, "", 0, fmt.Errorf("certificate: %w", err)
-	}
-	sig, err = base64.StdEncoding.DecodeString(r.Header.Get(reqsign.HeaderSignature))
-	if err != nil || len(sig) == 0 {
-		return nil, nil, "", 0, errors.New("signature header: missing or not base64")
-	}
-	timestamp = r.Header.Get(reqsign.HeaderTimestamp)
-	ts, err = strconv.ParseInt(timestamp, 10, 64)
-	if err != nil {
-		return nil, nil, "", 0, fmt.Errorf("timestamp header: %w", err)
-	}
-	return cert, sig, timestamp, ts, nil
 }

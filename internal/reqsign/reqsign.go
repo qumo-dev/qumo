@@ -1,6 +1,5 @@
 // Package reqsign signs a relay's requests to its control plane (the key
-// set, usage reports, the DNS feed, and its placement heartbeat, which is
-// signed in a form of its own: SignHeartbeat) with the relay's peer identity, so that
+// set, usage reports, the DNS feed) with the relay's peer identity, so that
 // the control plane knows which relay is calling from a key only that relay
 // holds, not from a bearer token every relay of the deployment shares.
 //
@@ -131,48 +130,6 @@ func (s *Signer) Sign(req *http.Request, body []byte) error {
 	req.Header.Set(HeaderTimestamp, timestamp)
 	req.Header.Set(HeaderSignature, base64.StdEncoding.EncodeToString(sig))
 	return nil
-}
-
-// heartbeatContext opens what a placement heartbeat signs, so that its
-// signature stands for nothing else the key signs.
-const heartbeatContext = "qumo-relay-heartbeat"
-
-// SignHeartbeat adds the signature headers to req, a placement heartbeat
-// (PUT <control plane>/v1/relays/<relay id>) whose body is body, signed
-// now. A heartbeat is signed differently from the other requests: what is
-// signed is
-//
-//	qumo-relay-heartbeat
-//	<method>
-//	<path, without the query>
-//	<timestamp>
-//	<the body itself>
-//
-// and the control plane takes a relay's heartbeats only in the order they
-// were signed, refusing one signed before the last it took, so that a
-// captured "serving" can't be sent again after "draining". The headers are
-// those of Sign.
-func (s *Signer) SignHeartbeat(req *http.Request, body []byte) error {
-	if s == nil {
-		return nil
-	}
-	id := s.id.Load()
-	timestamp := strconv.FormatInt(s.now().Unix(), 10)
-	digest := sha256.Sum256(signedHeartbeat(req.Method, req.URL.Path, timestamp, body))
-	sig, err := id.key.Sign(rand.Reader, digest[:], crypto.SHA256)
-	if err != nil {
-		return fmt.Errorf("sign the heartbeat: %w", err)
-	}
-	req.Header.Set(HeaderCertificate, id.certificate)
-	req.Header.Set(HeaderTimestamp, timestamp)
-	req.Header.Set(HeaderSignature, base64.StdEncoding.EncodeToString(sig))
-	return nil
-}
-
-// signedHeartbeat is the string a heartbeat's signature is over.
-func signedHeartbeat(method, path, timestamp string, body []byte) []byte {
-	head := heartbeatContext + "\n" + method + "\n" + path + "\n" + timestamp + "\n"
-	return append([]byte(head), body...)
 }
 
 // signed is the string a request's signature is over.

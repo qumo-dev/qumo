@@ -74,6 +74,16 @@ type Server struct {
 	// NOT_SUPPORTED, as with auth off.
 	Tickets TicketVerifier
 
+	// AdmitsNewSessions, when set, reports whether the relay's credentials
+	// can admit a new client session at all: the Verifier's, false while it
+	// has no key set fresh enough. GET /health answers 503 while it is
+	// false (readiness). Nil: auth off, nothing to wait for.
+	AdmitsNewSessions func() bool
+
+	// shuttingDown is set once Shutdown or Close starts, before the
+	// sessions are sent GOAWAY: GET /health answers 503 from then on.
+	shuttingDown atomic.Bool
+
 	// Meter, when set, receives session usage records (QUMO_USAGE_URL). Nil
 	// reports no usage.
 	Meter *meter.Reporter
@@ -147,6 +157,29 @@ type Server struct {
 	pathStatus   map[moqt.BroadcastPath]overlayPathStatus
 }
 
+// Why a relay is not ready, as GET /health says it.
+const (
+	readyOK         = "ok"
+	readyDraining   = "draining"
+	readyNoFreshKey = "no fresh key set"
+)
+
+// readiness is whether the relay can admit a new client session now, and
+// why not: it is shutting down (draining), or auth is on and its key set
+// is not fresh enough. Being full is not a reason: a full relay admits up
+// to its ceiling, and says it is full in qumo_relay_full.
+func (s *Server) readiness() (ready bool, status string) {
+	switch {
+	case s.shuttingDown.Load():
+		return false, readyDraining
+	case s.AdmitsNewSessions != nil && !s.AdmitsNewSessions():
+		return false, readyNoFreshKey
+	}
+	return true, readyOK
+}
+
+// ServeHealth answers GET /health: a readiness check, 200 while the relay
+// can admit a new client session and 503 while it cannot (readiness).
 func (s *Server) ServeHealth(w http.ResponseWriter, r *http.Request) {
 	s.init()
 	if s.statusHandler == nil {
@@ -486,6 +519,7 @@ func (s *Server) ListenAndServe() error {
 }
 
 func (s *Server) Close() error {
+	s.shuttingDown.Store(true)
 	if s.samplerCancel != nil {
 		s.samplerCancel()
 	}
@@ -553,6 +587,7 @@ func (c *pendingCount) wait(d time.Duration) bool {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.shuttingDown.Store(true)
 	if s.samplerCancel != nil {
 		s.samplerCancel()
 	}
