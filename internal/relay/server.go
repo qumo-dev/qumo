@@ -306,6 +306,7 @@ func (s *Server) init() {
 			maxEgress, maxCPU, maxMemory = s.Config.MaxEgressKbps, s.Config.MaxCPUPercent, s.Config.MaxMemoryPercent
 		}
 		s.load = newLoadMonitor(maxEgress, maxCPU, maxMemory)
+		s.load.exportWatermarks(metricLoadWatermark)
 		go s.load.run(samplerCtx)
 		if s.Meter != nil {
 			s.usage = newUsageReporter(s.Meter)

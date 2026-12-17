@@ -667,3 +667,34 @@ func TestRun_RefusesInvalidWatermark(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadMonitor_ExportWatermarks(t *testing.T) {
+	tests := map[string]struct {
+		maxEgress, maxCPU, maxMemory int64
+		want                         map[string]float64
+	}{
+		"all set": {
+			maxEgress: 75000, maxCPU: 70, maxMemory: 80,
+			want: map[string]float64{"egress_kbps": 75000, "host_cpu_percent": 70, "memory_percent": 80},
+		},
+		"egress only": {
+			maxEgress: 75000,
+			want:      map[string]float64{"egress_kbps": 75000},
+		},
+		"none set": {want: map[string]float64{}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			g := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_watermark"}, []string{"resource"})
+			m, _ := testMonitor(t, tt.maxEgress, tt.maxCPU, tt.maxMemory)
+
+			m.exportWatermarks(g)
+
+			// Counted before reading: reading a series by its label creates it.
+			assert.Equal(t, len(tt.want), testutil.CollectAndCount(g), "an unset watermark has no series")
+			for r, v := range tt.want {
+				assert.Equal(t, v, testutil.ToFloat64(g.WithLabelValues(r)), r)
+			}
+		})
+	}
+}

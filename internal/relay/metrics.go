@@ -34,6 +34,17 @@ var (
 		Help:      "1 while the relay is full: its line, host CPU or memory at the watermark (MAX_EGRESS_KBPS, MAX_CPU_PERCENT, MAX_MEMORY_PERCENT), until back down to 90% of it.",
 	})
 
+	// metricLoadWatermark is each capacity watermark the relay is configured
+	// with, by the gauge its reading is exported as (load.go): what a control
+	// plane judges a relay's room against, so that it keeps no figure of its
+	// own for when a relay is full.
+	metricLoadWatermark = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "watermark",
+		Help:      "A capacity watermark the relay is full at, by resource: egress_kbps (MAX_EGRESS_KBPS), host_cpu_percent (MAX_CPU_PERCENT) and memory_percent (MAX_MEMORY_PERCENT), in the unit of the gauge of that name. An unset watermark has no series.",
+	}, []string{"resource"})
+
 	// metricLoadEgressKbps is the rate the host sends at on its line over the
 	// last 10 s (load.go).
 	metricLoadEgressKbps = promauto.NewGauge(prometheus.GaugeOpts{
