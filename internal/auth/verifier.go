@@ -75,6 +75,15 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	return v, nil
 }
 
+// AdmitsNewSessions reports whether the relay can admit a new session now:
+// a key set is loaded and was last refreshed (or confirmed unchanged) no
+// longer than the fail-static limit, 6 h, ago. Without one every new
+// session is refused, so the relay is not to be offered to clients.
+func (v *Verifier) AdmitsNewSessions() bool {
+	_, fresh := v.store.current(v.now())
+	return fresh
+}
+
 // Source names the key set's source, for the startup banner.
 func (v *Verifier) Source() string { return v.source.String() }
 

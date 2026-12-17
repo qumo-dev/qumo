@@ -342,3 +342,50 @@ func TestRetry(t *testing.T) {
 		})
 	}
 }
+
+// A relay that can admit no one is reported draining, from its first report
+// on, and serving again at the next check once it can admit: each change is
+// sent at once, not at the next 15 s.
+func TestReporter_Run_Unavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cp := &fakeControlPlane{}
+		src := &fakeLoadSource{load: Load{Unavailable: true}}
+		start := time.Now()
+		stop := testReporter(t, cp).Start(src.read)
+
+		time.Sleep(3 * time.Second)
+		src.setUnavailable(false) // a key set loaded
+		time.Sleep(2 * time.Second)
+		src.setUnavailable(true) // it went stale
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		reports := cp.received()
+		stop()
+
+		require.Len(t, reports, 3)
+		assert.Equal(t, []string{statusDraining, statusServing, statusDraining}, statuses(reports))
+		var at []time.Duration
+		for _, r := range reports {
+			at = append(at, r.sent.Sub(start))
+		}
+		assert.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}, at)
+	})
+}
+
+// While the relay can admit no one, draining is repeated every 15 s, as
+// serving is, so that the control plane keeps the relay known and out of
+// placement.
+func TestReporter_Run_UnavailableIsPeriodic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cp := &fakeControlPlane{}
+		src := &fakeLoadSource{load: Load{Unavailable: true}}
+		stop := testReporter(t, cp).Start(src.read)
+
+		time.Sleep(40 * time.Second)
+		synctest.Wait()
+		reports := cp.received()
+		stop()
+
+		assert.Equal(t, []string{statusDraining, statusDraining, statusDraining}, statuses(reports))
+	})
+}

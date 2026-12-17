@@ -114,7 +114,14 @@ within 2 s whenever it becomes full or has room again. When it shuts down it let
 flight finish (at most 3 s), then reports `"status": "draining"` once (at most 5 s), and only
 then sends its sessions GOAWAY, so the control plane stops sending clients before they are
 told to leave. A report the control plane doesn't take is retried after 2 s, then 4, 8 and at
-most 15, each with jitter; a change of fullness not yet tried goes at once.
+most 15, each with jitter; a change of status or fullness not yet tried goes at once.
+
+`serving` means the relay can admit a client. With auth off, a running relay can. With a key set
+(`QUMO_AUTH_KEYS`), it can only while the set is loaded and was refreshed, or confirmed unchanged,
+within the last 6 h, the same limit past which it refuses new sessions: before then, and
+whenever the set goes stale, it reports `draining` instead (the control plane's only other
+status), so no client is sent to a relay that would refuse it, and `serving` again within 2 s
+of the set loading. The log says each change once.
 
 The relay judges whether it is full, from its watermarks; the heartbeat says what it judged.
 The body carries the figures the metrics above export, read in the process:
@@ -122,14 +129,14 @@ The body carries the figures the metrics above export, read in the process:
 | Field | From |
 |---|---|
 | `region`, `host`, `port`, `role` | `QUMO_HEARTBEAT_REGION`, `QUMO_HEARTBEAT_HOST`, `RELAY_ADDR`'s port, `--role`. |
-| `status` | `serving`, or `draining` once the relay shuts down. |
+| `status` | `serving` while the relay can admit; `draining` while it can't (no fresh key set) and once it shuts down. |
 | `full` | `qumo_relay_full`. |
 | `sessions`, `sessions_websocket` | Client sessions open (`qumo_relay_sessions_total` less `qumo_relay_sessions_closed_total`, `class="client"`), all and over WebSocket. |
 | `sessions_dropped` | `qumo_relay_sessions_closed_total{class="client",reason="dropped"}`. |
 | `sessions_refused` | `qumo_relay_sessions_refused_total`, `full` and `share`. |
 | `egress_kbps`, `cpu_percent`, `memory_percent` | `qumo_relay_egress_kbps`, `qumo_relay_host_cpu_percent`, `qumo_relay_memory_percent`. |
 | `max_egress_kbps`, `max_cpu_percent`, `max_memory_percent` | `qumo_relay_watermark`: `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`. |
-| `egress_bytes` | The line's sent-bytes counter `qumo_relay_egress_kbps` is measured on (the IPv4 default route's interface, since it came up). |
+| `egress_bytes` | The line's sent-bytes counter, since its interface came up: one interface, the IPv4 default route's, the line `qumo_relay_egress_kbps` and `MAX_EGRESS_KBPS` are judged on. Traffic on other interfaces (a tailnet, a second NIC) is not in it. |
 | `broadcasts`, `subscribers`, `peers` | `qumo_relay_broadcasts_active`, `qumo_relay_subscribers_active`, `qumo_relay_peers_connected`. |
 | `subscriber_skips`, `groups_aborted`, `subscribe_errors` | The counters of those names, summed over their labels. |
 | `media_ingress_bytes`, `media_egress_bytes` | `qumo_relay_ingress_bytes_total`, `qumo_relay_egress_bytes_total`, summed. |

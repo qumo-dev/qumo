@@ -22,3 +22,10 @@ func (f *fakeLoadSource) setFull(full bool) {
 	defer f.mu.Unlock()
 	f.load.Full = full
 }
+
+// setUnavailable sets whether the relay can admit no one.
+func (f *fakeLoadSource) setUnavailable(unavailable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.load.Unavailable = unavailable
+}

@@ -91,6 +91,11 @@ type Config struct {
 // contract (qumo-deploy's placement heartbeatRequest). A figure the relay
 // does not know is left out (nil), never sent as 0.
 type Load struct {
+	// Unavailable is set while the relay can admit no one, such as with
+	// auth on and no key set fresh enough: it is reported as draining (the
+	// control plane's only other status), so that no client is sent to it,
+	// and as serving again once it can admit.
+	Unavailable bool `json:"-"`
 	// Full is whether the relay is full, as it judges from its watermarks.
 	Full bool `json:"full"`
 	// Sessions is the client sessions it holds.
@@ -194,20 +199,36 @@ func (r *Reporter) Start(load func() Load) (stop func()) {
 	}
 }
 
+// said is what a report says that a change of is sent at once: the status
+// and whether the relay is full.
+type said struct {
+	status string
+	full   bool
+}
+
+// saying is what a report of load says while the relay runs.
+func saying(load Load) said {
+	if load.Unavailable {
+		return said{status: statusDraining, full: load.Full}
+	}
+	return said{status: statusServing, full: load.Full}
+}
+
 // state is what the control plane has taken, and the retries of what it
 // has not.
 type state struct {
 	reported bool      // a report has been taken
-	full     bool      // what the last report taken said
+	last     said      // what the last report taken said
 	at       time.Time // when it was taken
 	failures int       // reports failed in a row
-	// failedFull is what the last failed report said: a change not yet
-	// tried is sent at once, one tried and failed waits out the backoff.
-	failedFull bool
-	retryAt    time.Time
+	// failed is what the last failed report said: a change not yet tried is
+	// sent at once, one tried and failed waits out the backoff.
+	failed  said
+	retryAt time.Time
 }
 
-// run reports serving until ctx ends, then draining. A report in flight
+// run reports serving (draining while the relay can admit no one) until ctx
+// ends, then draining. A report in flight
 // when ctx ends is let finish first, so that draining is the last word: a
 // serving report landing after it would undo it.
 func (r *Reporter) run(ctx context.Context, load func() Load) {
@@ -231,12 +252,13 @@ func (r *Reporter) run(ctx context.Context, load func() Load) {
 	}
 }
 
-// step sends a serving report at now if one is due: the first, a change of
-// fullness, or the periodic one, a retry each waiting out the backoff.
+// step sends a report at now if one is due: the first, a change of status
+// or fullness, or the periodic one, a retry each waiting out the backoff.
 func (r *Reporter) step(ctx context.Context, now time.Time, load Load, st *state) {
+	w := saying(load)
 	var due bool
-	if !st.reported || load.Full != st.full {
-		due = st.failures == 0 || load.Full != st.failedFull || !now.Before(st.retryAt)
+	if !st.reported || w != st.last {
+		due = st.failures == 0 || w != st.failed || !now.Before(st.retryAt)
 	} else {
 		due = now.Sub(st.at) >= interval && !now.Before(st.retryAt)
 	}
@@ -247,22 +269,25 @@ func (r *Reporter) step(ctx context.Context, now time.Time, load Load, st *state
 	// could still land after draining.
 	putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
-	if err := r.put(putCtx, statusServing, load); err != nil {
+	if err := r.put(putCtx, w.status, load); err != nil {
 		if st.failures == 0 {
 			slog.Warn("placement: heartbeat failed; retrying with backoff", "url", r.cfg.URL, "err", err)
 		}
 		st.failures++
-		st.failedFull = load.Full
+		st.failed = w
 		st.retryAt = now.Add(retry(st.failures, r.jitter))
 		return
 	}
+	// Each status said once, when the control plane first takes it.
 	switch {
-	case !st.reported:
+	case (!st.reported || st.last.status != w.status) && w.status == statusServing:
 		slog.Info("placement: serving", "url", r.cfg.URL, "host", r.cfg.Host, "port", r.cfg.Port, "role", r.cfg.Role)
+	case !st.reported || st.last.status != w.status:
+		slog.Warn("placement: reported draining: the relay can admit no new session (with auth on, no key set loaded in the last 6 h)", "url", r.cfg.URL)
 	case st.failures > 0:
 		slog.Info("placement: heartbeat taken again", "url", r.cfg.URL, "failed", st.failures)
 	}
-	*st = state{reported: true, full: load.Full, at: now}
+	*st = state{reported: true, last: w, at: now}
 }
 
 // drain reports draining once.

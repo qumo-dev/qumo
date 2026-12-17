@@ -186,3 +186,20 @@ func whole(v float64) *int64 {
 	}
 	return known(int64(v), true)
 }
+
+// keyFreshness is whether the relay's key set lets it admit a new session:
+// the auth.Verifier's.
+type keyFreshness interface {
+	AdmitsNewSessions() bool
+}
+
+// heartbeatLoadFunc is what the heartbeat reads: s's load, unavailable
+// while keys can admit no new session. With auth off (keys nil) a running
+// relay admits, so it is never unavailable for that.
+func heartbeatLoadFunc(s *Server, keys keyFreshness) func() placement.Load {
+	return func() placement.Load {
+		l := s.heartbeatLoad()
+		l.Unavailable = keys != nil && !keys.AdmitsNewSessions()
+		return l
+	}
+}

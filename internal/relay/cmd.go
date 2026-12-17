@@ -502,12 +502,17 @@ func Run(args []string) error {
 	// Ends with ctx; it only swaps what new handshakes are given.
 	go certreload.Run(ctx, certs.reload)
 
-	// The heartbeat reports serving while the relay runs, and draining when
-	// it shuts down, before its sessions are sent GOAWAY.
+	// The heartbeat reports serving while the relay can admit (with auth on,
+	// while its key set is fresh enough), draining otherwise, and draining
+	// when it shuts down, before its sessions are sent GOAWAY.
 	var relayComponent server = relayServer
 	if heartbeat != nil {
-		relayServer.init() // the load monitor the heartbeat reads
-		stopHeartbeat := heartbeat.Start(relayServer.heartbeatLoad)
+		relayServer.init()    // the load monitor the heartbeat reads
+		var keys keyFreshness // nil with auth off
+		if verifier != nil {
+			keys = verifier
+		}
+		stopHeartbeat := heartbeat.Start(heartbeatLoadFunc(relayServer, keys))
 		defer stopHeartbeat()
 		relayComponent = drainFirst{server: relayServer, drain: stopHeartbeat}
 	}

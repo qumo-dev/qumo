@@ -803,3 +803,24 @@ func TestVerifier_OptInKey_NotLoaded(t *testing.T) {
 	assert.False(t, ok)
 	assert.Empty(t, kid)
 }
+
+// A relay admits new sessions while its key set is loaded and no older than
+// the fail-static limit, the window the deploy's health check used too.
+func TestVerifier_AdmitsNewSessions(t *testing.T) {
+	k := genKey(t, "acme/app")
+	raw := keySetJSON(t, []token.SigningKey{k})
+	tests := map[string]struct {
+		v    *Verifier
+		want bool
+	}{
+		"no key set loaded":          {v: &Verifier{now: time.Now}},
+		"just loaded":                {v: verifierWith(t, raw, time.Now()), want: true},
+		"at the fail-static limit":   {v: verifierWith(t, raw, time.Now().Add(-keysMaxStale+time.Minute)), want: true},
+		"past the fail-static limit": {v: verifierWith(t, raw, time.Now().Add(-keysMaxStale-time.Minute))},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.v.AdmitsNewSessions())
+		})
+	}
+}

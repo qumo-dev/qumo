@@ -205,3 +205,21 @@ func TestServer_HeartbeatLoad(t *testing.T) {
 	assert.NotNil(t, l.SessionsRefused)
 	assert.NotNil(t, l.MediaEgressBytes)
 }
+
+// With auth on, the relay is unavailable while its key set can't admit a
+// new session, and available again once it can; with auth off a running
+// relay is always available.
+func TestHeartbeatLoadFunc_Unavailable(t *testing.T) {
+	s := &Server{MOQServer: &moqt.Server{}, Config: &Config{}}
+	t.Cleanup(func() { assert.NoError(t, s.Close()) })
+	keys := &fakeKeyFreshness{}
+	load := heartbeatLoadFunc(s, keys)
+
+	assert.True(t, load().Unavailable, "no fresh key set: it admits no one")
+	keys.admits = true
+	assert.False(t, load().Unavailable, "a fresh key set: it admits")
+	keys.admits = false
+	assert.True(t, load().Unavailable, "the key set went stale")
+
+	assert.False(t, heartbeatLoadFunc(s, nil)().Unavailable, "auth off: running is enough")
+}
