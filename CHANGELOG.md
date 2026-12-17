@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.25.261218] - 2026-12-18
 
-A relay now publishes the capacity limits it was started with, so a control plane can tell how much room it has without keeping its own copy of them. Nothing changes for operators who don't run a control plane against their relays.
+A relay can now report itself to a control plane: it sends its own placement heartbeat, with its load and the capacity limits it was started with, so it needs no script beside it to be placed. Nothing changes for relays run without a control plane; the heartbeat is off until `QUMO_HEARTBEAT_URL` is set.
 
 ### Highlights
 
+- `QUMO_HEARTBEAT_URL`: `qumo relay` reports itself to its control plane every 15 s, says when it is full within 2 s, reports draining before it shuts down, and reports draining while it has no fresh key set to admit anyone with.
 - `qumo_relay_watermark{resource}` reports the relay's `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT` and `MAX_MEMORY_PERCENT`, next to the readings they are judged against.
 
 ### Added
