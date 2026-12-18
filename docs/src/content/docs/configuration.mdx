@@ -42,22 +42,8 @@ starting point.
 `QUMO_AUTH_URL`, the earlier external auth service, is no longer supported: the relay refuses
 to start while it is set.
 
-## Placement heartbeat
-
-A relay can report itself to a control plane that sends clients to relays (qumo-deploy's
-placement), with nothing running beside it: that it is serving, how clients reach it, whether
-it is full, and its load ([what it sends](/observability/#placement-heartbeat)).
-
-| Variable | Default | Notes |
-|---|---|---|
-| `QUMO_HEARTBEAT_URL` | unset: no heartbeat | The relay's own URL in the control plane's relay registry, such as `https://api.example.com/v1/relays/qumo-relay-tk1a-1`: the last segment is the relay's id, the common name of its peer certificate. `https`, or `http` to a loopback host. Needs `--role hub` or `--role edge`: without one the relay doesn't start. |
-| `QUMO_HEARTBEAT_HOST` | unset | The relay's public name, where clients are sent. A control plane that checks the certificate takes the name from it, and refuses a heartbeat that names another. |
-| `QUMO_HEARTBEAT_REGION` | unset | The zone the relay runs in, as the control plane names it (`tk1a`); taken from the certificate too when the control plane checks it. |
-
-The port reported is `RELAY_ADDR`'s. Each heartbeat is signed with the peer identity
-(`PEER_CERT_FILE`, `PEER_KEY_FILE`), which a control plane holding the relay CA requires; the
-relay warns at startup when it has none. `QUMO_RELAY_TOKEN`, when set, goes with it as a
-bearer token, for a control plane that takes heartbeats by token instead.
+With a key set, `GET /health` answers 503 while the relay has none loaded or refreshed in the
+last 6 h, since it then refuses every new session ([Health](/observability/#health)).
 
 ## Capacity
 

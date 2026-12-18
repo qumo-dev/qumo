@@ -9,16 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.25.261218] - 2026-12-18
 
-A relay can now report itself to a control plane: it sends its own placement heartbeat, with its load and the capacity limits it was started with, so it needs no script beside it to be placed. Nothing changes for relays run without a control plane; the heartbeat is off until `QUMO_HEARTBEAT_URL` is set.
+A relay now tells anything that reads it whether it can take new viewers and how much room it has: `/health` is a readiness check, and its metrics carry the capacity limits it was started with and the bytes it puts on its line. The relay still knows nothing about any control plane. Anyone whose container healthcheck reads `/health` should know it now fails while the relay drains or has no fresh key set.
 
 ### Highlights
 
-- `QUMO_HEARTBEAT_URL`: `qumo relay` reports itself to its control plane every 15 s, says when it is full within 2 s, reports draining before it shuts down, and reports draining while it has no fresh key set to admit anyone with.
+- `GET /health` answers 503 while the relay can't admit new viewers (shutting down, or no fresh key set), so a load balancer or health monitor stops sending them there.
 - `qumo_relay_watermark{resource}` reports the relay's `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT` and `MAX_MEMORY_PERCENT`, next to the readings they are judged against.
+- `qumo_relay_line_sent_bytes_total` counts what the host sends on its line, the figure a provider's monthly traffic allowance is measured on.
+
+### Changed
+
+- **`GET /health` is a readiness check (`internal/relay`).** It answers 200 while the relay can admit a new client session, and 503 while it can't: from the moment it starts shutting down (before its sessions get GOAWAY), and, with `QUMO_AUTH_KEYS`, while it has no key set loaded or refreshed in the last 6 h, when it would refuse every new session anyway. The JSON body says why in `status` (`ok`, `draining`, `no fresh key set`), and `ready` follows it; a full relay is still ready. A load balancer or health monitor that reads `/health` stops sending clients to a relay that would refuse them. A container healthcheck on `/health` now marks such a relay unhealthy too.
 
 ### Added
 
-- **The relay reports itself to its control plane (`internal/placement`).** With `QUMO_HEARTBEAT_URL` set (and `--role hub` or `--role edge`), `qumo relay` sends the placement heartbeat qumo-deploy reads, signed with its peer identity: serving every 15 s while it can admit (with a key set, one loaded within the last 6 h; draining otherwise) and within 2 s of becoming full or having room again, with its load, its watermarks and its session counts, and draining when it shuts down, before its sessions get GOAWAY. `QUMO_HEARTBEAT_HOST` and `QUMO_HEARTBEAT_REGION` say where clients reach it. A relay needs no script beside it to be placed.
+- **`qumo_relay_line_sent_bytes_total` (`internal/relay`).** The bytes the host has sent on its line, the interface `MAX_EGRESS_KBPS` is judged on, as a counter: what a provider's monthly traffic allowance is measured on, which the media byte counters miss.
 - **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
 
 ## [v0.24.261216] - 2026-12-16

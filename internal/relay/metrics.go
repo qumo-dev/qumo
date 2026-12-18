@@ -34,6 +34,17 @@ var (
 		Help:      "1 while the relay is full: its line, host CPU or memory at the watermark (MAX_EGRESS_KBPS, MAX_CPU_PERCENT, MAX_MEMORY_PERCENT), until back down to 90% of it.",
 	})
 
+	// metricLineSentBytes counts the bytes the host has sent on its line
+	// (the interface egress is judged on) while the relay runs (load.go):
+	// what a provider's monthly traffic allowance is measured on, which the
+	// media counters miss (headers, resends, peers).
+	metricLineSentBytes = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "line_sent_bytes_total",
+		Help:      "Bytes the host has sent on its line (its IPv4 default route's interface, headers and peers included) since the relay started, read every 2 s. What is sent across a change of interface is not counted.",
+	})
+
 	// metricLoadWatermark is each capacity watermark the relay is configured
 	// with, by the gauge its reading is exported as (load.go): what a control
 	// plane judges a relay's room against, so that it keeps no figure of its
