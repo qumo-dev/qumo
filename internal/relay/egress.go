@@ -30,15 +30,6 @@ type egressMeter struct {
 	failing bool
 }
 
-// sent is the line's counter as the last measure read it, and whether that
-// read succeeded: a counter is not reported again as if current.
-func (e *egressMeter) sent() (uint64, bool) {
-	if e.failing || len(e.readings) == 0 {
-		return 0, false
-	}
-	return e.readings[len(e.readings)-1].line.Sent, true
-}
-
 // measure takes a reading at now and returns the rate over the window, in
 // kbit/s, and whether it is known. A missed reading leaves the last rate
 // standing; a whole window without one makes it unknown.

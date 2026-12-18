@@ -24,7 +24,7 @@ qumo relay
 	Node ID : relay-myhost
 	/       : WebTransport endpoint
 	/       : WebSocket (QMux) endpoint, with TLS on the same TCP port
-	/health : health probe
+	/health : readiness check
 	/metrics: Prometheus metrics
 	Peering : off (no CA_FILE)
 	Auth    : off (no QUMO_AUTH_KEYS): every session is admitted unchecked
@@ -36,6 +36,9 @@ Clients connect to `https://localhost:4433/` (WebTransport or WebSocket) or
 ```sh
 curl http://localhost:4433/health
 ```
+
+It answers 200 while the relay can admit new sessions, and 503 while it can't, such as while it
+shuts down ([Health](/observability/#health)).
 
 In production, use a certificate for the relay's public name (Let's Encrypt, your CA). The
 relay re-reads it about once a minute, so a renewed one needs no restart

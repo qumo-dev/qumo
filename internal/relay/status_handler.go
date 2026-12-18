@@ -42,24 +42,42 @@ func newStatusHandler() *statusHandler {
 	}
 }
 
-// ServeHTTP implements http.Handler for health check endpoint
+// ready is whether the relay can admit a new client session, and why not
+// (Server.readiness); without a server, it can.
+func (h *statusHandler) ready() (bool, string) {
+	if h.server == nil {
+		return true, readyOK
+	}
+	return h.server.readiness()
+}
+
+// ServeHTTP answers the health check: 200 while the relay is ready, 503
+// while it is not, with the reason as status ("ok", "draining", "no fresh
+// key set"). live is true whenever the process answers.
 func (h *statusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 
+	ready, status := h.ready()
+	code := http.StatusOK
+	if !ready {
+		code = http.StatusServiceUnavailable
+	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
 	if r.Method == http.MethodHead {
 		return
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":    status,
 		"timestamp": time.Now(),
 		"uptime":    time.Since(h.startTime).String(),
 		"live":      true,
-		"ready":     true,
+		"ready":     ready,
 	})
 }
 
@@ -81,11 +99,12 @@ func (h *statusHandler) ServeStatus(w http.ResponseWriter, r *http.Request) {
 
 // Overlay builds a deploy-oriented snapshot of the active relay overlay.
 func (h *statusHandler) Overlay() overlayStatus {
+	ready, _ := h.ready()
 	resp := overlayStatus{
 		Timestamp: time.Now(),
 		Uptime:    time.Since(h.startTime).String(),
 		Live:      true,
-		Ready:     true,
+		Ready:     ready,
 	}
 	if h.server == nil {
 		return resp

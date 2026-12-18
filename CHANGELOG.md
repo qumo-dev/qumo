@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`GET /health` is a readiness check (`internal/relay`).** It answers 200 while the relay can admit a new client session, and 503 while it can't: from the moment it starts shutting down (before its sessions get GOAWAY), and, with `QUMO_AUTH_KEYS`, while it has no key set loaded or refreshed in the last 6 h, when it would refuse every new session anyway. The JSON body says why in `status` (`ok`, `draining`, `no fresh key set`), and `ready` follows it; a full relay is still ready. A load balancer or health monitor that reads `/health` stops sending clients to a relay that would refuse them. A container healthcheck on `/health` now marks such a relay unhealthy too.
+
 ### Added
 
-- **The relay reports itself to its control plane (`internal/placement`).** With `QUMO_HEARTBEAT_URL` set (and `--role hub` or `--role edge`), `qumo relay` sends the placement heartbeat qumo-deploy reads, signed with its peer identity: serving every 15 s while it can admit (with a key set, one loaded within the last 6 h; draining otherwise) and within 2 s of becoming full or having room again, with its load, its watermarks and its session counts, and draining when it shuts down, before its sessions get GOAWAY. `QUMO_HEARTBEAT_HOST` and `QUMO_HEARTBEAT_REGION` say where clients reach it. A relay needs no script beside it to be placed.
 - **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
 
 ## [v0.24.261216] - 2026-12-16
