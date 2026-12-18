@@ -33,6 +33,7 @@ func testMonitor(tb testing.TB, maxEgress, maxCPU, maxMemory int64) (*loadMonito
 	m.egressGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_egress_kbps"})
 	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
 	m.memoryGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_memory_percent"})
+	m.lineSent = prometheus.NewCounter(prometheus.CounterOpts{Name: "test_line_sent_bytes_total"})
 	return m, f
 }
 
@@ -697,4 +698,32 @@ func TestLoadMonitor_ExportWatermarks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadMonitor_Tick_LineSent(t *testing.T) {
+	m, f := testMonitor(t, 0, 0, 0)
+	start := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	f.iface, f.sentBytes = "eth0", 1000
+
+	// The first reading is a baseline: nothing sent is known yet.
+	m.tick(start)
+	assert.Zero(t, testutil.ToFloat64(m.lineSent))
+
+	f.sentBytes = 5000
+	m.tick(start.Add(2 * time.Second))
+	assert.Equal(t, 4000.0, testutil.ToFloat64(m.lineSent))
+
+	// A failed read counts nothing.
+	f.lineErr = errors.New("no default route")
+	m.tick(start.Add(4 * time.Second))
+	assert.Equal(t, 4000.0, testutil.ToFloat64(m.lineSent))
+
+	// Across a change of interface nothing is counted; after it, the new
+	// interface's bytes are.
+	f.lineErr, f.iface, f.sentBytes = nil, "eth1", 100
+	m.tick(start.Add(6 * time.Second))
+	assert.Equal(t, 4000.0, testutil.ToFloat64(m.lineSent))
+	f.sentBytes = 600
+	m.tick(start.Add(8 * time.Second))
+	assert.Equal(t, 4500.0, testutil.ToFloat64(m.lineSent))
 }
