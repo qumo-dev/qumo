@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.25.261218] - 2026-12-18
+
+A relay now tells anything that reads it whether it can take new viewers and how much room it has: `/health` is a readiness check, and its metrics carry the capacity limits it was started with and the bytes it puts on its line. The relay still knows nothing about any control plane. Anyone whose container healthcheck reads `/health` should know it now fails while the relay drains or has no fresh key set.
+
+### Highlights
+
+- `GET /health` answers 503 while the relay can't admit new viewers (shutting down, or no fresh key set), so a load balancer or health monitor stops sending them there.
+- `qumo_relay_watermark{resource}` reports the relay's `MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT` and `MAX_MEMORY_PERCENT`, next to the readings they are judged against.
+- `qumo_relay_line_sent_bytes_total` counts what the host sends on its line, the figure a provider's monthly traffic allowance is measured on.
+
 ### Changed
 
 - **`GET /health` is a readiness check (`internal/relay`).** It answers 200 while the relay can admit a new client session, and 503 while it can't: from the moment it starts shutting down (before its sessions get GOAWAY), and, with `QUMO_AUTH_KEYS`, while it has no key set loaded or refreshed in the last 6 h, when it would refuse every new session anyway. The JSON body says why in `status` (`ok`, `draining`, `no fresh key set`), and `ready` follows it; a full relay is still ready. A load balancer or health monitor that reads `/health` stops sending clients to a relay that would refuse them. A container healthcheck on `/health` now marks such a relay unhealthy too.
