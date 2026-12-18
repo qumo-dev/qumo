@@ -118,9 +118,9 @@ type loadMonitor struct {
 	// qumo_relay_host_cpu_percent and qumo_relay_memory_percent.
 	fullGauge   prometheus.Gauge
 	egressGauge prometheus.Gauge
-	// lineSent is where tick keeps the line's byte counter for
+	// lineSent is where tick counts the bytes the line sent:
 	// qumo_relay_line_sent_bytes_total.
-	lineSent    *atomic.Uint64
+	lineSent    prometheus.Counter
 	cpuGauge    prometheus.Gauge
 	memoryGauge prometheus.Gauge
 
@@ -145,7 +145,7 @@ func newLoadMonitor(maxEgressKbps, maxCPUPercent, maxMemoryPercent int64) *loadM
 		memory:      limit{max: maxMemoryPercent},
 		fullGauge:   metricLoadFull,
 		egressGauge: metricLoadEgressKbps,
-		lineSent:    &lineSentBytes,
+		lineSent:    metricLineSentBytes,
 		cpuGauge:    metricLoadHostCPUPercent,
 		memoryGauge: metricLoadMemoryPercent,
 		egressMeter: &egressMeter{read: hostnet.Read},
@@ -354,9 +354,7 @@ func (m *loadMonitor) tick(now time.Time) {
 	}
 	m.fullGauge.Set(boolGauge(full))
 	m.egressGauge.Set(knownGauge(kbps, egressKnown))
-	if sent, ok := m.egressMeter.sent(); ok {
-		m.lineSent.Store(sent)
-	}
+	m.lineSent.Add(float64(m.egressMeter.takeSent()))
 	m.cpuGauge.Set(knownGauge(cpuPercent, cpuKnown))
 	m.memoryGauge.Set(knownGauge(memoryPercent, memoryKnown))
 }
