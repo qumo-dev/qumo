@@ -1,11 +1,17 @@
 package relay
 
 import (
+	"sync/atomic"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/qumo-dev/qumo/internal/certreload"
 )
+
+// lineSentBytes is the line's byte counter as the load monitor last read
+// it, which metricLineSentBytes exports.
+var lineSentBytes atomic.Uint64
 
 var (
 	// certMetrics are qumo_relay_cert_reloads_total{cert,result} and
@@ -33,6 +39,18 @@ var (
 		Name:      "full",
 		Help:      "1 while the relay is full: its line, host CPU or memory at the watermark (MAX_EGRESS_KBPS, MAX_CPU_PERCENT, MAX_MEMORY_PERCENT), until back down to 90% of it.",
 	})
+
+	// metricLineSentBytes is the bytes the host has sent on its line (the
+	// interface egress is judged on), as last read (load.go): what a
+	// provider's monthly traffic allowance is measured on, which the media
+	// counters miss (headers, resends, peers). It resets when the interface
+	// does, as a counter may.
+	metricLineSentBytes = promauto.NewCounterFunc(prometheus.CounterOpts{
+		Namespace: "qumo",
+		Subsystem: "relay",
+		Name:      "line_sent_bytes_total",
+		Help:      "Bytes the host has sent on its line (its IPv4 default route's interface, headers and peers included) since the interface came up, as last read. Starts over when the default route moves to another interface.",
+	}, func() float64 { return float64(lineSentBytes.Load()) })
 
 	// metricLoadWatermark is each capacity watermark the relay is configured
 	// with, by the gauge its reading is exported as (load.go): what a control

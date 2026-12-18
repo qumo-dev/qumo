@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime/metrics"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ func testMonitor(tb testing.TB, maxEgress, maxCPU, maxMemory int64) (*loadMonito
 	m.egressGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_egress_kbps"})
 	m.cpuGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_host_cpu_percent"})
 	m.memoryGauge = prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_memory_percent"})
+	m.lineSent = &atomic.Uint64{}
 	return m, f
 }
 
@@ -697,4 +699,24 @@ func TestLoadMonitor_ExportWatermarks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadMonitor_Tick_LineSent(t *testing.T) {
+	m, f := testMonitor(t, 0, 0, 0)
+	start := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	f.iface, f.sentBytes = "eth0", 1000
+
+	assert.Zero(t, m.lineSent.Load(), "nothing read yet")
+
+	m.tick(start)
+	assert.Equal(t, uint64(1000), m.lineSent.Load())
+
+	f.sentBytes = 5000
+	m.tick(start.Add(2 * time.Second))
+	assert.Equal(t, uint64(5000), m.lineSent.Load())
+
+	// A failed read keeps the counter where it was last read.
+	f.lineErr = errors.New("no default route")
+	m.tick(start.Add(4 * time.Second))
+	assert.Equal(t, uint64(5000), m.lineSent.Load())
 }

@@ -68,3 +68,12 @@ func (e *egressMeter) measure(now time.Time) (kbps int64, known bool) {
 	}
 	return e.kbps, e.known
 }
+
+// sent is the line's byte counter at its last reading, and whether there is
+// one: the bytes the interface has sent since it came up.
+func (e *egressMeter) sent() (uint64, bool) {
+	if len(e.readings) == 0 {
+		return 0, false
+	}
+	return e.readings[len(e.readings)-1].line.Sent, true
+}

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`qumo_relay_line_sent_bytes_total` (`internal/relay`).** The bytes the host has sent on its line, the interface `MAX_EGRESS_KBPS` is judged on, as a counter: what a provider's monthly traffic allowance is measured on, which the media byte counters miss.
 - **`qumo_relay_watermark{resource}` (`internal/relay`).** The watermarks the relay is configured with (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), one series each, labelled by the gauge their reading is exported as. A control plane can judge a relay's room against the relay's own figures instead of keeping copies that drift from them.
 
 ## [v0.24.261216] - 2026-12-16
