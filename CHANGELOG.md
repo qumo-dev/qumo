@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Breaking for HLS viewer checks.** `QUMO_AUTH_KEYS` no longer makes `qumo hls` check viewers' tokens: set `HLS_CHECK_VIEWERS=true` as well to keep checking them at the egress. Without it, every viewer who reaches the egress is let in.
+
+### Changed
+
+- **`qumo hls` checks viewers only with `HLS_CHECK_VIEWERS` (`internal/hls`).** Behind a CDN, the CDN checks viewers' tokens and caches what the egress answers, as HLS deployments do; the egress still needs the key set to report packaging seconds under, and checking viewers there marked every answer `Cache-Control: private`, so a CDN cached nothing. `QUMO_AUTH_KEYS` now names the keys usage is reported under, and viewers' keys only with `HLS_CHECK_VIEWERS`, which needs it; `HLS_TOKEN_PARAM` defaults to `jwt` only with `HLS_CHECK_VIEWERS`.
+
+### Added
+
+- **The HLS egress answers only its CDN (`internal/hls`).** With `HLS_ORIGIN_HEADER` and `HLS_ORIGIN_SECRET_FILE`, a request without one of the file's secrets in that header is refused (`403`, `Cache-Control: no-store`), so viewers can't reach the egress past the CDN's token checks. The file holds one secret per line and is read again every minute, so the CDN can move to a new secret without a refused request.
+
 ## [v0.25.261218] - 2026-12-18
 
 A relay now tells anything that reads it whether it can take new viewers and how much room it has: `/health` is a readiness check, and its metrics carry the capacity limits it was started with and the bytes it puts on its line. The relay still knows nothing about any control plane. Anyone whose container healthcheck reads `/health` should know it now fails while the relay drains or has no fresh key set.

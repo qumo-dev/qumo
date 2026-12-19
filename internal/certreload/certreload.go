@@ -3,7 +3,8 @@
 // PEER_CERT_FILE, PEER_KEY_FILE, CA_FILE) and qumo dns (PEER_CERT_FILE,
 // PEER_KEY_FILE). Each command reads its files and decides what it takes;
 // this package holds the interval, the loop, and how each certificate's
-// readings are logged and counted.
+// readings are logged and counted. qumo hls re-reads its origin secret file
+// (HLS_ORIGIN_SECRET_FILE) on the same loop.
 package certreload
 
 import (
@@ -17,7 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Interval is how often the certificate files are read.
+// Interval is how often the files are read.
 const Interval = time.Minute
 
 // Run calls reload every Interval until ctx ends.

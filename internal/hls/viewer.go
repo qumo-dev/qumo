@@ -1,7 +1,6 @@
 package hls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,39 +30,56 @@ type viewerAccess struct {
 // are checked.
 var errNoViewerCredential = errors.New("hls: no credential")
 
-// viewerAccessFromEnv reads how viewers are let in:
+// keySetFromEnv reads the relay's key set, which names the keys usage is
+// reported under when metered, and viewers' keys when they are checked:
 //
-//	QUMO_AUTH_KEYS       - the key set viewers' tokens are verified against, as the relay reads it: every request needs a token that may subscribe to its broadcast (default: none, every viewer is let in)
+//	QUMO_AUTH_KEYS       - the relay's key set (default: none)
 //	QUMO_AUTH_KEYS_CACHE - a file a downloaded key set is kept in between runs
 //	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL
-//	HLS_TOKEN_PARAM      - the query parameter a viewer's token travels in, carried onto every URL the manifests name (default "jwt" with QUMO_AUTH_KEYS, else none: set it for a CDN that checks its own tokens); an HLS variable name: letters, digits, '-' and '_'
+//	HLS_CHECK_VIEWERS    - check viewers' tokens here: every request needs one that may subscribe to its broadcast; needs QUMO_AUTH_KEYS (default false: a CDN in front checks them, or every viewer is let in)
 //
-// The key set is refreshed until ctx ends. The verifier is returned too, nil
-// without a key set, for the usage reports to name keys with.
-func viewerAccessFromEnv(ctx context.Context) (viewerAccess, string, *auth.Verifier, error) {
-	keys := os.Getenv("QUMO_AUTH_KEYS")
-	defaultParam := ""
-	if keys != "" {
-		defaultParam = "jwt"
+// keys is nil when neither needs it; run it until the command ends.
+func keySetFromEnv(metered bool) (keys *auth.Verifier, checkViewers bool, err error) {
+	checkViewers, err = envconfig.Switch("HLS_CHECK_VIEWERS", false)
+	if err != nil {
+		return nil, false, fmt.Errorf("hls: %w", err)
 	}
-	access := viewerAccess{param: envconfig.String("HLS_TOKEN_PARAM", defaultParam)}
-	if access.param != "" && !isVariableName(access.param) {
-		return viewerAccess{}, "", nil, fmt.Errorf("hls: HLS_TOKEN_PARAM %q is not an HLS variable name (letters, digits, '-', '_')", access.param)
+	if !metered && !checkViewers {
+		return nil, false, nil
 	}
-	if keys == "" {
-		return access, "off: every viewer is let in", nil, nil
+	set := os.Getenv("QUMO_AUTH_KEYS")
+	if set == "" {
+		return nil, false, errors.New("hls: HLS_CHECK_VIEWERS needs QUMO_AUTH_KEYS, the key set viewers' tokens are verified against")
 	}
-	v, err := auth.NewVerifier(auth.VerifierConfig{
-		Keys:      keys,
+	keys, err = auth.NewVerifier(auth.VerifierConfig{
+		Keys:      set,
 		KeysCache: os.Getenv("QUMO_AUTH_KEYS_CACHE"),
 		Token:     os.Getenv("QUMO_RELAY_TOKEN"),
 	})
 	if err != nil {
-		return viewerAccess{}, "", nil, fmt.Errorf("hls: %w", err)
+		return nil, false, fmt.Errorf("hls: %w", err)
 	}
-	go v.Run(ctx)
-	access.check = subscribeCheck(v)
-	return access, v.Source(), v, nil
+	return keys, checkViewers, nil
+}
+
+// viewerAccessFromEnv reads how viewers are let in: checked against keys,
+// or, with nil keys, not at all.
+//
+//	HLS_TOKEN_PARAM - the query parameter a viewer's token travels in, carried onto every URL the manifests name (default "jwt" when checked, else none: set it for a CDN that checks its own tokens); an HLS variable name: letters, digits, '-' and '_'
+func viewerAccessFromEnv(keys *auth.Verifier) (viewerAccess, string, error) {
+	defaultParam := ""
+	if keys != nil {
+		defaultParam = "jwt"
+	}
+	access := viewerAccess{param: envconfig.String("HLS_TOKEN_PARAM", defaultParam)}
+	if access.param != "" && !isVariableName(access.param) {
+		return viewerAccess{}, "", fmt.Errorf("hls: HLS_TOKEN_PARAM %q is not an HLS variable name (letters, digits, '-', '_')", access.param)
+	}
+	if keys == nil {
+		return access, "off: every viewer is let in", nil
+	}
+	access.check = subscribeCheck(keys)
+	return access, keys.Source(), nil
 }
 
 // isVariableName reports whether s is an HLS variable name (RFC 8216bis

@@ -105,12 +105,40 @@ RTMP and RTSP streams are opted in by the ingest, with `INGEST_OPT_IN=hls`
 
 ## Viewers
 
-By default every opted-in broadcast is served to anyone. With `QUMO_AUTH_KEYS`, the relay's key
-set, every request needs a token that may `subscribe` to its broadcast, as `?jwt=` on the
-playlist or MPD URL; the token a viewer would present to the relay works here too.
+By default the egress checks no viewer: every opted-in broadcast is served to anyone who reaches
+it. In production, a CDN in front checks viewers' tokens and the egress answers only the CDN
+([Behind a CDN](#behind-a-cdn)); without a CDN, the egress can check them itself.
+
+### Behind a CDN
+
+The CDN checks each viewer's token at its edge, in its own scheme, CTA-5007 Common Access Token or
+RFC 9246 URI signing, and caches what the egress answers. The egress checks that a request came
+through the CDN: the CDN adds a header with a secret to every request it sends the egress, and a
+request without it is refused (`403`), so a viewer who finds the egress's address can't skip the
+CDN's checks.
 
 ```sh
-QUMO_AUTH_KEYS=keys.json qumo hls
+openssl rand -hex 32 > origin-secret
+HLS_ORIGIN_HEADER=X-Origin-Auth HLS_ORIGIN_SECRET_FILE=origin-secret \
+HLS_TOKEN_PARAM=token QUMO_AUTH_KEYS=keys.json qumo hls
+# the CDN sends X-Origin-Auth: <the secret> on every request to the egress
+```
+
+- **The token rides along.** `HLS_TOKEN_PARAM` names the query parameter the CDN's tokens travel
+  in; the manifests carry it onto every URI they name (below), and the egress checks nothing.
+- **Changing the secret.** The file holds one secret per line, any of which is let in, and is
+  read again every minute: add the new secret, move the CDN to it, then remove the old one.
+- **`QUMO_AUTH_KEYS`** here names the keys usage is reported under ([Usage reports](#usage-reports)),
+  not viewers' keys.
+
+### At the egress
+
+With `HLS_CHECK_VIEWERS=true` and `QUMO_AUTH_KEYS`, the relay's key set, every request needs a
+token that may `subscribe` to its broadcast, as `?jwt=` on the playlist or MPD URL; the token a
+viewer would present to the relay works here too.
+
+```sh
+HLS_CHECK_VIEWERS=true QUMO_AUTH_KEYS=keys.json qumo hls
 T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
 # the player opens http://egress:8080/acme/room/42/cam/master.m3u8?jwt=$T
 ```
@@ -122,10 +150,8 @@ T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
 - **Checked on every request:** `401` for a missing or invalid token, `403` for one that may not
   watch the broadcast, `503` until the key set is loaded. Playback stops when the token
   expires; the player reopens the URL with a fresh one.
-- **Behind a CDN**, checked responses are `Cache-Control: private` and so are not cached. To
-  cache, let the CDN check tokens at its edge (its own scheme, CTA-5007 Common Access Token, or
-  RFC 9246 URI signing), and set only `HLS_TOKEN_PARAM` to the query parameter its tokens
-  travel in: the manifests carry it, and the egress checks nothing itself.
+- **Not cached:** checked responses are `Cache-Control: private`, so a shared cache in front
+  serves none of them to another viewer. To cache, check at a CDN instead.
 
 ## Usage reports
 
@@ -148,9 +174,11 @@ every 30 s, and the session then carries every second since the broadcast began
 | `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay instead of the system roots, or skip verification (development). |
 | `RELAY_SIGNING_KEY` | unset | A whole-namespace signing key; not with `RELAY_CERT_FILE`. |
 | `RELAY_CERT_FILE`, `RELAY_KEY_FILE` | unset | The egress's own peer certificate and key; set both or neither. |
-| `QUMO_AUTH_KEYS` | unset | Key set for viewers' tokens; unset lets every viewer in. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
+| `QUMO_AUTH_KEYS` | unset | The relay's key set: the keys usage is reported under, and viewers' keys with `HLS_CHECK_VIEWERS`. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
+| `HLS_CHECK_VIEWERS` | `false` | Check viewers' tokens at the egress ([At the egress](#at-the-egress)). Needs `QUMO_AUTH_KEYS`. |
 | `QUMO_USAGE_URL` | unset | Where packaging seconds are reported. Needs `QUMO_AUTH_KEYS`. |
-| `HLS_TOKEN_PARAM` | `jwt` with `QUMO_AUTH_KEYS`, else unset | The query parameter tokens travel in (letters, digits, `-`, `_`). Alone, for a CDN that checks its own tokens. |
+| `HLS_TOKEN_PARAM` | `jwt` with `HLS_CHECK_VIEWERS`, else unset | The query parameter tokens travel in (letters, digits, `-`, `_`). Without `HLS_CHECK_VIEWERS`, for a CDN that checks its own tokens. |
+| `HLS_ORIGIN_HEADER`, `HLS_ORIGIN_SECRET_FILE` | unset | Answer only requests carrying one of the file's secrets, one per line, in the header ([Behind a CDN](#behind-a-cdn)). Set both or neither. |
 | `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to fetch manifests and segments, or `*`. |
 
 For local work, `go run ./cmd/seed-moq` in a checkout publishes a test broadcast at
