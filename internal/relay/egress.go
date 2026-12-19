@@ -28,6 +28,9 @@ type egressMeter struct {
 	known bool
 	// failing is set while the line can't be read.
 	failing bool
+	// sentSince is what the line sent between its last two readings of the
+	// same interface, not yet taken (takeSent).
+	sentSince uint64
 }
 
 // measure takes a reading at now and returns the rate over the window, in
@@ -40,6 +43,8 @@ func (e *egressMeter) measure(now time.Time) (kbps int64, known bool) {
 			last := e.readings[n-1].line
 			if last.Interface != line.Interface || line.Sent < last.Sent {
 				e.readings, e.kbps, e.known = nil, 0, false
+			} else {
+				e.sentSince += line.Sent - last.Sent
 			}
 		}
 		e.readings = append(e.readings, egressReading{at: now, line: line})
@@ -67,4 +72,13 @@ func (e *egressMeter) measure(now time.Time) (kbps int64, known bool) {
 		e.readings, e.kbps, e.known = nil, 0, false
 	}
 	return e.kbps, e.known
+}
+
+// takeSent returns the bytes the line has sent since the last call, as its
+// readings show them: what was sent across a change of interface or a reset
+// of its counter is not counted.
+func (e *egressMeter) takeSent() uint64 {
+	n := e.sentSince
+	e.sentSince = 0
+	return n
 }

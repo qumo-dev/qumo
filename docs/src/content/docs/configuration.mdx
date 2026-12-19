@@ -42,6 +42,9 @@ starting point.
 `QUMO_AUTH_URL`, the earlier external auth service, is no longer supported: the relay refuses
 to start while it is set.
 
+With a key set, `GET /health` answers 503 while the relay has none loaded or refreshed in the
+last 6 h, since it then refuses every new session ([Health](/observability/#health)).
+
 ## Capacity
 
 | Variable | Default | Notes |

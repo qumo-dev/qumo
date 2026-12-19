@@ -8,7 +8,7 @@ UDP port:
 
 | Path | What it is |
 |---|---|
-| `/health` | Liveness and readiness, as JSON (`live`, `ready`, `uptime`). |
+| `/health` | Readiness: 200 while the relay can admit a new client session, 503 while it can't ([below](#health)). |
 | `/routes` | Each broadcast and the route the relay chose for it, as JSON. |
 | `/metrics` | Prometheus metrics, all under `qumo_relay_`. |
 | `/debug/pprof/` | Go profiling, only with `RELAY_PPROF` set ([below](#pprof)). |
@@ -18,6 +18,28 @@ curl http://localhost:4433/health
 curl http://localhost:4433/routes
 curl http://localhost:4433/metrics
 ```
+
+## Health
+
+`/health` is a readiness check, in the sense of a Kubernetes readiness probe or a load
+balancer's health monitor: whether to send the relay new clients.
+
+| Status | `status` | When |
+|---|---|---|
+| 200 | `ok` | The relay can admit a new client session. |
+| 503 | `draining` | It is shutting down: from the moment shutdown starts, before its sessions are sent GOAWAY. |
+| 503 | `no fresh key set` | With `QUMO_AUTH_KEYS`, no key set has been loaded, or refreshed or confirmed unchanged, in the last 6 h: the relay would refuse every new session. With auth off this never applies. |
+
+```json
+{"status":"ok","ready":true,"live":true,"uptime":"2h14m8.2s","timestamp":"2026-12-18T09:00:00Z"}
+```
+
+Being full is not a reason for 503: a full relay still admits up to its ceiling, 10% past a
+watermark, and says it is full in `qumo_relay_full`, beside its readings and
+`qumo_relay_watermark`. `live` is true whenever the relay answers; there is no separate
+liveness endpoint, so a check that should only restart a hung process should treat any answer
+(200 or 503) as alive. `HEAD` gets the same status with no body. `/routes` carries the same
+`ready`.
 
 ## Routes
 
@@ -63,6 +85,7 @@ session IDs and remote addresses are never labels, so the series don't grow with
 | `qumo_relay_session_bytes_total{transport,class,direction}` | Counter | Bytes `sent` and `received`, added when a session ends. Relay-to-relay traffic is `class="peer"`. |
 | `qumo_relay_full` | Gauge | 1 while a capacity watermark is reached (`MAX_EGRESS_KBPS`, `MAX_CPU_PERCENT`, `MAX_MEMORY_PERCENT`), until back under 90% of it. |
 | `qumo_relay_watermark` | Gauge | Each watermark the relay is configured with, by `resource`: `egress_kbps`, `host_cpu_percent`, `memory_percent`, in the unit of the gauge of that name. An unset one has no series. A control plane judges a relay's room against these rather than figures of its own. |
+| `qumo_relay_line_sent_bytes_total` | Counter | Bytes the host has sent on its line (the IPv4 default route's interface, headers and peers included) since the relay started, read every 2 s. What a provider's monthly traffic allowance is measured on. What is sent across a change of interface is not counted. |
 | `qumo_relay_sessions_refused_total{reason}` | Counter | Client sessions refused: `full`, at connect, at 10% above a watermark; `share`, at connect or at the first ticket of a session that connected without a credential, full and the session's tenant (the key set's `tenant` for the key that signed its credential, else that key) holding its equal share. |
 | `qumo_relay_egress_kbps` | Gauge | What the host sends on its line (the default route's interface, headers and peers included) over the last 10 s: what `MAX_EGRESS_KBPS` is checked against. `NaN` until its readings span 10 s, or when the line's counters have not been read for 10 s. |
 | `qumo_relay_host_cpu_percent` | Gauge | The host's busy CPU, steal included, over the last 10 s; `NaN` when unknown (`MAX_CPU_PERCENT` unset, the first 10 s, or unreadable CPU times). |

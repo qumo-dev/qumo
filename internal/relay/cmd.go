@@ -335,6 +335,10 @@ func Run(args []string) error {
 		Meter:           usageMeter,
 		PeerCertificate: certs.ownCertificate,
 	}
+	if verifier != nil {
+		// GET /health is ready only while the key set can admit anyone.
+		relayServer.AdmitsNewSessions = verifier.AdmitsNewSessions
+	}
 
 	httpMux.HandleFunc("/", relayServer.HandleWebTransport)
 	httpMux.HandleFunc("/health", relayServer.ServeHealth)
@@ -417,7 +421,7 @@ func Run(args []string) error {
 	case ws.enabled:
 		log.Printf("\t%-8s: WebSocket (QMux) endpoint, in plain HTTP only: needs TLS in front\n", "/")
 	}
-	log.Printf("\t%-8s: health probe\n", "/health")
+	log.Printf("\t%-8s: readiness check\n", "/health")
 	log.Printf("\t%-8s: Prometheus metrics\n", "/metrics")
 	for _, p := range relayCfg.Peers {
 		log.Printf("\t%-8s: %s\n", "Peer", sanitizeLog(p.Address))
