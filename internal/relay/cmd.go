@@ -623,6 +623,11 @@ func serveComponents(ctx context.Context, relaySrv server, httpSrv server, shutd
 
 		if err := relaySrv.ListenAndServe(); err != nil {
 			derivedCancel()
+			// A graceful shutdown ends ListenAndServe with ErrServerClosed:
+			// a drain, not a failure, so the relay exits 0.
+			if errors.Is(err, moqt.ErrServerClosed) {
+				return nil
+			}
 			return fmt.Errorf("relay ListenAndServe: %w", err)
 		}
 		derivedCancel()

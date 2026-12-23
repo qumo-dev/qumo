@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.
+
 ## [v0.25.261218] - 2026-12-18
 
 A relay now tells anything that reads it whether it can take new viewers and how much room it has: `/health` is a readiness check, and its metrics carry the capacity limits it was started with and the bytes it puts on its line. The relay still knows nothing about any control plane. Anyone whose container healthcheck reads `/health` should know it now fails while the relay drains or has no fresh key set.

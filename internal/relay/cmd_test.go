@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,10 +24,12 @@ func Test_loadPublicCertificate_MissingFiles(t *testing.T) {
 
 var _ server = (*fakeServer)(nil)
 
-// fakeServer serves until Shutdown, unless listenErr is set, which
-// ListenAndServe returns at once, or panics is set. Shutdown is idempotent.
+// fakeServer serves until Shutdown, then returns closedErr, as a real server
+// returns its ErrServerClosed; unless listenErr is set, which ListenAndServe
+// returns at once, or panics is set. Shutdown is idempotent.
 type fakeServer struct {
 	listenErr error
+	closedErr error
 	panics    bool
 
 	initOnce sync.Once
@@ -47,7 +51,7 @@ func (f *fakeServer) ListenAndServe() error {
 		return f.listenErr
 	}
 	<-f.shutDown()
-	return nil
+	return f.closedErr
 }
 
 func (f *fakeServer) Shutdown(context.Context) error {
@@ -76,6 +80,25 @@ func TestServeComponents_ShutdownOnContextCancel(t *testing.T) {
 
 	awaitShutdown(t, relaySrv, "relay")
 	awaitShutdown(t, httpSrv, "http")
+}
+
+// A shutdown that ends the servers with their ErrServerClosed is a clean
+// exit: a draining relay must not exit as failed.
+func TestServeComponents_ShutdownIsNotAnError(t *testing.T) {
+	relaySrv := &fakeServer{closedErr: moqt.ErrServerClosed}
+	httpSrv := &fakeServer{closedErr: http.ErrServerClosed}
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- serveComponents(ctx, relaySrv, httpSrv, time.Second) }()
+
+	cancel()
+
+	select {
+	case err := <-errCh:
+		assert.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("serveComponents did not return after the shutdown")
+	}
 }
 
 // A server that fails to listen ends serveComponents with its error and shuts
