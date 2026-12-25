@@ -22,6 +22,7 @@ package loadgen
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -30,7 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -224,6 +225,17 @@ func bindCommon(fs *flag.FlagSet) func() (dialTarget, error) {
 // one burst. It is well inside the relay's 10 s drain.
 const leaveSpread = time.Second
 
+// leavePause is a random part of leaveSpread.
+func leavePause() time.Duration {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(leaveSpread)))
+	if err != nil {
+		// crypto/rand does not fail on a supported platform; the midpoint
+		// still waits.
+		return leaveSpread / 2
+	}
+	return time.Duration(n.Int64())
+}
+
 // failover dials one client's sessions: the target's relays in turn, and
 // after a GOAWAY the URI it named first. A client leaves a session when its
 // relay sends GOAWAY (a drain) or the session ends, and dials again; a relay
@@ -257,7 +269,7 @@ var errSessionEnded = errors.New("the session ended")
 // succeeds or ctx ends.
 func (f *failover) dial(ctx context.Context) (*moqt.Session, context.Context, error) {
 	if f.lost {
-		pause := time.NewTimer(rand.N(leaveSpread))
+		pause := time.NewTimer(leavePause())
 		select {
 		case <-ctx.Done():
 			pause.Stop()
