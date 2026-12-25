@@ -43,7 +43,9 @@ scraped before and after.
   host and port are logged.
 - **Drains:** give `--relay` a comma-separated list, `edge:4433,hub:4433`, to watch a drain
   from the clients' side. When a relay sends GOAWAY or a session ends, the publisher dials the
-  GOAWAY's redirect if it names one, else the next relay in the list, and publishes there.
+  GOAWAY's redirect if it names one (with the credential of the relay that sent it), else the
+  next relay in the list, and publishes there, after a random pause of up to a second so a
+  drained relay's clients do not all reach the next relay at once.
   Subscribers do the same with `subscribe --reconnect`, and subscribe again when the track ends
   on a live session because its publisher moved. Without `--reconnect` a subscriber ends with
   its first subscription, as a capacity run counts it.

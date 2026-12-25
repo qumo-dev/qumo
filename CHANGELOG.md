@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **loadgen follows a drain (`internal/loadgen`).** `--relay` takes a comma-separated list. When a relay sends GOAWAY or a session ends, `loadgen publish` dials the GOAWAY's redirect, else the next relay, and publishes there; before, it published into the closed session until stopped. `loadgen subscribe --reconnect` does the same for each subscriber and subscribes again when the track ends on a live session. Dials back off with jitter. Without `--reconnect`, a capacity run counts subscribers as before.
+- **loadgen follows a drain (`internal/loadgen`).** `--relay` takes a comma-separated list. When a relay sends GOAWAY or a session ends, `loadgen publish` dials the GOAWAY's redirect, else the next relay, and publishes there; before, it published into the closed session until stopped. Its first dial tries each relay of the list once. A redirect takes the credential of the relay that sent it. `loadgen subscribe --reconnect` does the same for each subscriber and subscribes again when the track ends on a live session. A client that left a session waits a random part of a second before dialing again, so a drained relay's clients do not reach the next relay at once; failed dials back off with jitter. Without `--reconnect`, a capacity run counts subscribers as before.
 
 ### Fixed
 

@@ -60,10 +60,10 @@ func testRelay(tb testing.TB, mux *moqt.TrackMux, handler func(*moqt.Session)) (
 }
 
 // testTarget is a dialTarget over the given relays, skipping verification of
-// their test certificates.
+// their test certificates. A relay that is down fails its dial in 2 s.
 func testTarget(tb testing.TB, addrs ...string) dialTarget {
 	tb.Helper()
-	target, err := newTarget(strings.Join(addrs, ","), "", testPath, testTrack, "", true, &quic.Config{EnableDatagrams: true})
+	target, err := newTarget(strings.Join(addrs, ","), "", testPath, testTrack, "", true, &quic.Config{EnableDatagrams: true, HandshakeIdleTimeout: 2 * time.Second})
 	require.NoError(tb, err)
 	return target
 }
@@ -239,4 +239,95 @@ func TestPublishTrickle_FirstDialFails(t *testing.T) {
 	err := publishTrickle(ctx, testTarget(t, "127.0.0.1:1"), 50, 16)
 
 	assert.ErrorContains(t, err, "dial relay 127.0.0.1:1")
+}
+
+// Without --reconnect, a session the relay closes before the subscription is
+// the subscriber's end: it is dialed once and never counted connected.
+func TestSubscribeOne_NoReconnect_SessionLostBeforeSubscribe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var accepted atomic.Int64
+	_, addr := testRelay(t, moqt.NewTrackMux(0), func(sess *moqt.Session) {
+		accepted.Add(1)
+		_ = sess.CloseWithError(moqt.InternalSessionErrorCode, "over the limit") // not actionable: the client's reaction is what the test asserts
+	})
+	var connected atomic.Int64
+
+	n := subscribeOne(ctx, testTarget(t, addr), 5*time.Second, false, &connected, nil)
+
+	assert.Zero(t, n)
+	assert.Zero(t, connected.Load(), "a subscriber whose session was lost is not counted connected")
+	assert.Equal(t, int64(1), accepted.Load(), "the subscriber did not dial again")
+}
+
+// The publisher's first dial tries the next relay when the first is down.
+func TestPublishTrickle_FirstRelayDown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var atB atomic.Int64
+	_, addrB := testRelay(t, moqt.NewTrackMux(0), subscribeAll(&atB))
+	done := make(chan error, 1)
+	pubCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	go func() { done <- publishTrickle(pubCtx, testTarget(t, "127.0.0.1:1", addrB), 50, 16) }()
+	require.Eventually(t, func() bool { return atB.Load() > 0 }, 15*time.Second, 10*time.Millisecond, "the publisher publishes to the second relay")
+	stop()
+
+	assert.NoError(t, <-done)
+}
+
+// The publisher follows a GOAWAY's redirect: to a relay that is not in its
+// list, ahead of the list's next relay.
+func TestPublishTrickle_FollowsTheRedirect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var atA, atB atomic.Int64
+	a, addrA := testRelay(t, moqt.NewTrackMux(0), subscribeAll(&atA))
+	_, addrB := testRelay(t, moqt.NewTrackMux(0), subscribeAll(&atB))
+	a.NextSessionURI = "moqt://" + addrB
+	done := make(chan error, 1)
+	pubCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	// The list's second relay is down: only the redirect reaches B.
+	go func() { done <- publishTrickle(pubCtx, testTarget(t, addrA, "127.0.0.1:1"), 50, 16) }()
+	require.Eventually(t, func() bool { return atA.Load() > 0 }, 10*time.Second, 10*time.Millisecond, "the publisher publishes to the first relay")
+	drainRelay(t, a)
+	require.Eventually(t, func() bool { return atB.Load() > 0 }, 10*time.Second, 10*time.Millisecond, "the publisher moved to the redirect")
+	stop()
+
+	assert.NoError(t, <-done)
+}
+
+func TestRedirectURL(t *testing.T) {
+	tests := map[string]struct {
+		uri  string
+		from string
+		want string
+	}{
+		"host:port takes the sender's credential": {
+			uri: "edge2:4433", from: "moqt://edge1:4433/?jwt=abc", want: "moqt://edge2:4433?jwt=abc",
+		},
+		"a URL takes the sender's credential": {
+			uri: "moqt://edge2:4433/", from: "moqt://edge1:4433/?jwt=abc", want: "moqt://edge2:4433/?jwt=abc",
+		},
+		"a credential of its own is kept": {
+			uri: "moqt://edge2:4433/?jwt=new", from: "moqt://edge1:4433/?jwt=abc", want: "moqt://edge2:4433/?jwt=new",
+		},
+		"no credential to give": {
+			uri: "edge2:4433", from: "moqt://edge1:4433", want: "moqt://edge2:4433",
+		},
+		"another scheme is not dialed": {
+			uri: "https://edge2:443/", from: "moqt://edge1:4433/?jwt=abc", want: "",
+		},
+		"no host is not dialed": {
+			uri: "moqt:///path", from: "moqt://edge1:4433/?jwt=abc", want: "",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, redirectURL(tt.uri, tt.from))
+		})
+	}
 }

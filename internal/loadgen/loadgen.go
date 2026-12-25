@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -197,7 +198,7 @@ func targetQUICConfig(fs *flag.FlagSet, idle, keepalive time.Duration) (*quic.Co
 // bindCommon registers the flags common to publish/subscribe on fs and returns a
 // finalizer that validates them and builds the TLS/QUIC config after Parse.
 func bindCommon(fs *flag.FlagSet) func() (dialTarget, error) {
-	relay := fs.String("relay", "127.0.0.1:4433", "relay moqt address (host:port), or a moqt:// URL carrying a credential (moqt://host:port/path?jwt=…); a comma-separated list is dialed in order, the next when a session is lost")
+	relay := fs.String("relay", "127.0.0.1:4433", "relay moqt address (host:port), or a moqt:// URL carrying a credential (moqt://host:port/path?jwt=…); a comma-separated list is dialed in order, the next when a dial fails or a session is lost")
 	metrics := fs.String("metrics", "", "relay /metrics URL (default http://<relay>/metrics)")
 	caFile := fs.String("ca", "", "PEM file of the relay's TLS cert/CA to trust (required unless --insecure)")
 	path := fs.String("path", "/bench/carry", "broadcast path")
@@ -217,6 +218,12 @@ func bindCommon(fs *flag.FlagSet) func() (dialTarget, error) {
 	}
 }
 
+// leaveSpread bounds the random pause before a client that left a session
+// dials again: a drained relay's clients all hear GOAWAY at once, and the
+// pause spreads their handshakes over the next relay instead of arriving as
+// one burst. It is well inside the relay's 10 s drain.
+const leaveSpread = time.Second
+
 // failover dials one client's sessions: the target's relays in turn, and
 // after a GOAWAY the URI it named first. A client leaves a session when its
 // relay sends GOAWAY (a drain) or the session ends, and dials again; a relay
@@ -226,7 +233,10 @@ type failover struct {
 	target dialTarget
 	mux    *moqt.TrackMux
 	next   int  // index of the relay dialed next
-	lost   bool // a session was lost: the next one is logged
+	lost   bool // a session was lost: the next dial waits first, and is logged
+	// dialed is the URL of the session's relay, credential included: a
+	// GOAWAY's redirect gets its credential. Never logged.
+	dialed string
 	// redirect is the URI the last GOAWAY named, dialed next. It may carry a
 	// credential, so it is never logged.
 	redirect string
@@ -242,9 +252,19 @@ var errSessionEnded = errors.New("the session ended")
 
 // dial returns a session and a context that ends when the client should
 // leave it: its relay sent GOAWAY (the cause is a *goawayError), the session
-// ended, or ctx ended. It retries with jittered exponential backoff until a
-// dial succeeds or ctx ends.
+// ended, or ctx ended. After a lost session it first waits a random part of
+// leaveSpread. It retries with jittered exponential backoff until a dial
+// succeeds or ctx ends.
 func (f *failover) dial(ctx context.Context) (*moqt.Session, context.Context, error) {
+	if f.lost {
+		pause := time.NewTimer(rand.N(leaveSpread))
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return nil, nil, ctx.Err()
+		case <-pause.C:
+		}
+	}
 	backoff := relay.DialBackoff{Base: 1 * time.Second, Max: 30 * time.Second}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -271,6 +291,7 @@ func (f *failover) dialOnce(ctx context.Context) (*moqt.Session, context.Context
 		host, uri = ep.host, ep.url
 	}
 	f.redirect = ""
+	f.dialed = uri
 	gone, leave := context.WithCancelCause(ctx)
 	d := &moqt.Dialer{
 		TLSConfig:  f.target.tls,
@@ -294,13 +315,30 @@ func (f *failover) dialOnce(ctx context.Context) (*moqt.Session, context.Context
 func (f *failover) leave(sess *moqt.Session, gone context.Context) {
 	f.lost = true
 	cause := context.Cause(gone)
-	if g, ok := errors.AsType[*goawayError](cause); ok {
-		f.redirect = g.uri
+	if g, ok := errors.AsType[*goawayError](cause); ok && g.uri != "" {
+		f.redirect = redirectURL(g.uri, f.dialed)
 	}
 	slog.Info("loadgen leaving the relay", "why", cause, "redirect", f.redirect != "")
 	if err := sess.CloseWithError(moqt.NoError, "moving to another relay"); err != nil {
 		slog.Debug("loadgen close failed", "err", err)
 	}
+}
+
+// redirectURL is the URL a GOAWAY's uri is dialed at: parsed as --relay is,
+// with the credential of the relay that sent it (from) when it names none, as
+// a credential is valid on every relay. It is "" for a uri that is not one,
+// and the next relay of the list is dialed instead.
+func redirectURL(uri, from string) string {
+	u, err := parseRelay(uri)
+	if err != nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		if f, err := url.Parse(from); err == nil {
+			u.RawQuery = f.RawQuery
+		}
+	}
+	return u.String()
 }
 
 // closeSession ends a session at shutdown.
@@ -333,9 +371,11 @@ func runPublish(args []string) error {
 // publishTrickle publishes one track that emits a small group every 1/gps s,
 // blocking until ctx is cancelled. Shared by `publish` and `sweep`.
 //
-// The first dial must succeed. After that the publisher follows its relay:
-// when the relay sends GOAWAY or the session ends, it dials again (see
-// failover) and announces the track on the new session.
+// The first dial tries each relay once, in order, and fails when none takes
+// the session, so a wrong --relay is an error rather than a silent retry.
+// After that the publisher follows its relay: when the relay sends GOAWAY or
+// the session ends, it dials again (see failover) and announces the track on
+// the new session.
 func publishTrickle(ctx context.Context, target dialTarget, gps float64, size int) error {
 	if size < 16 {
 		size = 16
@@ -365,9 +405,19 @@ func publishTrickle(ctx context.Context, target dialTarget, gps float64, size in
 		}
 	})
 	f := &failover{target: target, mux: mux}
-	sess, gone, err := f.dialOnce(ctx)
-	if err != nil {
-		return err
+	var sess *moqt.Session
+	var gone context.Context
+	var errs []error
+	for range target.relays {
+		s, g, err := f.dialOnce(ctx)
+		if err == nil {
+			sess, gone = s, g
+			break
+		}
+		errs = append(errs, err)
+	}
+	if sess == nil {
+		return errors.Join(errs...)
 	}
 	for {
 		<-gone.Done()
@@ -376,11 +426,13 @@ func publishTrickle(ctx context.Context, target dialTarget, gps float64, size in
 			return nil
 		}
 		f.leave(sess, gone)
-		if sess, gone, err = f.dial(ctx); err != nil {
+		s, g, err := f.dial(ctx)
+		if err != nil {
 			// dial fails only when ctx ends: a clean stop.
 			slog.Info("loadgen stopped while reconnecting", "err", err)
 			return nil
 		}
+		sess, gone = s, g
 	}
 }
 
@@ -626,7 +678,9 @@ func subscribeOne(ctx context.Context, target dialTarget, dur time.Duration, rec
 				break
 			}
 		}
-		if dctx.Err() != nil {
+		// Without reconnect, a session lost before its subscription is the
+		// subscriber's end too: it is never counted connected.
+		if !reconnect || dctx.Err() != nil {
 			closeSession(sess)
 			return n
 		}
