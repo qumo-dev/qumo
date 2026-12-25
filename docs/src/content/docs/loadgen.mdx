@@ -41,6 +41,12 @@ scraped before and after.
   relay; one of the two is required.
 - **Auth on:** give `--relay` a URL with a credential, `moqt://host:4433/?jwt=…`. Only the
   host and port are logged.
+- **Drains:** give `--relay` a comma-separated list, `edge:4433,hub:4433`, to watch a drain
+  from the clients' side. When a relay sends GOAWAY or a session ends, the publisher dials the
+  GOAWAY's redirect if it names one, else the next relay in the list, and publishes there.
+  Subscribers do the same with `subscribe --reconnect`, and subscribe again when the track ends
+  on a live session because its publisher moved. Without `--reconnect` a subscriber ends with
+  its first subscription, as a capacity run counts it.
 - **Sweeps:** `subscribe --results <dir>` appends a JSON line per run, for scripting a series
   of runs at rising N.
 - `--path`, `--track`, `--gps` and `--size` shape the published track, and `--keepalive` and

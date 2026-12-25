@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **loadgen follows a drain (`internal/loadgen`).** `--relay` takes a comma-separated list. When a relay sends GOAWAY or a session ends, `loadgen publish` dials the GOAWAY's redirect, else the next relay, and publishes there; before, it published into the closed session until stopped. `loadgen subscribe --reconnect` does the same for each subscriber and subscribes again when the track ends on a live session. Dials back off with jitter. Without `--reconnect`, a capacity run counts subscribers as before.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.

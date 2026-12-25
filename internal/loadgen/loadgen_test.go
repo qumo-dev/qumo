@@ -151,7 +151,7 @@ func TestBindCommon(t *testing.T) {
 		target, err := finalize()
 		require.NoError(t, err)
 		assert.Equal(t, "http://example:4433/metrics", target.metrics)
-		assert.Equal(t, "example:4433", target.relay)
+		assert.Equal(t, []endpoint{{host: "example:4433", url: "moqt://example:4433"}}, target.relays)
 	})
 
 	t.Run("explicit metrics url wins", func(t *testing.T) {
@@ -192,15 +192,15 @@ func TestEmitJSONL(t *testing.T) {
 	assert.Equal(t, 15000, first.Goros)
 }
 
-func TestDialWithRetry_CancelledContext(t *testing.T) {
-	// A pre-cancelled context should cause dialWithRetry to return promptly
-	// with the context error, without hanging or retrying indefinitely.
-	target := dialTarget{relay: "127.0.0.1:1"}
+func TestFailover_Dial_CancelledContext(t *testing.T) {
+	// A pre-cancelled context should cause dial to return promptly with the
+	// context error, without hanging or retrying indefinitely.
+	f := &failover{target: dialTarget{relays: []endpoint{{host: "127.0.0.1:1", url: "moqt://127.0.0.1:1"}}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
 	start := time.Now()
-	sess, err := dialWithRetry(ctx, target)
+	sess, _, err := f.dial(ctx)
 	elapsed := time.Since(start)
 
 	assert.Nil(t, sess, "session should be nil on cancelled context")
@@ -208,18 +208,15 @@ func TestDialWithRetry_CancelledContext(t *testing.T) {
 	assert.Less(t, elapsed, 500*time.Millisecond, "should return promptly on cancelled context")
 }
 
-func TestDialWithRetry_TimeoutContext(t *testing.T) {
-	// A context that expires quickly should cause dialWithRetry to return
-	// with deadline exceeded after attempting (and failing) to dial.
-	// Note: this exercises the cancellation path of the retry loop, not the
-	// exponential backoff formula itself (which requires a longer-lived
-	// context and a real relay, or extracted delay helpers).
-	target := dialTarget{relay: "127.0.0.1:1"}
+func TestFailover_Dial_TimeoutContext(t *testing.T) {
+	// A context that expires quickly should cause dial to return with
+	// deadline exceeded after attempting (and failing) to dial.
+	f := &failover{target: dialTarget{relays: []endpoint{{host: "127.0.0.1:1", url: "moqt://127.0.0.1:1"}}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
-	sess, err := dialWithRetry(ctx, target)
+	sess, _, err := f.dial(ctx)
 	elapsed := time.Since(start)
 
 	assert.Nil(t, sess, "session should be nil after timeout")

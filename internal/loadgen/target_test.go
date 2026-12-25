@@ -13,24 +13,31 @@ import (
 func TestNewTarget_Relay(t *testing.T) {
 	tests := map[string]struct {
 		relay       string
-		wantRelay   string
-		wantURL     string
+		wantRelays  []endpoint
 		wantMetrics string
 		wantErr     string
 	}{
 		"host:port": {
 			relay:       "127.0.0.1:4433",
-			wantRelay:   "127.0.0.1:4433",
-			wantURL:     "moqt://127.0.0.1:4433",
+			wantRelays:  []endpoint{{host: "127.0.0.1:4433", url: "moqt://127.0.0.1:4433"}},
 			wantMetrics: "http://127.0.0.1:4433/metrics",
 		},
 		"a moqt URL with a credential": {
 			relay:       "moqt://relay.example.com:4433/acme?jwt=h.p.s",
-			wantRelay:   "relay.example.com:4433",
-			wantURL:     "moqt://relay.example.com:4433/acme?jwt=h.p.s",
+			wantRelays:  []endpoint{{host: "relay.example.com:4433", url: "moqt://relay.example.com:4433/acme?jwt=h.p.s"}},
 			wantMetrics: "http://relay.example.com:4433/metrics",
 		},
-		"a WebTransport URL": {relay: "https://relay.example.com:4433/acme", wantErr: "scheme"},
+		"a list, in order, metrics from the first": {
+			relay: "edge:4433, moqt://hub:4433/acme?jwt=h.p.s",
+			wantRelays: []endpoint{
+				{host: "edge:4433", url: "moqt://edge:4433"},
+				{host: "hub:4433", url: "moqt://hub:4433/acme?jwt=h.p.s"},
+			},
+			wantMetrics: "http://edge:4433/metrics",
+		},
+		"a WebTransport URL":    {relay: "https://relay.example.com:4433/acme", wantErr: "scheme"},
+		"a bad entry in a list": {relay: "edge:4433,https://hub:4433", wantErr: "scheme"},
+		"an empty entry":        {relay: "edge:4433,", wantErr: "no host"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -41,8 +48,7 @@ func TestNewTarget_Relay(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantRelay, got.relay, "the relay that is logged has no credential")
-			assert.Equal(t, tt.wantURL, got.url)
+			assert.Equal(t, tt.wantRelays, got.relays, "the host that is logged has no credential")
 			assert.Equal(t, tt.wantMetrics, got.metrics)
 		})
 	}

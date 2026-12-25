@@ -91,33 +91,42 @@ Run "qumo loadgen <subcommand> -h" for that subcommand's flags.
 
 // dialTarget holds the connection parameters shared by both subcommands.
 type dialTarget struct {
-	relay   string // the relay's host:port, safe to log
-	url     string // moqt:// URL dialed; may carry a credential, so never logged
-	metrics string // relay /metrics URL (subscribe only)
+	relays  []endpoint // dialed in order: the first, then the next when a session is lost
+	metrics string     // the first relay's /metrics URL (subscribe only)
 	path    string
 	track   string
 	tls     *tls.Config
 	quic    *quic.Config
 }
 
+// endpoint is one relay a client may dial.
+type endpoint struct {
+	host string // the relay's host:port, safe to log
+	url  string // moqt:// URL dialed; may carry a credential, so never logged
+}
+
 // newTarget builds a dialTarget. The relay's certificate is verified against a
 // PEM trust anchor (caFile) unless insecure is set, in which case verification
 // is skipped for a self-signed dev relay. An empty metrics URL defaults to
-// http://<relay>/metrics. The trust decision is shared across qumo's clients
-// via [tlsclient.Apply]; only the load generator's base config (MoQ ALPN, TLS
-// 1.3 floor) and the QUIC tuning are owned here.
+// http://<first relay>/metrics. The trust decision is shared across qumo's
+// clients via [tlsclient.Apply]; only the load generator's base config (MoQ
+// ALPN, TLS 1.3 floor) and the QUIC tuning are owned here.
 //
-// relay is the relay's host:port, or a moqt:// URL whose query may carry a
-// credential (?jwt=…) for a relay with auth on. Only the host:port is
-// logged.
-func newTarget(relay, metrics, path, track, caFile string, insecure bool, quicConfig *quic.Config) (dialTarget, error) {
-	u, err := parseRelay(relay)
-	if err != nil {
-		return dialTarget{}, fmt.Errorf("--relay: %w", err)
+// relays is a comma-separated list, each a relay's host:port or a moqt:// URL
+// whose query may carry a credential (?jwt=…) for a relay with auth on. Only
+// the host:port is logged.
+func newTarget(relays, metrics, path, track, caFile string, insecure bool, quicConfig *quic.Config) (dialTarget, error) {
+	var eps []endpoint
+	for relay := range strings.SplitSeq(relays, ",") {
+		u, err := parseRelay(strings.TrimSpace(relay))
+		if err != nil {
+			return dialTarget{}, fmt.Errorf("--relay: %w", err)
+		}
+		eps = append(eps, endpoint{host: u.Host, url: u.String()})
 	}
 	m := metrics
 	if m == "" {
-		m = "http://" + u.Host + "/metrics"
+		m = "http://" + eps[0].host + "/metrics"
 	}
 	tc := &tls.Config{
 		NextProtos: []string{moqt.NextProtoMOQ},
@@ -127,8 +136,7 @@ func newTarget(relay, metrics, path, track, caFile string, insecure bool, quicCo
 		return dialTarget{}, err
 	}
 	return dialTarget{
-		relay:   u.Host,
-		url:     u.String(),
+		relays:  eps,
 		metrics: m,
 		path:    path,
 		track:   track,
@@ -154,6 +162,9 @@ func parseRelay(relay string) (*url.URL, error) {
 	}
 	if u.Scheme != "moqt" {
 		return nil, fmt.Errorf("want host:port or a moqt:// URL, got scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, errors.New("want host:port or a moqt:// URL, got no host")
 	}
 	return u, nil
 }
@@ -186,7 +197,7 @@ func targetQUICConfig(fs *flag.FlagSet, idle, keepalive time.Duration) (*quic.Co
 // bindCommon registers the flags common to publish/subscribe on fs and returns a
 // finalizer that validates them and builds the TLS/QUIC config after Parse.
 func bindCommon(fs *flag.FlagSet) func() (dialTarget, error) {
-	relay := fs.String("relay", "127.0.0.1:4433", "relay moqt address (host:port), or a moqt:// URL carrying a credential (moqt://host:port/path?jwt=…)")
+	relay := fs.String("relay", "127.0.0.1:4433", "relay moqt address (host:port), or a moqt:// URL carrying a credential (moqt://host:port/path?jwt=…); a comma-separated list is dialed in order, the next when a session is lost")
 	metrics := fs.String("metrics", "", "relay /metrics URL (default http://<relay>/metrics)")
 	caFile := fs.String("ca", "", "PEM file of the relay's TLS cert/CA to trust (required unless --insecure)")
 	path := fs.String("path", "/bench/carry", "broadcast path")
@@ -206,8 +217,97 @@ func bindCommon(fs *flag.FlagSet) func() (dialTarget, error) {
 	}
 }
 
-func dialer(t dialTarget) *moqt.Dialer {
-	return &moqt.Dialer{TLSConfig: t.tls, QUICConfig: t.quic}
+// failover dials one client's sessions: the target's relays in turn, and
+// after a GOAWAY the URI it named first. A client leaves a session when its
+// relay sends GOAWAY (a drain) or the session ends, and dials again; a relay
+// that is draining refuses the dial, so the next attempt goes to the next
+// relay.
+type failover struct {
+	target dialTarget
+	mux    *moqt.TrackMux
+	next   int  // index of the relay dialed next
+	lost   bool // a session was lost: the next one is logged
+	// redirect is the URI the last GOAWAY named, dialed next. It may carry a
+	// credential, so it is never logged.
+	redirect string
+}
+
+// goawayError is why a session is left when its relay sent GOAWAY.
+type goawayError struct{ uri string }
+
+func (*goawayError) Error() string { return "the relay sent GOAWAY" }
+
+// errSessionEnded is why a session is left when it ended.
+var errSessionEnded = errors.New("the session ended")
+
+// dial returns a session and a context that ends when the client should
+// leave it: its relay sent GOAWAY (the cause is a *goawayError), the session
+// ended, or ctx ended. It retries with jittered exponential backoff until a
+// dial succeeds or ctx ends.
+func (f *failover) dial(ctx context.Context) (*moqt.Session, context.Context, error) {
+	backoff := relay.DialBackoff{Base: 1 * time.Second, Max: 30 * time.Second}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		sess, gone, err := f.dialOnce(ctx)
+		if err == nil {
+			return sess, gone, nil
+		}
+		slog.Debug("loadgen dial failed, retrying", "retry_attempt", backoff.Attempts()+1, "err", err)
+		if !backoff.Wait(ctx) {
+			return nil, nil, ctx.Err()
+		}
+	}
+}
+
+// dialOnce dials once, as dial does: the URI the last GOAWAY named, else the
+// next of the target's relays.
+func (f *failover) dialOnce(ctx context.Context) (*moqt.Session, context.Context, error) {
+	host, uri := "the GOAWAY's redirect", f.redirect
+	if uri == "" {
+		ep := f.target.relays[f.next%len(f.target.relays)]
+		f.next++
+		host, uri = ep.host, ep.url
+	}
+	f.redirect = ""
+	gone, leave := context.WithCancelCause(ctx)
+	d := &moqt.Dialer{
+		TLSConfig:  f.target.tls,
+		QUICConfig: f.target.quic,
+		OnGoaway:   func(uri string) { leave(&goawayError{uri: uri}) },
+	}
+	sess, err := d.Dial(ctx, uri, f.mux)
+	if err != nil {
+		leave(err)
+		return nil, nil, fmt.Errorf("dial relay %s: %w", host, err)
+	}
+	context.AfterFunc(sess.Context(), func() { leave(errSessionEnded) })
+	if f.lost {
+		slog.Info("loadgen reconnected", "relay", host)
+	}
+	return sess, gone, nil
+}
+
+// leave closes a session the client is leaving, and dials the URI its
+// relay's GOAWAY named next, if any.
+func (f *failover) leave(sess *moqt.Session, gone context.Context) {
+	f.lost = true
+	cause := context.Cause(gone)
+	if g, ok := errors.AsType[*goawayError](cause); ok {
+		f.redirect = g.uri
+	}
+	slog.Info("loadgen leaving the relay", "why", cause, "redirect", f.redirect != "")
+	if err := sess.CloseWithError(moqt.NoError, "moving to another relay"); err != nil {
+		slog.Debug("loadgen close failed", "err", err)
+	}
+}
+
+// closeSession ends a session at shutdown.
+func closeSession(sess *moqt.Session) {
+	if err := sess.CloseWithError(moqt.NoError, "done"); err != nil {
+		slog.Debug("loadgen close failed", "err", err)
+	}
 }
 
 // ---- publish ----
@@ -226,12 +326,16 @@ func runPublish(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	slog.Info("loadgen publishing", "relay", target.relay, "path", target.path, "gps", *gps, "size", *size)
+	slog.Info("loadgen publishing", "relay", target.relays[0].host, "path", target.path, "gps", *gps, "size", *size)
 	return publishTrickle(ctx, target, *gps, *size)
 }
 
 // publishTrickle publishes one track that emits a small group every 1/gps s,
 // blocking until ctx is cancelled. Shared by `publish` and `sweep`.
+//
+// The first dial must succeed. After that the publisher follows its relay:
+// when the relay sends GOAWAY or the session ends, it dials again (see
+// failover) and announces the track on the new session.
 func publishTrickle(ctx context.Context, target dialTarget, gps float64, size int) error {
 	if size < 16 {
 		size = 16
@@ -245,7 +349,7 @@ func publishTrickle(ctx context.Context, target dialTarget, gps float64, size in
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-tw.Context().Done(): // the subscription, or its session, ended
 				return
 			case <-ticker.C:
 				binary.BigEndian.PutUint64(payload[8:16], uint64(time.Now().UnixNano()))
@@ -260,13 +364,24 @@ func publishTrickle(ctx context.Context, target dialTarget, gps float64, size in
 			}
 		}
 	})
-	sess, err := dialer(target).Dial(ctx, target.url, mux)
+	f := &failover{target: target, mux: mux}
+	sess, gone, err := f.dialOnce(ctx)
 	if err != nil {
-		return fmt.Errorf("dial relay %s: %w", target.relay, err)
+		return err
 	}
-	defer sess.CloseWithError(moqt.NoError, "done")
-	<-ctx.Done()
-	return nil
+	for {
+		<-gone.Done()
+		if ctx.Err() != nil {
+			closeSession(sess)
+			return nil
+		}
+		f.leave(sess, gone)
+		if sess, gone, err = f.dial(ctx); err != nil {
+			// dial fails only when ctx ends: a clean stop.
+			slog.Info("loadgen stopped while reconnecting", "err", err)
+			return nil
+		}
+	}
 }
 
 // ---- subscribe ----
@@ -277,6 +392,7 @@ func runSubscribe(args []string) error {
 	hold := fs.Duration("hold", 30*time.Second, "how long to hold sessions after establishment")
 	ramp := fs.Float64("ramp", 0, "admission pacing in sessions/second (0 = launch all at once)")
 	resultsDir := fs.String("results", "", "dir to append a capacity JSONL record (optional)")
+	reconnect := fs.Bool("reconnect", false, "keep each subscriber receiving across a drain: dial the next relay on GOAWAY or a lost session, and subscribe again when the track ends")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -299,7 +415,7 @@ func runSubscribe(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	res, err := runCarry(ctx, target, sessions, *hold, *ramp)
+	res, err := runCarry(ctx, target, sessions, *hold, *ramp, *reconnect)
 	if err != nil {
 		return err
 	}
@@ -331,7 +447,7 @@ type carryResult struct {
 	launched        int     // sessions actually launched (ramp aborts mid-way launch fewer)
 }
 
-func runCarry(ctx context.Context, target dialTarget, sessions int, hold time.Duration, rampPerSec float64) (carryResult, error) {
+func runCarry(ctx context.Context, target dialTarget, sessions int, hold time.Duration, rampPerSec float64, reconnect bool) (carryResult, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
 
 	// Let the relay's RSS settle before taking the baseline snapshot. Without
@@ -370,14 +486,14 @@ func runCarry(ctx context.Context, target dialTarget, sessions int, hold time.Du
 	hist := &latencyHist{}
 
 	// Launch the sessions. With ramp 0 (the default) they go out as one burst:
-	// dialWithRetry's exponential backoff then spreads only the *re*dials so a
+	// failover's exponential backoff then spreads only the *re*dials so a
 	// failed wave does not re-dial in lockstep. With --ramp R the FIRST dials are
 	// paced at R sessions/second, trading a longer admission window for not
 	// measuring handshake-burst capacity when the probe targets the steady-state
 	// holding regime (a burst caps on simultaneous handshakes long before the
 	// relay's holding ceiling — see ledger C23/C24).
 	launched := launchSubscribers(subCtx, &wg, sessions, rampPerSec, func() {
-		if subscribeOne(subCtx, target, safety, &connCount, hist) > 0 {
+		if subscribeOne(subCtx, target, safety, reconnect, &connCount, hist) > 0 {
 			receivingCount.Add(1)
 		}
 	})
@@ -464,34 +580,68 @@ func launchSubscribers(ctx context.Context, wg *sync.WaitGroup, n int, rampPerSe
 }
 
 // subscribeOne dials one session, subscribes, and counts received frames until
-// the deadline or cancellation. It increments connCount once on a successful
-// subscribe (so connCount is the "connected" tally) and returns the frame count
-// (0 if it never subscribed).
+// the deadline or cancellation. It increments connCount once on its first
+// successful subscribe (so connCount is the "connected" tally) and returns the
+// frame count (0 if it never subscribed).
 //
 // Dial failures are retried with exponential backoff + jitter so that a burst
 // of simultaneous subscriber connections (common in fan-out benchmarks) does
 // not trigger a thundering-herd of synchronized re-dials that overwhelms the
 // relay's handshake capacity.
-func subscribeOne(ctx context.Context, target dialTarget, dur time.Duration, connCount *atomic.Int64, hist *latencyHist) int {
+//
+// With reconnect, the subscriber outlives its session and its subscription:
+// when the relay sends GOAWAY or the session ends it dials again (see
+// failover), and when the track ends on a live session (its publisher moved)
+// it subscribes again, both with backoff. Without it, the first subscription's
+// end is the subscriber's, as a capacity run counts.
+func subscribeOne(ctx context.Context, target dialTarget, dur time.Duration, reconnect bool, connCount *atomic.Int64, hist *latencyHist) int {
 	dctx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
-	sess, err := dialWithRetry(dctx, target)
-	if err != nil {
-		return 0
+	f := &failover{target: target, mux: moqt.NewTrackMux(0)}
+	n := 0
+	subscribed := false
+	for {
+		sess, gone, err := f.dial(dctx)
+		if err != nil {
+			return n
+		}
+		backoff := relay.DialBackoff{Base: 1 * time.Second, Max: 30 * time.Second}
+		for gone.Err() == nil {
+			tr, err := sess.Subscribe(gone, moqt.BroadcastPath(target.path), moqt.TrackName(target.track), nil)
+			if err == nil {
+				if !subscribed {
+					connCount.Add(1)
+					subscribed = true
+				}
+				backoff.Reset()
+				n += readTrack(gone, tr, hist)
+			}
+			if !reconnect {
+				closeSession(sess)
+				return n
+			}
+			if gone.Err() == nil && !backoff.Wait(gone) {
+				break
+			}
+		}
+		if dctx.Err() != nil {
+			closeSession(sess)
+			return n
+		}
+		f.leave(sess, gone)
 	}
-	defer sess.CloseWithError(moqt.NoError, "done")
-	tr, err := sess.Subscribe(dctx, moqt.BroadcastPath(target.path), moqt.TrackName(target.track), nil)
-	if err != nil {
-		return 0
-	}
-	connCount.Add(1)
+}
+
+// readTrack counts a subscription's frames until it ends or ctx does, and
+// records each frame's end-to-end latency in hist when hist is set.
+func readTrack(ctx context.Context, tr *moqt.TrackReader, hist *latencyHist) int {
 	defer tr.Close()
 	buf := moqt.NewFrame(1500)
 	n := 0
 	for {
-		gr, err := tr.AcceptGroup(dctx)
+		gr, err := tr.AcceptGroup(ctx)
 		if err != nil {
-			break
+			return n
 		}
 		for frame := range gr.Frames(buf) {
 			n++
@@ -505,28 +655,6 @@ func subscribeOne(ctx context.Context, target dialTarget, dur time.Duration, con
 					}
 				}
 			}
-		}
-	}
-	return n
-}
-
-// dialWithRetry dials the relay with exponential backoff + jitter on failure.
-// It retries until the dial succeeds or ctx is cancelled, using the relay
-// package's DialBackoff to spread out synchronized re-dials across subscriber
-// goroutines with the same algorithm the server-side maintainPeer uses.
-func dialWithRetry(ctx context.Context, target dialTarget) (*moqt.Session, error) {
-	var backoff = relay.DialBackoff{Base: 1 * time.Second, Max: 30 * time.Second}
-	for {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		sess, err := dialer(target).Dial(ctx, target.url, moqt.NewTrackMux(0))
-		if err == nil {
-			return sess, nil
-		}
-		slog.Debug("loadgen dial failed, retrying", "relay", target.relay, "retry_attempt", backoff.Attempts()+1, "err", err)
-		if !backoff.Wait(ctx) {
-			return nil, ctx.Err()
 		}
 	}
 }
@@ -638,7 +766,11 @@ func verdictFor(receiving, sessions int) string {
 
 func report(target dialTarget, sessions int, r carryResult) {
 	verdict := verdictFor(r.receiving, r.launched)
-	fmt.Printf("loadgen subscribe → relay %s (path %s)\n", target.relay, target.path)
+	hosts := make([]string, 0, len(target.relays))
+	for _, ep := range target.relays {
+		hosts = append(hosts, ep.host)
+	}
+	fmt.Printf("loadgen subscribe → relay %s (path %s)\n", strings.Join(hosts, ","), target.path)
 	fmt.Printf("  offered sessions : %d", sessions)
 	if r.rampPerSec > 0 {
 		fmt.Printf(" @ %.0f/s ramp", r.rampPerSec)
