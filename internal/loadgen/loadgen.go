@@ -609,7 +609,9 @@ func subscribeOne(ctx context.Context, target dialTarget, dur time.Duration, rec
 		for gone.Err() == nil {
 			tr, err := sess.Subscribe(gone, moqt.BroadcastPath(target.path), moqt.TrackName(target.track), nil)
 			if err == nil {
-				if !subscribed {
+				if subscribed {
+					slog.Info("loadgen subscribed again")
+				} else {
 					connCount.Add(1)
 					subscribed = true
 				}
