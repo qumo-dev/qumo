@@ -19,7 +19,6 @@ import (
 	"github.com/qumo-dev/qumo/internal/auth"
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
-	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/optin"
 	"github.com/qumo-dev/qumo/internal/quicconfig"
 	"github.com/qumo-dev/qumo/internal/relaycred"
@@ -43,8 +42,7 @@ const (
 //	RTMP_SERVE_ADDR      - MoQT listen address for subscribers to dial directly (default: ":4433" without RELAY_URL, none with it)
 //	QUMO_AUTH_KEYS       - the key set a publisher's credential (?jwt= on the stream key) is verified against, as the relay reads it (default: none, every publish is accepted)
 //	QUMO_AUTH_KEYS_CACHE - a file a downloaded key set is kept in between runs
-//	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL and to QUMO_USAGE_URL
-//	QUMO_USAGE_URL       - where each stream's usage is reported, under the key of the publisher's token: the media it took in (package usage); needs QUMO_AUTH_KEYS (default: none, no reports)
+//	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL
 //	INGEST_OPT_IN        - the egresses (hls, abr) a stream is opted into on its publisher's behalf, comma-separated: with auth on, those a second ?jwt= on the stream key may publish the opt-in of (/.abr/live/cam for /live/cam); with it off, every stream's (default: none)
 //	RELAY_URL, RELAY_SIGNING_KEY, RELAY_PUBLISH, RELAY_CA_FILE, RELAY_TLS_INSECURE
 //	                     - the relay to publish through (upstream.FromEnv lists them)
@@ -55,7 +53,7 @@ const (
 func RunRTMP(_ []string) error {
 	return runPush("rtmp", "RTMP_INGEST_ADDR", defaultRTMPIngestAddr, "RTMP_SERVE_ADDR",
 		func(c pushConfig) pushServer {
-			return NewRTMPServer(RTMPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns, Meter: c.meter})
+			return NewRTMPServer(RTMPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns})
 		})
 }
 
@@ -69,7 +67,7 @@ func RunRTMP(_ []string) error {
 func RunRTSP(_ []string) error {
 	return runPush("rtsp", "RTSP_INGEST_ADDR", defaultRTSPIngestAddr, "RTSP_SERVE_ADDR",
 		func(c pushConfig) pushServer {
-			return NewRTSPServer(RTSPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns, Meter: c.meter})
+			return NewRTSPServer(RTSPConfig{Addr: c.addr, TrackMux: c.mux, Authorize: c.authorize, OptIns: c.optIns})
 		})
 }
 
@@ -90,7 +88,6 @@ type pushConfig struct {
 	mux       *moqt.TrackMux
 	authorize PublishAuthorizer
 	optIns    []token.OptIn
-	meter     *meter.Reporter // nil: no usage reports
 }
 
 // runPush runs the push ingest server newServer makes, named name, until
@@ -114,24 +111,12 @@ func runPush(name, ingestEnv, defaultIngestAddr, serveEnv string, newServer func
 	if err != nil {
 		return err
 	}
-	m, err := meter.FromEnv(name)
-	if err != nil {
-		return err
-	}
-	// The meter sends what is left once more after the server has shut down
-	// and every stream has recorded its close.
-	defer m.Start()()
 	trackMux := moqt.NewTrackMux(0)
-	srv := newServer(pushConfig{addr: ingestAddr, mux: trackMux, authorize: authorize, optIns: out.optIns, meter: m})
+	srv := newServer(pushConfig{addr: ingestAddr, mux: trackMux, authorize: authorize, optIns: out.optIns})
 
 	log.Println("	Ingest  :", ingestAddr)
 	out.logBanner()
 	log.Println("	Auth    :", authName)
-	usageURL := "none"
-	if m != nil {
-		usageURL = relaycred.RelayName(os.Getenv("QUMO_USAGE_URL"))
-	}
-	log.Println("	Usage   :", usageURL)
 
 	go func() {
 		if err := srv.ListenAndServe(ctx); err != nil && ctx.Err() == nil {

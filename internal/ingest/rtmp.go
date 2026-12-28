@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/qumo-dev/gomoqt/moqt"
-	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/rtmp"
 	"github.com/qumo-dev/qumo/token"
 )
@@ -32,13 +31,6 @@ type RTMPConfig struct {
 	// is asked for the opt-in's path, such as /.abr/live/cam): a publisher
 	// presents a second ?jwt= for it. Nil opts none in.
 	OptIns []token.OptIn
-
-	// Meter, when set, reports each stream's usage under the key of the
-	// credential Authorize granted it with (Permission.KeyID): an open,
-	// the media it took in every 30 s, and a close
-	// (usage.IngestMediaBytes). A stream no key granted,
-	// with auth off, is not reported.
-	Meter *meter.Reporter
 }
 
 // RTMPServer accepts RTMP publish connections and bridges each stream to
@@ -205,7 +197,6 @@ func (s *RTMPServer) handleConn(ctx context.Context, conn *rtmp.Conn) {
 	}
 	defer sess.Close()
 	optIn(sess, s.config.Authorize, credentials, s.config.OptIns, granted.KeyID)
-	defer meterStream(s.config.Meter, granted.KeyID, sess)()
 
 	slog.Info("RTMP ingest started",
 		"remote", conn.RemoteAddr(),

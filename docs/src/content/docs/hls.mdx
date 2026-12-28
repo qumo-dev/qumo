@@ -127,15 +127,6 @@ T=$(qumo auth token -key signing-key.jwk -root /acme/room/42/ -subscribe /cam)
   RFC 9246 URI signing), and set only `HLS_TOKEN_PARAM` to the query parameter its tokens
   travel in: the manifests carry it, and the egress checks nothing itself.
 
-## Usage reports
-
-With `QUMO_USAGE_URL` and `QUMO_AUTH_KEYS`, the egress reports the seconds it packages each
-broadcast (`hls.package_seconds`), from when its tracks are packaged until its opt-in ends, as
-a session per broadcast under the key that holds the opt-in (the longest prefix covering it,
-then the lowest `kid`). A key that appears in the set only later loses nothing: it is looked up
-every 30 s, and the session then carries every second since the broadcast began
-([Usage reports](/usage/)).
-
 ## Configuration
 
 | Variable | Default | Notes |
@@ -149,7 +140,6 @@ every 30 s, and the session then carries every second since the broadcast began
 | `RELAY_SIGNING_KEY` | unset | A whole-namespace signing key; not with `RELAY_CERT_FILE`. |
 | `RELAY_CERT_FILE`, `RELAY_KEY_FILE` | unset | The egress's own peer certificate and key; set both or neither. |
 | `QUMO_AUTH_KEYS` | unset | Key set for viewers' tokens; unset lets every viewer in. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
-| `QUMO_USAGE_URL` | unset | Where packaging seconds are reported. Needs `QUMO_AUTH_KEYS`. |
 | `HLS_TOKEN_PARAM` | `jwt` with `QUMO_AUTH_KEYS`, else unset | The query parameter tokens travel in (letters, digits, `-`, `_`). Alone, for a CDN that checks its own tokens. |
 | `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to fetch manifests and segments, or `*`. |
 

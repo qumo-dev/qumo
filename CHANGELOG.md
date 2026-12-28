@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: RTMP/RTSP ingest and `qumo hls` no longer send usage reports (`internal/ingest`, `internal/hls`, `usage.IngestMediaBytes`, `usage.HLSPackageSeconds`).** No receiver read `ingest.media_bytes` or `hls.package_seconds`, so both commands stop reading `QUMO_USAGE_URL`, and `ingest.Session.MediaBytes` and `RTMPConfig.Meter`/`RTSPConfig.Meter` are gone. The relay still reports every session it verifies, the ingest's and the egress's included, under the key each connects with. Key opt-ins stay: they decide which keys may sign a broadcast's HLS opt-in, not only what is billed.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.
