@@ -412,7 +412,7 @@ var (
 		Namespace: "qumo",
 		Subsystem: "relay",
 		Name:      "groups_aborted_total",
-		Help:      "Total number of groups that ended early, by reason: limit (past MAX_GROUP_BYTES) or upstream (reset or cut off upstream).",
+		Help:      "Total number of groups that ended early, by reason: limit (past the group size limit) or upstream (reset or cut off upstream).",
 	}, []string{"reason"})
 
 	// metricEgressGroupResetsTotal counts group streams egress reset because

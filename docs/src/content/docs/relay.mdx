@@ -98,7 +98,6 @@ const session = await connect("https://relay.example.com:4433/…", { transport 
   with `@qumo/moq`'s `webSocketURL` option, or they find nothing at the relay's address.
   `WS_PORT=0` serves upgrades in plain HTTP only, for a proxy that terminates TLS; the relay
   reads no forwarding header, so it then sees the proxy's address for every such session.
-  `WS_ENABLE=0` turns WebSocket off.
 - **One TCP connection.** A lost segment delays every stream behind it, and there are no
   datagrams; groups that carry several frames cost less than one group per audio frame.
 - `CORS_ALLOWED_ORIGINS` is the only origin check WebSocket gets: browsers don't apply CORS

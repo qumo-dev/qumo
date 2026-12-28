@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **`GROUP_CACHE_SIZE`, `MAX_GROUP_BYTES`, `FRAME_CAPACITY`, `RELAY_UDP_RCVBUF` and `WS_ENABLE` (`internal/relay`).** No deployment set them; the relay now always uses what were their defaults: 8 completed groups per track, 64 MiB per group, 1500-byte frame buffers, a 256 KiB `SO_RCVBUF`, and WebSocket on. A relay with one of them set ignores it. `relay.Config`'s `GroupCacheSize`, `MaxGroupBytes` and `FrameCapacity` stay for code that embeds the relay.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.

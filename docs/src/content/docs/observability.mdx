@@ -105,7 +105,7 @@ session IDs and remote addresses are never labels, so the series don't grow with
 | `qumo_relay_track_upstream_request_errors_total{path,track}`, `qumo_relay_track_upstream_request_duration_seconds{path,track}` | Counter, Histogram | Failed upstream subscriptions, and how long they take. |
 | `qumo_relay_subscribe_errors_total{code}` | Counter | Failed subscriptions by error code. |
 | `qumo_relay_ingress_bytes_total{track}`, `qumo_relay_egress_bytes_total{track}` | Counter | Bytes from publishers, and to subscribers including fan-out. |
-| `qumo_relay_buffer_depth_groups{track}` | Gauge | Groups held in the track's cache (`GROUP_CACHE_SIZE`). |
+| `qumo_relay_buffer_depth_groups{track}` | Gauge | Groups held in the track's cache (at most 8 completed). |
 | `qumo_relay_group_delivery_seconds{track}` | Histogram | Time to deliver a whole group to a subscriber. |
 | `qumo_relay_group_fills_inflight` | Gauge | Group fills running across all tracks. |
 | `qumo_relay_subscriber_skips_total` | Counter | Subscribers moved forward after falling behind the cache. |

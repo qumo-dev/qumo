@@ -6,90 +6,41 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
-	"strconv"
 
 	"github.com/quic-go/quic-go"
 	"github.com/qumo-dev/gomoqt/transport"
 )
 
-// defaultUDPRcvBuf is the UDP receive buffer size (SO_RCVBUF) used when
-// RELAY_UDP_RCVBUF is unset. 256 KB is well above the Windows default (~8 KB)
-// and comfortably matches Linux's auto-tuning range (~208 KB by default, kernel
-// doubles requests on Linux to ~425KB actual). At this size the relay's single
-// QUIC listener socket can absorb burst Initial packets without dropping them
+// udpRcvBuf is the UDP receive buffer size (SO_RCVBUF) of the relay's QUIC
+// socket. 256 KB is well above the Windows default (~8 KB) and comfortably
+// matches Linux's auto-tuning range (~208 KB by default, kernel doubles
+// requests on Linux to ~425KB actual). At this size the relay's single QUIC
+// listener socket can absorb burst Initial packets without dropping them
 // during the handshake demux.
-const defaultUDPRcvBuf = 262144 // 256 KB
+const udpRcvBuf = 262144 // 256 KB
 
-// udpRcvBufFromEnv reads RELAY_UDP_RCVBUF from the environment. Returns the
-// default (256 KB) when unset or empty, the parsed value when set, and an
-// informative msg for logging. A zero-or-negative value disables the override
-// (the OS default is used).
-func udpRcvBufFromEnv() (int, string) {
-	raw := os.Getenv("RELAY_UDP_RCVBUF")
-	if raw == "" {
-		return defaultUDPRcvBuf, fmt.Sprintf("default %d (256 KB)", defaultUDPRcvBuf)
-	}
-	v, err := strconv.Atoi(raw)
+// listenQUICWithRcvBuf listens for QUIC on addr with a UDP receive buffer of
+// udpRcvBuf, for moqt.Server.ListenFunc. It wraps the quic-go EarlyListener
+// into the transport.QUICListener interface gomoqt's moqt.Server requires.
+func listenQUICWithRcvBuf(addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (transport.QUICListener, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
-		slog.Warn("relay: invalid RELAY_UDP_RCVBUF, using default", "raw", raw, "default", defaultUDPRcvBuf)
-		return defaultUDPRcvBuf, fmt.Sprintf("default %d (invalid %q)", defaultUDPRcvBuf, raw)
+		return nil, fmt.Errorf("resolve %q: %w", addr, err)
 	}
-	if v <= 0 {
-		return 0, "disabled (0 or negative)"
+	conn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen udp %q: %w", addr, err)
 	}
-	return v, fmt.Sprintf("%d (%s)", v, byteSize(v))
-}
-
-// byteSize formats a byte count as a human-readable string.
-func byteSize(n int) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
+	if err := conn.SetReadBuffer(udpRcvBuf); err != nil {
+		slog.Warn("relay: SetReadBuffer failed, continuing with OS default",
+			"requested", udpRcvBuf, "err", err)
 	}
-}
-
-// customQUICListener sets up a QUIC listener with a configurable UDP receive
-// buffer read from RELAY_UDP_RCVBUF. It wraps the quic-go EarlyListener into
-// the transport.QUICListener interface required by gomoqt's moqt.Server.
-//
-// customQUICListener returns a QUIC-listener factory that applies the UDP
-// receive-buffer override (SO_RCVBUF) read from RELAY_UDP_RCVBUF, suitable for
-// assignment to moqt.Server.ListenFunc. It returns nil when the override is
-// disabled (RELAY_UDP_RCVBUF=0); in that case the caller leaves ListenFunc at
-// its zero value and gomoqt uses its default listener.
-func customQUICListener() func(string, *tls.Config, *quic.Config) (transport.QUICListener, error) {
-	bufSize, desc := udpRcvBufFromEnv()
-	if bufSize <= 0 {
-		slog.Info("relay: UDP receive buffer override disabled, using OS default")
-		return nil
+	ln, err := quic.ListenEarly(conn, tlsConfig, quicConfig)
+	if err != nil {
+		_ = conn.Close() // not actionable: QUIC listener setup failed; best-effort cleanup of the UDP conn
+		return nil, fmt.Errorf("quic.ListenEarly: %w", err)
 	}
-	slog.Info("relay: UDP receive buffer", "size", desc)
-
-	return func(addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (transport.QUICListener, error) {
-		udpAddr, err := net.ResolveUDPAddr("udp", addr)
-		if err != nil {
-			return nil, fmt.Errorf("resolve %q: %w", addr, err)
-		}
-		conn, err := net.ListenUDP("udp", udpAddr)
-		if err != nil {
-			return nil, fmt.Errorf("listen udp %q: %w", addr, err)
-		}
-		if err := conn.SetReadBuffer(bufSize); err != nil {
-			slog.Warn("relay: SetReadBuffer failed, continuing with OS default",
-				"requested", byteSize(bufSize), "err", err)
-		}
-		ln, err := quic.ListenEarly(conn, tlsConfig, quicConfig)
-		if err != nil {
-			_ = conn.Close() // not actionable: QUIC listener setup failed; best-effort cleanup of the UDP conn
-			return nil, fmt.Errorf("quic.ListenEarly: %w", err)
-		}
-		return &rcvbufListener{ln: ln}, nil
-	}
+	return &rcvbufListener{ln: ln}, nil
 }
 
 // ---- listener wrapper ----

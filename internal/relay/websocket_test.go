@@ -307,61 +307,55 @@ func TestRefusalReason(t *testing.T) {
 func TestLoadWebSocketSettings(t *testing.T) {
 	const unset = ""
 	tests := map[string]struct {
-		enable    string
 		port      string
 		relayAddr string
 		want      webSocketSettings
 		wantErr   string
 	}{
 		"by default, RELAY_ADDR's port is shared": {
-			enable: unset, port: unset, relayAddr: ":4433",
-			want: webSocketSettings{enabled: true, shared: true},
+			port: unset, relayAddr: ":4433",
+			want: webSocketSettings{shared: true},
 		},
 		"RELAY_ADDR's port, named": {
-			enable: unset, port: "4433", relayAddr: "127.0.0.1:4433",
-			want: webSocketSettings{enabled: true, shared: true},
+			port: "4433", relayAddr: "127.0.0.1:4433",
+			want: webSocketSettings{shared: true},
 		},
 		"a port of its own": {
-			enable: unset, port: "443", relayAddr: ":4433",
-			want: webSocketSettings{enabled: true, addr: ":443"},
+			port: "443", relayAddr: ":4433",
+			want: webSocketSettings{addr: ":443"},
 		},
 		"a port of its own, on RELAY_ADDR's host": {
-			enable: unset, port: "443", relayAddr: "127.0.0.1:4433",
-			want: webSocketSettings{enabled: true, addr: "127.0.0.1:443"},
+			port: "443", relayAddr: "127.0.0.1:4433",
+			want: webSocketSettings{addr: "127.0.0.1:443"},
 		},
 		"a port of its own, on RELAY_ADDR's IPv6 host": {
-			enable: unset, port: "443", relayAddr: "[::1]:4433",
-			want: webSocketSettings{enabled: true, addr: "[::1]:443"},
+			port: "443", relayAddr: "[::1]:4433",
+			want: webSocketSettings{addr: "[::1]:443"},
 		},
 		"0 serves no TLS": {
-			enable: unset, port: "0", relayAddr: ":4433",
-			want: webSocketSettings{enabled: true},
-		},
-		"WebSocket off": {
-			enable: "0", port: "443", relayAddr: ":4433",
+			port: "0", relayAddr: ":4433",
 			want: webSocketSettings{},
 		},
 		"a RELAY_ADDR that is not an address": {
-			enable: unset, port: unset, relayAddr: "4433",
-			want: webSocketSettings{enabled: true, shared: true},
+			port: unset, relayAddr: "4433",
+			want: webSocketSettings{shared: true},
 		},
 		"an address, not a port": {
-			enable: unset, port: ":443", relayAddr: ":4433", wantErr: "invalid WS_PORT",
+			port: ":443", relayAddr: ":4433", wantErr: "invalid WS_PORT",
 		},
 		"not a number": {
-			enable: unset, port: "https", relayAddr: ":4433", wantErr: "invalid WS_PORT",
+			port: "https", relayAddr: ":4433", wantErr: "invalid WS_PORT",
 		},
 		"out of range": {
-			enable: unset, port: "70000", relayAddr: ":4433", wantErr: "invalid WS_PORT",
+			port: "70000", relayAddr: ":4433", wantErr: "invalid WS_PORT",
 		},
 		"negative": {
-			enable: unset, port: "-1", relayAddr: ":4433", wantErr: "invalid WS_PORT",
+			port: "-1", relayAddr: ":4433", wantErr: "invalid WS_PORT",
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			// An empty variable is an unset one.
-			t.Setenv("WS_ENABLE", tt.enable)
 			t.Setenv("WS_PORT", tt.port)
 
 			got, err := loadWebSocketSettings(tt.relayAddr)

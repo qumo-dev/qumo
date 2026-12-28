@@ -63,10 +63,6 @@ func sanitizeLog(s string) string {
 //	                               Also signs the key-set and usage
 //	                               requests (internal/reqsign).
 //	RELAY_NAME                   - node ID (default: "relay-" + hostname)
-//	GROUP_CACHE_SIZE             - completed groups retained per track (default: 8)
-//	MAX_GROUP_BYTES              - memory one group may take in the cache
-//	                               (default: 67108864, 64 MiB)
-//	FRAME_CAPACITY               - frame buffer size in bytes (default: 1500)
 //	QUIC_*                 - QUIC transport settings: initial packet
 //	                               size, path MTU discovery, keep-alive, idle
 //	                               timeouts and receive windows
@@ -98,8 +94,6 @@ func sanitizeLog(s string) string {
 //	                           one address over either transport. "0" serves
 //	                           no TLS: WebSocket upgrades then arrive in plain
 //	                           HTTP only, for a proxy that terminates TLS.
-//	WS_ENABLE                - "0" to take no WebSocket upgrades at all
-//	                           (default: on).
 func Run(args []string) error {
 	// Execution modes are flags (discoverable, self-documenting); secrets and
 	// deployment configuration stay env vars (see relay-config.example.env).
@@ -132,18 +126,6 @@ func Run(args []string) error {
 	hostname, _ := os.Hostname()
 	nodeID := envconfig.String("RELAY_NAME", "relay-"+hostname)
 
-	groupCacheSize, err := envInt("GROUP_CACHE_SIZE", DefaultGroupCacheSize)
-	if err != nil {
-		return fmt.Errorf("invalid GROUP_CACHE_SIZE: %w", err)
-	}
-	maxGroupBytes, err := envInt("MAX_GROUP_BYTES", DefaultMaxGroupBytes)
-	if err != nil {
-		return fmt.Errorf("invalid MAX_GROUP_BYTES: %w", err)
-	}
-	frameCapacity, err := envInt("FRAME_CAPACITY", 1500)
-	if err != nil {
-		return fmt.Errorf("invalid FRAME_CAPACITY: %w", err)
-	}
 	// The watermarks the relay is full at (load.go).
 	maxEgressKbps, err := watermark.FromEnv(watermark.EnvMaxEgressKbps)
 	if err != nil {
@@ -272,12 +254,9 @@ func Run(args []string) error {
 	}
 
 	relayCfg := Config{
-		WebSocket:      ws.enabled,
+		WebSocket:      true,
 		NodeID:         nodeID,
 		Role:           flags.Role,
-		GroupCacheSize: groupCacheSize,
-		MaxGroupBytes:  maxGroupBytes,
-		FrameCapacity:  frameCapacity,
 		Peers:          peers,
 		NextSessionURI: os.Getenv("GOAWAY_REDIRECT_URI"),
 
@@ -303,21 +282,15 @@ func Run(args []string) error {
 		peerDialTLS = dialerTLS(certs.currentTrust)
 	}
 
-	// Override the QUIC listener's UDP receive buffer (SO_RCVBUF) to a
-	// burst-safe size. RELAY_UDP_RCVBUF env var controls the value in bytes;
-	// defaults to 256 KB (262144) which is well above the Windows default
-	// (~8 KB) and matches Linux auto-tuning. Set to 0 to disable the override
-	// and use the OS default.
-	customLN := customQUICListener()
+	// The QUIC listener's UDP receive buffer (SO_RCVBUF) is set to a
+	// burst-safe size (big_rcvbuf_listener.go).
 	moqtServer := &moqt.Server{
 		Addr:               addr,
 		TLSConfig:          tlsConfig,
 		QUICConfig:         quicConfig,
 		WebTransportServer: moqt.NewWebTransportServer(httpMux),
 		NextSessionURI:     relayCfg.NextSessionURI,
-	}
-	if customLN != nil {
-		moqtServer.ListenFunc = customLN
+		ListenFunc:         listenQUICWithRcvBuf,
 	}
 	trackMux := moqt.NewTrackMux(moqt.NewHopID())
 	relayServer := &Server{
@@ -418,7 +391,7 @@ func Run(args []string) error {
 		log.Printf("\t%-8s: WebSocket (QMux) endpoint, with TLS on the same TCP port\n", "/")
 	case ws.addr != "":
 		log.Printf("\t%-8s: WebSocket (QMux) endpoint, with TLS on %s\n", "/", sanitizeLog(ws.addr))
-	case ws.enabled:
+	default:
 		log.Printf("\t%-8s: WebSocket (QMux) endpoint, in plain HTTP only: needs TLS in front\n", "/")
 	}
 	log.Printf("\t%-8s: readiness check\n", "/health")
@@ -501,8 +474,6 @@ type server interface {
 
 // webSocketSettings is how the relay takes WebSocket upgrades.
 type webSocketSettings struct {
-	// enabled is whether it takes any.
-	enabled bool
 	// shared is whether it takes them with TLS on RELAY_ADDR's TCP port,
 	// next to the plain HTTP served there.
 	shared bool
@@ -510,14 +481,10 @@ type webSocketSettings struct {
 	addr string
 }
 
-// loadWebSocketSettings reads WS_ENABLE and WS_PORT. With TLS, WebSocket
-// upgrades are taken on relayAddr's host: on its port unless WS_PORT names
-// another.
+// loadWebSocketSettings reads WS_PORT. With TLS, WebSocket upgrades are
+// taken on relayAddr's host: on its port unless WS_PORT names another.
 func loadWebSocketSettings(relayAddr string) (webSocketSettings, error) {
-	if !envconfig.Bool("WS_ENABLE", true) {
-		return webSocketSettings{}, nil
-	}
-	ws := webSocketSettings{enabled: true}
+	var ws webSocketSettings
 	port := strings.TrimSpace(os.Getenv("WS_PORT"))
 	if port == "" {
 		ws.shared = true
@@ -680,18 +647,6 @@ func serveComponents(ctx context.Context, relaySrv server, httpSrv server, shutd
 	<-shutdownDone
 
 	return err
-}
-
-func envInt(key string, defaultVal int) (int, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return defaultVal, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
 }
 
 // loadPublicCertificate reads the relay's public certificate (CERT_FILE,
