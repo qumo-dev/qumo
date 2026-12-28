@@ -56,9 +56,7 @@ last 6 h, since it then refuses every new session ([Health](/observability/#heal
 | `MAX_GROUP_BYTES` | `67108864` (64 MiB) | A group past it is aborted and its streams reset (`qumo_relay_groups_aborted_total{reason="limit"}`). Each frame counts at least `FRAME_CAPACITY`. |
 | `FRAME_CAPACITY` | `1500` | Frame buffer size in bytes, about one MTU. |
 | `RELAY_UDP_RCVBUF` | `262144` | `SO_RCVBUF` of the QUIC socket. Raise past about 15,000 sessions arriving in bursts; `0` keeps the OS default. |
-| `RELAY_GOGC` | unset (Go's 100) | GC target. A fan-out relay's goroutine stacks dominate its memory, so GC CPU grows with sessions: `600` to `1600` reached 18,000–20,000 sessions on an 8-core host. `GOGC` wins if set. Don't use `GOMEMLIMIT`: it forces constant GC. |
-
-`qumo doctor` shows what these resolve to ([Monitoring a relay](/observability/#qumo-doctor)).
+| `GOGC` | `100` (Go's default) | Go's GC target, read by the runtime. Set `GOGC=800` for large fan-out: a relay's live set is one QUIC connection per subscriber, whose goroutine stacks dominate its memory (about 200 MB of heap against 1.4 GB RSS at 14,000 sessions), and every GC cycle rescans them, so at `100` GC CPU grows with sessions until it is the ceiling. `600` to `1600` reached 18,000–20,000 sessions on an 8-core host, about twice the default's, for more peak RSS. Don't use `GOMEMLIMIT`: capping memory forces constant GC, and those runs collapsed to 15,000–18,000. |
 
 The relay has no session-count limit: what a session costs depends on what it carries, so the
 watermarks are the resources that run out. `MAX_CLIENT_SESSIONS`, the earlier cap, is no longer

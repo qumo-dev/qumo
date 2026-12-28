@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **`RELAY_GOGC` and `qumo doctor` (`internal/gctune`, `internal/doctor`).** `RELAY_GOGC` only set what Go's own `GOGC` sets: use `GOGC=800` for large fan-out instead ([Configuration](docs/src/content/docs/configuration.mdx)); a relay with `RELAY_GOGC` set now runs at Go's default. `qumo doctor` explained the GC target and the capacity watermarks; the relay already refuses to start on a watermark it can't read or keep.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.

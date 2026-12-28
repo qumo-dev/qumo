@@ -1,6 +1,6 @@
 ---
 title: "Monitoring a relay"
-description: "The relay's health and route endpoints, its Prometheus metrics, qumo doctor, and pprof."
+description: "The relay's health and route endpoints, its Prometheus metrics, and pprof."
 ---
 
 The relay serves plain HTTP on `RELAY_ADDR`'s TCP port (default `:4433`), beside QUIC on the
@@ -127,21 +127,6 @@ Certificates and auth have their own series: `qumo_relay_cert_*` on
 [Certificates](/tls/#certificate-renewal), and `qumo_relay_auth_requests_total`,
 `qumo_relay_tickets_total` and `qumo_relay_sessions_ended_total` on
 [Securing a relay](/auth/#metrics).
-
-## `qumo doctor`
-
-`qumo doctor` explains the configuration the relay would run with, and why. It reads only the
-environment: it starts nothing and connects to nothing, so it can check a setting before you
-deploy it.
-
-```sh
-RELAY_GOGC=800 MAX_CPU_PERCENT=75 MAX_MEMORY_PERCENT=80 qumo doctor
-```
-
-It reports which of `GOGC` and `RELAY_GOGC` won (or the runtime default), and for each
-capacity watermark where the relay becomes full, where it has room again, where it refuses,
-or that a value would stop it from starting. `GOMEMLIMIT` is shown and warned about, never
-used: capping memory forces constant GC and collapses a relay's throughput.
 
 ## pprof
 

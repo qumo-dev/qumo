@@ -47,6 +47,5 @@ scraped before and after.
   `--idle-timeout` the QUIC sessions; on the command line they win over the `QUIC_*`
   variables. `qumo loadgen <subcommand> -h` lists every flag.
 
-The relay's [metrics](/observability/#metrics) and [`qumo doctor`](/observability/#qumo-doctor)
-help read the result; `RELAY_GOGC` is the usual lever once the ceiling is GC
-([Configuration](/configuration/#capacity)).
+The relay's [metrics](/observability/#metrics) help read the result; `GOGC` is the usual lever
+once the ceiling is GC ([Configuration](/configuration/#capacity)).

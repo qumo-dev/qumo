@@ -1,6 +1,5 @@
 // Package hostnet reads the bytes the host has sent on its line, for the
-// relay's egress watermark (internal/relay) and for `qumo doctor`, which
-// says whether a relay can keep one here. Linux only.
+// relay's egress watermark (internal/relay). Linux only.
 //
 // The line is the interface of the host's IPv4 default route (an IPv6-only
 // host has none, and can't keep the watermark): what a provider

@@ -8,7 +8,6 @@ import (
 
 	"github.com/qumo-dev/qumo/internal/abr"
 	"github.com/qumo-dev/qumo/internal/auth"
-	"github.com/qumo-dev/qumo/internal/doctor"
 	"github.com/qumo-dev/qumo/internal/funnel"
 	"github.com/qumo-dev/qumo/internal/geodns"
 	"github.com/qumo-dev/qumo/internal/hls"
@@ -31,7 +30,6 @@ var (
 	runRTSP       = ingest.RunRTSP     // push server (ANNOUNCE/RECORD)
 	runRTSPPull   = ingest.RunRTSPPull // pull client (DESCRIBE/SETUP/PLAY, camera ingest)
 	runAuth       = auth.Run
-	runDoctor     = doctor.Run
 	runLoadgen    = loadgen.Run
 	runUpdate     = update.Run
 	runPlayground = func(args []string) error {
@@ -109,8 +107,6 @@ func run(args []string) int {
 		err = runRTSP(cmdArgs)
 	case "playground":
 		err = runPlayground(cmdArgs)
-	case "doctor":
-		err = runDoctor(cmdArgs)
 	case "loadgen":
 		err = runLoadgen(cmdArgs)
 	case "update":
@@ -142,7 +138,6 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  rtsp       Pull from an RTSP source (e.g. IP camera) and republish as MoQT")
 	fmt.Fprintln(os.Stderr, "  rtsp-push  Start the RTSP push ingest server (ANNOUNCE/RECORD)")
 	fmt.Fprintln(os.Stderr, "  playground Start a local demo (relay + web UI) on http://127.0.0.1:8080")
-	fmt.Fprintln(os.Stderr, "  doctor     Explain effective runtime config (GC target, capacity) — read-only")
 	fmt.Fprintln(os.Stderr, "  loadgen    Drive an out-of-process capacity load against a relay (subscribe|publish)")
 	fmt.Fprintln(os.Stderr, "  update     Update qumo to the latest release (--check to just check)")
 	fmt.Fprintln(os.Stderr, "  version    Print version information")

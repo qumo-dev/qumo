@@ -42,8 +42,6 @@
 /docs/cli/dns/ /dns/ 301
 /docs/cli/playground /playground/ 301
 /docs/cli/playground/ /playground/ 301
-/docs/cli/doctor /observability/#qumo-doctor 301
-/docs/cli/doctor/ /observability/#qumo-doctor 301
 /docs/cli/loadgen /loadgen/ 301
 /docs/cli/loadgen/ /loadgen/ 301
 /docs/cli/update /install/#updating 301

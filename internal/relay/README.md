@@ -70,7 +70,7 @@ Benchmarks are in `benchmarks_test.go` and the `*_bench_test.go` files; run them
 - TLS is mandatory for the relay. Generate a dev cert with `mage cert`
   (repo root); see the deployment TLS doc linked above for production peer/mTLS.
 - Production runtime tuning (e.g. GC target for high-fan-out) is documented in
-  [docs/perf/README.md](../../docs/perf/README.md) and surfaced by `qumo doctor`.
+  [docs/perf/README.md](../../docs/perf/README.md).
 
 ## Future Improvements
 
