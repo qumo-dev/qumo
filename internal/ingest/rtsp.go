@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/qumo-dev/gomoqt/moqt"
-	"github.com/qumo-dev/qumo/internal/meter"
 	"github.com/qumo-dev/qumo/internal/rtsp"
 	"github.com/qumo-dev/qumo/token"
 )
@@ -35,10 +34,6 @@ type RTSPConfig struct {
 	// OptIns are the egresses each stream is opted into, as
 	// [RTMPConfig.OptIns] are.
 	OptIns []token.OptIn
-
-	// Meter, when set, reports each stream's usage under the key that
-	// granted it, as [RTMPConfig.Meter] does.
-	Meter *meter.Reporter
 }
 
 // RTSPServer accepts RTSP push connections and bridges each stream to
@@ -135,13 +130,10 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 		sess   *Session
 		tracks = make(map[uint8]*rtspTrack) // channel -> track
 		sdp    *rtsp.SDP
-		// endUsage ends the usage report of sess.
-		endUsage = func() {}
 	)
 
 	defer func() {
 		if sess != nil {
-			endUsage()
 			sess.Close()
 		}
 	}()
@@ -237,18 +229,15 @@ func (s *RTSPServer) handleConn(ctx context.Context, conn *rtsp.Conn) {
 			// one leaves the connection as it was.
 			sdp = rtsp.ParseSDP(string(body))
 			if sess != nil {
-				endUsage()
 				sess.Close()
 			}
 			sess, err = NewSession(s.config.TrackMux, path)
 			if err != nil {
 				slog.Error("failed to create ingest session", "error", err)
 				resp.StatusCode = rtsp.StatusInternalServerError
-				endUsage = func() {}
 				break
 			}
 			optIn(sess, s.config.Authorize, credentials, s.config.OptIns, granted.KeyID)
-			endUsage = meterStream(s.config.Meter, granted.KeyID, sess)
 
 		case rtsp.MethodSetup:
 			if sdp == nil || sess == nil {

@@ -9,16 +9,12 @@
 // outnumber publishers by orders of magnitude, so a record per viewer would
 // make a receiver's load grow with the audience.
 //
-// An RTMP or RTSP ingest sends the same records for each stream pushed to
-// it, under the key of the publisher's token: SessionOpen, Usage and
-// SessionClose with the media it took in (IngestMediaBytes).
-//
-// The HLS and ABR egresses report what they deliver, the same way, one
-// session per broadcast they serve: how long they packaged it as HLS
-// (HLSPackageSeconds) or transcoded it into renditions (ABRTranscodeSeconds),
-// under the key that holds the broadcast's opt-in. Those records name the
-// Broadcast, and every record names the Run of the server that sent it, so a
-// receiver can tell two egresses serving one broadcast apart.
+// The ABR egress reports what it delivers, the same way, one session per
+// broadcast it serves: how long it transcoded it into renditions
+// (ABRTranscodeSeconds), under the key that holds the broadcast's opt-in.
+// Those records name the Broadcast, and every record names the Run of the
+// server that sent it, so a receiver can tell two egresses serving one
+// broadcast apart.
 //
 // Byte counts are cumulative and from the relay's point of view (what it
 // received is ingress), so a receiver can take a resent record without
@@ -57,18 +53,9 @@ const (
 	EgressBytes = "gateway.egress_bytes"
 )
 
-// IngestMediaBytes is the media an RTMP or RTSP ingest took in from a
-// publisher: the payload of every frame, without the protocol around it.
-const IngestMediaBytes = "ingest.media_bytes"
-
-// The seconds an egress served a broadcast for, whole seconds, cumulative.
-const (
-	// HLSPackageSeconds is how long qumo hls packaged a broadcast as HLS.
-	HLSPackageSeconds = "hls.package_seconds"
-	// ABRTranscodeSeconds is how long qumo abr transcoded a broadcast into
-	// renditions.
-	ABRTranscodeSeconds = "abr.transcode_seconds"
-)
+// ABRTranscodeSeconds is how long qumo abr transcoded a broadcast into
+// renditions, whole seconds, cumulative.
+const ABRTranscodeSeconds = "abr.transcode_seconds"
 
 // Why a publishing session ended, the Reason of its SessionClose.
 const (
@@ -96,7 +83,7 @@ type Record struct {
 	// Run names the run of the server that sent the record: a Viewers total
 	// belongs to it, and a session was served by it.
 	Run string `json:"run,omitempty"`
-	// Broadcast names the broadcast an egress's session served (HLS, ABR).
+	// Broadcast names the broadcast an egress's session served (ABR).
 	Broadcast string `json:"broadcast,omitempty"`
 	// KID is the key that signed the sessions' credentials.
 	KID string `json:"kid"`

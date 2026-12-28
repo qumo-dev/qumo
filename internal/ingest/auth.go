@@ -29,7 +29,7 @@ type Permission struct {
 	// time never lapses.
 	Lapses time.Time
 	// KeyID is the kid of the key that signed the credential granting it,
-	// whose usage the push is (see [RTMPConfig.Meter]), or "" when none was
+	// which must sign its opt-ins too (see [optIn]), or "" when none was
 	// checked.
 	KeyID string
 }

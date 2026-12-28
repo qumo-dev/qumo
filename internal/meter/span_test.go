@@ -77,7 +77,7 @@ func TestSpan_KeyFoundLater(t *testing.T) {
 		return "", false
 	}
 	synctest.Test(t, func(t *testing.T) {
-		s := r.StartSpan("/acme/cam", usage.HLSPackageSeconds, key)
+		s := r.StartSpan("/acme/cam", "m", key)
 		s.Resume()
 		time.Sleep(SpanInterval + time.Second) // the first report finds no key
 		known.Store(true)
@@ -90,7 +90,7 @@ func TestSpan_KeyFoundLater(t *testing.T) {
 	require.Len(t, batches, 1)
 	require.Len(t, batches[0], 2)
 	assert.Equal(t, usage.SessionOpen, batches[0][0].Type)
-	assert.Equal(t, map[string]int64{usage.HLSPackageSeconds: 61}, batches[0][1].Metrics, "every second since the span began")
+	assert.Equal(t, map[string]int64{"m": 61}, batches[0][1].Metrics, "every second since the span began")
 }
 
 // A span with no reporter reports nothing and its methods do nothing; one
