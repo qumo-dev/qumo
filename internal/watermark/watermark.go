@@ -1,7 +1,6 @@
 // Package watermark holds the relay's capacity watermarks (MAX_EGRESS_KBPS,
 // MAX_CPU_PERCENT, MAX_MEMORY_PERCENT): how they are read and where they put
-// the relay's thresholds. The relay enforces them (internal/relay) and `qumo
-// doctor` explains them, from this one definition.
+// the relay's thresholds. The relay enforces them (internal/relay).
 //
 // Each is a measured resource, not a count of sessions: what a session costs
 // depends on what it carries, and the resource that runs out decides whether
@@ -30,12 +29,12 @@ const maxPercent = 90
 // FromEnv reads a watermark from key: a whole number, 0 (also when unset)
 // for no limit. Anything else is an error, which stops the relay.
 func FromEnv(key string) (int64, error) {
-	return Parse(key, os.Getenv(key))
+	return parse(key, os.Getenv(key))
 }
 
-// Parse reads value as the watermark key: a whole number, empty or 0 for
+// parse reads value as the watermark key: a whole number, empty or 0 for
 // no limit. A percent watermark is at most maxPercent.
-func Parse(key, value string) (int64, error) {
+func parse(key, value string) (int64, error) {
 	if value == "" {
 		return 0, nil
 	}

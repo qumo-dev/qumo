@@ -1,6 +1,5 @@
 // Package hostmem reads how much of its memory limit the relay's process
-// uses, for the relay's memory watermark (internal/relay) and for `qumo
-// doctor`, which says whether a relay can keep one here. Linux only.
+// uses, for the relay's memory watermark (internal/relay). Linux only.
 //
 // The limit is the one the process is killed at: the memory.max of its
 // cgroup v2 or of an ancestor's, the one nearest to being reached (Nomad,

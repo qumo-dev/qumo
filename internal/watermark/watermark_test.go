@@ -29,7 +29,7 @@ func TestParse(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Parse(EnvMaxEgressKbps, tt.value)
+			got, err := parse(EnvMaxEgressKbps, tt.value)
 
 			if tt.wantErr {
 				require.Error(t, err)
@@ -129,11 +129,11 @@ func TestThresholds_Ordered(t *testing.T) {
 func TestParse_Percent(t *testing.T) {
 	for _, key := range []string{EnvMaxCPUPercent, EnvMaxMemoryPercent} {
 		for _, value := range []string{"", "0", "75", "90"} {
-			_, err := Parse(key, value)
+			_, err := parse(key, value)
 			assert.NoError(t, err, key, value)
 		}
 		for _, value := range []string{"91", "100"} {
-			_, err := Parse(key, value)
+			_, err := parse(key, value)
 			assert.ErrorContains(t, err, key, value)
 		}
 	}

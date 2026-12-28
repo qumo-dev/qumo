@@ -23,7 +23,6 @@ func TestRun(t *testing.T) {
 		"rtsp":       &runRTSPPull,
 		"rtsp-push":  &runRTSP,
 		"playground": &runPlayground,
-		"doctor":     &runDoctor,
 		"loadgen":    &runLoadgen,
 		"update":     &runUpdate,
 	}

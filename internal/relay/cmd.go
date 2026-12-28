@@ -28,7 +28,6 @@ import (
 	"github.com/qumo-dev/qumo/internal/certreload"
 	"github.com/qumo-dev/qumo/internal/cors"
 	"github.com/qumo-dev/qumo/internal/envconfig"
-	"github.com/qumo-dev/qumo/internal/gctune"
 	"github.com/qumo-dev/qumo/internal/hostcpu"
 	"github.com/qumo-dev/qumo/internal/hostmem"
 	"github.com/qumo-dev/qumo/internal/hostnet"
@@ -122,8 +121,6 @@ func Run(args []string) error {
 		return errors.New("MAX_CLIENT_SESSIONS is no longer supported: the relay is full on what it measures; " +
 			"unset it, and set MAX_MEMORY_PERCENT, MAX_CPU_PERCENT or MAX_EGRESS_KBPS")
 	}
-
-	gctune.Apply()
 
 	addr := envconfig.String("RELAY_ADDR", ":4433")
 	certFile := envconfig.String("CERT_FILE", "certs/server.crt")

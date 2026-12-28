@@ -1,6 +1,5 @@
 // Package hostcpu reads how busy the host's CPU is, for the relay's CPU
-// watermark (internal/relay) and for `qumo doctor`, which says whether a
-// relay can keep one here. Linux only.
+// watermark (internal/relay). Linux only.
 package hostcpu
 
 import (
