@@ -1,7 +1,7 @@
 # paramexp → qumo relay fan-out exploration.
 #
-# Sweeps relay-side knobs (group-cache ring size, frame capacity, notify
-# timeout) across fan-out widths, to find the configuration that serves stable
+# Sweeps relay-side knobs (group-cache ring size, frame capacity) across
+# fan-out widths, to find the configuration that serves stable
 # high-performance large fan-out. Each vector runs the real
 # BenchmarkRelayChain_FanoutSweep integration benchmark at the given fan-out K
 # and reports loss / p99 latency / throughput / fairness.
@@ -30,9 +30,6 @@ space:
     - name: frame
       type: discrete
       values: ["1500", "9000"]             # frame buffer bytes (MTU vs jumbo)
-    - name: notify_ms
-      type: discrete
-      values: ["1", "5"]                   # egress NotifyTimeout (default 1ms)
     - name: fanout_k
       type: discrete
       values: ["16", "64"]                 # fan-out width K

@@ -1,5 +1,9 @@
 # Multi-process scaling experiment
 
+> The plan behind [MULTI-PROCESS-FANOUT-SCALING.md](MULTI-PROCESS-FANOUT-SCALING.md),
+> which has the results and conclusions. The shell scripts it proposed were never written:
+> the experiment ran on a Go controller (`bench-multiproc/cmd/benchctl`), since removed.
+
 ## Question
 
 Does running multiple independent qumo relay processes on a single VM
@@ -198,17 +202,7 @@ if not, the bottleneck is truly shared (kernel, NIC, memory bandwidth).
 
 # Implementation
 
-## Files (all in `bench-multiproc/`)
-
-| File | Purpose |
-|------|---------|
-| `run-sweep.sh` | Top-level orchestrator: loops over P and N, calls `run-level.sh` for each cell |
-| `run-level.sh` | Runs one (P, N) cell: starts/waits/stops relays, publishers, subscribers; scrapes /metrics; writes JSONL |
-| `analyze.sh` | Parses results.jsonl into a formatted summary table with efficiency analysis |
-| `gen-cert.sh` | Generates a self-signed ECDSA cert (openssl or Go fallback) for localhost |
-| `results/` | Output directory for per-cell log files and results.jsonl |
-
-## `run-level.sh` workflow
+## Cell workflow
 
 ```
 1. Kill any leftover processes on target ports (fuser -k / netstat)
@@ -249,7 +243,7 @@ CERT_FILE=cert.pem, KEY_FILE=key.pem  # self-signed dev cert
 CA_FILE=peer-ca.crt                # the cell's relay CA
 PEER_CERT_FILE=peers/<name>.crt    # this relay's own peer certificate,
 PEER_KEY_FILE=peers/<name>.key     #   issued by that CA per run
-RELAY_GOGC=800                     # match existing bench config
+GOGC=800                           # match existing bench config
 GROUP_CACHE_SIZE=8                 # default
 --role (unset)                     # flat mode (no hub/edge)
 ```
@@ -378,10 +372,8 @@ Test **P=4 on 16 cores vs P=1 on 8 cores**:
 
 The experiment produces:
 
-1. **`bench-multiproc/run-sweep.sh`** — the orchestrator script
-2. **`bench-multiproc/analyze.sh`** — parses results into a summary table
-3. **Results JSONL** — one record per (P, N, scenario) cell
-4. **Summary table** printed to stdout:
+1. **Results JSONL** — one record per (P, N, scenario) cell
+2. **Summary table** printed to stdout:
 
 ```
 P  scenario  N  connected  loss%  p99(ms)  relayCPU  rss(MB)  goros  sustained  reason
@@ -416,35 +408,6 @@ networking, memory bandwidth), not in Go-runtime cross-talk or GC.
 If independent relays DO scale, but hubbed relays do not, then the hub's
 fan-in/fan-out is the overhead, and the fix is topology-level (distribute
 load at the network layer, not via relay-internal peer routing).
-
----
-
-# Running the experiment
-
-Prerequisites:
-- Linux host (WSL works; bare metal preferred).
-- Go toolchain (for building the `qumo` binary).
-- `taskset`, `curl`, `jq`, `bc` (for parsing/calculations).
-- Enough CPU cores: 8+ recommended; 16+ for the control test.
-
-Steps:
-
-```bash
-# Build the relay + loadgen
-cd /mnt/d/qumo
-go build -o bench-multiproc/qumo .
-
-# Generate self-signed dev cert
-cd bench-multiproc
-cat > gen-cert.sh <<'EOF'
-openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem \
-  -days 365 -nodes -subj "/CN=qumo-relay" 2>/dev/null
-EOF
-bash gen-cert.sh
-
-# Run the full sweep
-bash run-sweep.sh
-```
 
 ---
 
