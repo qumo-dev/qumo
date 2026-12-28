@@ -1,8 +1,7 @@
 # Single-region (asia) qumo cluster on Nomad.
 #
 # Purpose: exercise the static PEERS edge->hub topology (see
-# internal/relay/server.go ConnectPeers) on real Nomad-launched containers,
-# complementing docker-compose.static.yml's plain-Docker-Compose version.
+# internal/relay/server.go ConnectPeers) on real Nomad-launched containers.
 #
 # There is no dynamic peer discovery; edges are pointed at the hubs via
 # a fixed PEERS list, resolved through Docker's embedded DNS

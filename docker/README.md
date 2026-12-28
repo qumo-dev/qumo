@@ -6,8 +6,6 @@ All configuration is driven by **environment variables** — no config YAML file
 Files
 - `Dockerfile` — image build used by CI (GHCR)
 - `docker-compose.yml` — single relay (local build)
-- `docker-compose.external.yml` — single relay (pre-built image)
-- `docker-compose.static.yml` — **full 3-region topology** (hub + edge per region), wired with **static `PEERS`** (no discovery)
 - `docker-compose.nomad.yml` + `nomad/` — **real single-region Nomad cluster** that exercises the static-`PEERS` edge→hub topology on Nomad-launched containers; see [`nomad/README.md`](nomad/README.md)
 - `docker-compose.demo.yml` — **local multi-scenario demo**: relay (MoQ-MoQ echo) + RTMP + RTSP origins up at once, with opt-in ffmpeg test-pattern pushers. Managed via `mage demo:up` / `mage demo:push` / `mage demo:down`
 
@@ -22,19 +20,6 @@ curl http://localhost:4433/health
 
 # Stop
 docker compose -f docker/docker-compose.yml down
-```
-
-Quick start (3-region topology)
-
-```bash
-# Start the full topology: 3 hubs + 3 edges
-docker compose -f docker/docker-compose.static.yml up --build
-
-# Check a relay health
-curl http://localhost:9001/health
-
-# Stop
-docker compose -f docker/docker-compose.static.yml down
 ```
 
 Quick start (demo scenarios)

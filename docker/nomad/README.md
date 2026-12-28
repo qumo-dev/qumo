@@ -1,8 +1,7 @@
 # Nomad PEERS simulation
 
 A real single-region Nomad cluster that exercises the static-`PEERS`
-edge→hub topology on real Nomad-launched containers, complementing the plain
-Docker Compose version in `docker-compose.static.yml`.
+edge→hub topology on real Nomad-launched containers.
 
 ## What this verifies (and what it doesn't)
 
