@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// withWebSocket makes a relay take WebSocket upgrades, as WS_ENABLE does.
+// withWebSocket makes a relay take WebSocket upgrades, as qumo relay does.
 func withWebSocket(s *relay.Server) {
 	s.Config.WebSocket = true
 }

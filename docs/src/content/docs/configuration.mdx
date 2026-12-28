@@ -20,7 +20,6 @@ starting point.
 | `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to open WebTransport and WebSocket sessions, comma-separated; `*` for any, `same-host` for any port on the request's host. Unset: same-origin and clients that send no `Origin`. |
 | `GOAWAY_REDIRECT_URI` | unset | At shutdown, tells clients and peers a successor relay. |
 | `WS_PORT` | `RELAY_ADDR`'s port | TCP port for WebSocket with TLS; `0` for plain HTTP behind a TLS proxy ([WebSocket fallback](/relay/#websocket-fallback)). |
-| `WS_ENABLE` | `1` | `0` takes no WebSocket upgrades. |
 
 ## Peers
 
@@ -52,13 +51,14 @@ last 6 h, since it then refuses every new session ([Health](/observability/#heal
 | `MAX_EGRESS_KBPS` | `0` (no limit) | What the host sends on its line, in kbit/s over 10 s (unknown until the relay has read it for 10 s), at which the relay is full (`qumo_relay_full`), so a control plane that reads it offers the relay last. From 10% above (rounded up) it refuses new client sessions at connect. Peers are never refused. The line is the IPv4 default route's interface (an IPv6-only host can't keep it), so headers, resends and peers count as they fill it, for small audio packets as for video. Set a hub's below an edge's, so a hub busy feeding its edges sends new clients to them. Linux only: elsewhere a relay with it set doesn't start. |
 | `MAX_CPU_PERCENT` | `0` (no limit) | The same for the host's busy CPU over 10 s, at most `90`. It bounds what the line doesn't: many small streams (audio) fill the CPU first. It counts the whole host, steal included, and in a container the machine's CPU, not the container's share. Linux only. |
 | `MAX_MEMORY_PERCENT` | `0` (no limit) | The same for the relay's working set (less the heap Go holds free after a spike, which it reuses and returns only over minutes), in percent of the memory it is killed at (the tightest cgroup v2 `memory.max` over it, else the host's), at most `90`. Past that limit the kernel kills the relay and every session on it; this refuses new ones first. Linux only. |
-| `GROUP_CACHE_SIZE` | `8` | Completed groups kept per track for late subscribers; more absorbs slower starts at the cost of memory per track. |
-| `MAX_GROUP_BYTES` | `67108864` (64 MiB) | A group past it is aborted and its streams reset (`qumo_relay_groups_aborted_total{reason="limit"}`). Each frame counts at least `FRAME_CAPACITY`. |
-| `FRAME_CAPACITY` | `1500` | Frame buffer size in bytes, about one MTU. |
-| `RELAY_UDP_RCVBUF` | `262144` | `SO_RCVBUF` of the QUIC socket. Raise past about 15,000 sessions arriving in bursts; `0` keeps the OS default. |
 | `RELAY_GOGC` | unset (Go's 100) | GC target. A fan-out relay's goroutine stacks dominate its memory, so GC CPU grows with sessions: `600` to `1600` reached 18,000–20,000 sessions on an 8-core host. `GOGC` wins if set. Don't use `GOMEMLIMIT`: it forces constant GC. |
 
 `qumo doctor` shows what these resolve to ([Monitoring a relay](/observability/#qumo-doctor)).
+
+Fixed, not configured: each track keeps its last 8 completed groups for late subscribers; a
+group past 64 MiB is aborted and its streams reset
+(`qumo_relay_groups_aborted_total{reason="limit"}`), each frame counting at least 1500 bytes;
+and the QUIC socket's `SO_RCVBUF` is 256 KiB (Linux caps it at `net.core.rmem_max`).
 
 The relay has no session-count limit: what a session costs depends on what it carries, so the
 watermarks are the resources that run out. `MAX_CLIENT_SESSIONS`, the earlier cap, is no longer
@@ -107,3 +107,4 @@ streams a peer may open is deliberately not a setting: the relay relies on it as
 | Variable | Default | Notes |
 |---|---|---|
 | `RELAY_PPROF` | unset | Any non-empty value, `0` included, serves `/debug/pprof/` ([pprof](/observability/#pprof)). |
+
