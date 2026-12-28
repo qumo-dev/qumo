@@ -235,32 +235,32 @@ func TestRTSPServer_Authorize(t *testing.T) {
 // credential in order.
 func TestRTSPServer_OptIns(t *testing.T) {
 	authorize := &fakePublishAuthorizer{answer: func(ask publishAsk) (Permission, error) {
-		if ask.path == "/.abr/live/cam" && ask.credential != "abr" {
+		if ask.path == "/.hls/live/cam" && ask.credential != "hls" {
 			return Permission{}, errors.New("no grant")
 		}
 		return Permission{}, nil
 	}}
 	mux := moqt.NewTrackMux(0)
-	addr := serveRTSP(t, RTSPConfig{TrackMux: mux, Authorize: authorize.authorize, OptIns: []token.OptIn{token.OptInABR}})
+	addr := serveRTSP(t, RTSPConfig{TrackMux: mux, Authorize: authorize.authorize, OptIns: []token.OptIn{token.OptInHLS}})
 	rc := dialRTSP(t, addr)
 
-	require.Equal(t, rtsp.StatusOK, doRequest(t, rc, announceRequest(t, addr, "/live/cam?jwt=tok&jwt=abr", 1)).StatusCode)
+	require.Equal(t, rtsp.StatusOK, doRequest(t, rc, announceRequest(t, addr, "/live/cam?jwt=tok&jwt=hls", 1)).StatusCode)
 
 	assert.Equal(t, []publishAsk{
 		{credential: "tok", path: "/live/cam"},
-		{credential: "tok", path: "/.abr/live/cam"},
-		{credential: "abr", path: "/.abr/live/cam"},
+		{credential: "tok", path: "/.hls/live/cam"},
+		{credential: "hls", path: "/.hls/live/cam"},
 	}, authorize.questions())
-	assert.Eventually(t, func() bool { return published(mux, "/.abr/live/cam") }, 3*time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool { return published(mux, "/.hls/live/cam") }, 3*time.Second, 10*time.Millisecond)
 }
 
 // TestRTSPServer_RefusesOptInPaths verifies an ANNOUNCE can't name an
 // opt-in's path itself.
 func TestRTSPServer_RefusesOptInPaths(t *testing.T) {
-	addr := startRTSPServer(t, nil, token.OptInABR)
+	addr := startRTSPServer(t, nil, token.OptInHLS)
 	rc := dialRTSP(t, addr)
 
-	assert.Equal(t, rtsp.StatusBadRequest, doRequest(t, rc, announceRequest(t, addr, "/.abr/live/cam", 1)).StatusCode)
+	assert.Equal(t, rtsp.StatusBadRequest, doRequest(t, rc, announceRequest(t, addr, "/.hls/live/cam", 1)).StatusCode)
 }
 
 // TestRTSPServer_Authorize_CutsAtLapse verifies a push is cut when its

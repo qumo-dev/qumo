@@ -22,8 +22,8 @@ with it; on a terminal it asks before writing, and `-yes` skips the question.
 - **`-prefix /acme/app/`** confines the key to a directory: every token it signs must be
   rooted at or beneath it, so one tenant's key grants nothing of another's. Unset, the key
   covers everything.
-- **`-opt-ins hls,abr`** lets a confined key also sign for its prefix's mirror under `/.hls/`
-  and `/.abr/`, the opt-ins of [HLS](/hls/#opting-in-with-auth-on) and [ABR](/abr/#opting-in).
+- **`-opt-ins hls`** lets a confined key also sign for its prefix's mirror under `/.hls/`,
+  the opt-in of [HLS](/hls/#opting-in-with-auth-on).
 - `-out` and `-keys` choose the two files' paths.
 
 ## 2. Give the relay the key set
@@ -57,7 +57,7 @@ Besides the standard JWK members, the relay reads four on each key:
 ```
 
 - **`prefix`** and **`optIns`** are what `-prefix` and `-opt-ins` wrote. A control plane that
-  sells HLS or ABR adds the opt-in while the tenant pays and removes it when it stops; the
+  sells HLS adds the opt-in while the tenant pays and removes it when it stops; the
   relay refuses new opt-in tokens within 30 s and ends those on air at the next check.
 - **`tenant`** names who the key belongs to, such as the organization that registered it.
   A full relay shares itself between tenants ([Capacity](/configuration/#capacity)), so an
@@ -141,7 +141,7 @@ across any number of short-lived tokens without reconnecting.
 - **The key set ends sessions**: a key that leaves the set ends every session it admitted at
   the next re-check.
 - **A long-lived publisher renews**: it presents a fresh token before the one in force
-  expires. qumo's funnel, HLS egress, ABR transcoder and ingest commands do this themselves
+  expires. qumo's funnel, HLS egress and ingest commands do this themselves
   when given a signing key (`RELAY_SIGNING_KEY`); a token fixed in their `RELAY_URL` grants
   for its hour alone.
 - **CAT's `moqt-reval` is refused**: the relay takes fresh tokens on the Auth Stream instead.

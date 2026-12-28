@@ -64,15 +64,15 @@ func TestVerify_Grant(t *testing.T) {
 			claims: map[string]any{"root": "/.hls/acme/app/room/42/", "publish": []string{"/cam"}},
 			want:   Grant{Root: "/.hls/acme/app/room/42/", Publish: []string{"/cam"}},
 		},
-		// But not its ABR opt-in, which its key set entry does not list.
-		"the key's prefix, beneath /.abr/": {
-			prefix: "/acme/app/", claims: map[string]any{"root": "/.abr/acme/app/room/42/", "publish": []string{"/cam"}},
+		// But not while its key set entry does not list it.
+		"the key's prefix under /.hls/, not listed": {
+			prefix: "/acme/app/", claims: map[string]any{"root": "/.hls/acme/app/room/42/", "publish": []string{"/cam"}},
 			wantErr: ErrForbidden, reason: "prefix",
 		},
-		"a key confined beneath /.abr/": {
-			prefix: "/.abr/acme/app/",
-			claims: map[string]any{"root": "/.abr/acme/app/room/42/", "publish": []string{"/cam"}},
-			want:   Grant{Root: "/.abr/acme/app/room/42/", Publish: []string{"/cam"}},
+		"a key confined beneath /.hls/": {
+			prefix: "/.hls/acme/app/",
+			claims: map[string]any{"root": "/.hls/acme/app/room/42/", "publish": []string{"/cam"}},
+			want:   Grant{Root: "/.hls/acme/app/room/42/", Publish: []string{"/cam"}},
 		},
 		"another tenant's /.hls/ mirror": {
 			prefix: "/acme/app/", claims: map[string]any{"root": "/.hls/other/app/", "publish": []string{"/"}},
@@ -248,7 +248,7 @@ func TestSign_Refusals(t *testing.T) {
 		"a root above the HLS mirror":     {grant: Grant{Root: "/.hls/acme/", Publish: []string{"/app/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"a root beside the HLS mirror":    {grant: Grant{Root: "/.hls/acme/apple/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"a root in another opt-in":        {grant: Grant{Root: "/.other/acme/app/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
-		"another tenant's ABR opt-in":     {grant: Grant{Root: "/.abr/other/app/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
+		"another tenant's HLS opt-in":     {grant: Grant{Root: "/.hls/other/app/", Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrForbidden, wantErrText: "outside"},
 		"patterns without a root":         {grant: Grant{Publish: []string{"/"}}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: "without a root"},
 		"a bare root":                     {grant: Grant{Root: "acme/app"}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: "directory"},
 		"a dot-dot root":                  {grant: Grant{Root: "/acme/app/../x/"}, ttl: time.Minute, wantErr: ErrInvalid, wantErrText: ".."},
@@ -351,7 +351,6 @@ func TestGrant_Patterns(t *testing.T) {
 func TestVerify_OptIns(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	hls := map[string]any{"root": "/.hls/acme/room/", "publish": []string{"/cam"}}
-	abr := map[string]any{"root": "/.abr/acme/room/", "publish": []string{"/cam"}}
 	own := map[string]any{"root": "/acme/room/", "publish": []string{"/cam"}}
 	tests := map[string]struct {
 		optIns []OptIn
@@ -360,11 +359,7 @@ func TestVerify_OptIns(t *testing.T) {
 	}{
 		"none listed holds no HLS":            {optIns: nil, claims: hls, ok: false},
 		"HLS paid for":                        {optIns: []OptIn{OptInHLS}, claims: hls, ok: true},
-		"none listed does not hold ABR":       {optIns: nil, claims: abr, ok: false},
-		"ABR paid for":                        {optIns: []OptIn{OptInHLS, OptInABR}, claims: abr, ok: true},
-		"ABR alone holds no HLS":              {optIns: []OptIn{OptInABR}, claims: hls, ok: false},
 		"an empty list holds no HLS":          {optIns: []OptIn{}, claims: hls, ok: false},
-		"an empty list holds no ABR":          {optIns: []OptIn{}, claims: abr, ok: false},
 		"the key's own prefix, whatever held": {optIns: []OptIn{}, claims: own, ok: true},
 	}
 	for name, tt := range tests {

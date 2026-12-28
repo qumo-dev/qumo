@@ -29,7 +29,7 @@ type RTMPConfig struct {
 
 	// OptIns are the egresses each stream is opted into, on the publisher's
 	// behalf, when one of its credentials may publish the opt-in (Authorize
-	// is asked for the opt-in's path, such as /.abr/live/cam): a publisher
+	// is asked for the opt-in's path, such as /.hls/live/cam): a publisher
 	// presents a second ?jwt= for it. Nil opts none in.
 	OptIns []token.OptIn
 

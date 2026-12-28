@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: `qumo abr` is gone (`internal/abr`, `token.OptInABR`, `token.ABRDirectory`).** Nothing ran it. The `abr` opt-in went with it: `qumo auth keygen -opt-ins` and `INGEST_OPT_IN` take `hls` alone, the playground's publish board no longer offers ABR, and a key set whose `optIns` lists `"abr"` is refused, so remove the member before upgrading a relay that loads one. The playground still plays a broadcast whose video tracks share an alternate group adaptively.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.

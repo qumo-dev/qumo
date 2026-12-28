@@ -42,9 +42,9 @@ They report the same session records, with their own `run`:
 - **[Ingest](/ingest/#usage)** (`qumo rtmp`, `rtsp-push`): each pushed stream, under the key of
   the publisher's token, with `ingest.media_bytes`. The relay sees the ingest's own session,
   under the ingest's key, so bill the stream from the ingest's record.
-- **[HLS](/hls/#usage-reports)** and **[ABR](/abr/#usage-reports)**: each broadcast served,
-  with `hls.package_seconds` or `abr.transcode_seconds` and its `broadcast`, under the key
-  that holds the broadcast's opt-in. Two egresses serving one broadcast both report it.
+- **[HLS](/hls/#usage-reports)**: each broadcast served, with `hls.package_seconds` and its
+  `broadcast`, under the key that holds the broadcast's opt-in. Two egresses serving one
+  broadcast both report it.
 
 **Every record names its server's `run`.** A receiver checking with an older
 `usage.Record.Validate` refuses records that carry it, so update the receiver before the

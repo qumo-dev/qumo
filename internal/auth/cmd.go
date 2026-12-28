@@ -82,7 +82,7 @@ func prefixLabel(prefix string, optIns []token.OptIn) string {
 func runKeygen(args []string, out, info io.Writer, in io.Reader) error {
 	fs := flag.NewFlagSet("qumo auth keygen", flag.ContinueOnError)
 	prefix := fs.String("prefix", "/", "confine the key to this directory (e.g. /acme/app/) and its mirrors beneath the opt-ins it holds (/.hls/acme/app/); / for none")
-	optIns := fs.String("opt-ins", "", "the opt-ins the key signs for, comma-separated (hls, abr), written to the key set as \"optIns\" (a control plane sets them as its tenant pays); none by default")
+	optIns := fs.String("opt-ins", "", "the opt-ins the key signs for, comma-separated (hls), written to the key set as \"optIns\" (a control plane sets them as its tenant pays); none by default")
 	privPath := fs.String("out", "signing-key.jwk", "where to write the private signing key (keep it on the app's server)")
 	pubPath := fs.String("keys", "keys.json", "where to write the public key set (QUMO_AUTH_KEYS)")
 	yes := fs.Bool("yes", false, "confirm without asking, as a piped run does")

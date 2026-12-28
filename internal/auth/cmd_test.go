@@ -186,10 +186,10 @@ func TestRunKeygen_SaysWhatTheKeyGrants(t *testing.T) {
 			wantOptIns: []token.OptIn{token.OptInHLS},
 		},
 		"none": {want: []string{"any root (no prefix)", "-root / -publish /demo"}},
-		"ABR paid for": {
-			prefix: "acme/app", args: []string{"-opt-ins", "abr, hls"},
-			want:       []string{"a root at or beneath /acme/app/ or its opt-ins /.hls/acme/app/, /.abr/acme/app/"},
-			wantOptIns: []token.OptIn{token.OptInHLS, token.OptInABR},
+		"HLS, spaced and twice": {
+			prefix: "acme/app", args: []string{"-opt-ins", "hls, hls"},
+			want:       []string{"a root at or beneath /acme/app/ or its opt-ins /.hls/acme/app/"},
+			wantOptIns: []token.OptIn{token.OptInHLS},
 		},
 		"an empty list": {
 			prefix: "acme/app", args: []string{"-opt-ins", ""},

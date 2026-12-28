@@ -70,9 +70,9 @@ type Config struct {
 	SigningKeyFile string
 	Publish        string
 	// OptIns are the opt-ins the publisher announces beside its broadcasts
-	// (see package optin), such as /.abr/room/cam beside /room/cam. With
+	// (see package optin), such as /.hls/room/cam beside /room/cam. With
 	// SigningKeyFile, each session presents a ticket granting publishing
-	// beneath Publish's mirror beneath each one's directory (/.abr/room/), and
+	// beneath Publish's mirror beneath each one's directory (/.hls/room/), and
 	// keeps it in force; the relay grants it when the key's entry in its key
 	// set holds the opt-in. Without one, the credential in URL must grant
 	// them.

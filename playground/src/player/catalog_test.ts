@@ -88,7 +88,7 @@ Deno.test("readCatalogs returns the error the track ended with", async () => {
 	assertEquals(err, track.ended);
 });
 
-// An MSF catalog payload as qumo abr publishes one: the source video and two
+// An MSF catalog payload of an ABR broadcast: the source video and two
 // renditions in alternate group 1, and audio outside it.
 function abrCatalog(extra: Record<string, unknown>[] = []): Uint8Array {
 	const video = (name: string, height: number, bitrate?: number) => ({

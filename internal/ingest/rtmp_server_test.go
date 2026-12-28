@@ -110,19 +110,19 @@ func TestRTMPServer_Authorize_CutsAtLapse(t *testing.T) {
 // second ?jwt= on the stream key, which the broadcast's own does not grant.
 func TestRTMPServer_OptIns(t *testing.T) {
 	errNoGrant := errors.New("no grant")
-	// tok publishes the broadcast; abr publishes its ABR opt-in alone.
+	// tok publishes the broadcast; hls publishes its HLS opt-in alone.
 	grants := map[publishAsk]bool{
 		{credential: "tok", path: "/live/cam"}:      true,
-		{credential: "abr", path: "/.abr/live/cam"}: true,
+		{credential: "hls", path: "/.hls/live/cam"}: true,
 	}
 	tests := map[string]struct {
 		authorize bool
 		streamKey string
-		wantABR   bool
+		wantOptIn bool
 	}{
-		"a second credential that may publish the opt-in": {authorize: true, streamKey: "cam?jwt=tok&jwt=abr", wantABR: true},
+		"a second credential that may publish the opt-in": {authorize: true, streamKey: "cam?jwt=tok&jwt=hls", wantOptIn: true},
 		"the broadcast's credential alone":                {authorize: true, streamKey: "cam?jwt=tok"},
-		"auth off opts every stream in":                   {streamKey: "cam", wantABR: true},
+		"auth off opts every stream in":                   {streamKey: "cam", wantOptIn: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -136,17 +136,16 @@ func TestRTMPServer_OptIns(t *testing.T) {
 				}}
 				authorize = fake.authorize
 			}
-			mux, addr := startRTMPServer(t, authorize, token.OptInABR)
+			mux, addr := startRTMPServer(t, authorize, token.OptInHLS)
 
 			publishRTMP(t, addr, "live", tt.streamKey)
 
 			require.Eventually(t, func() bool { return published(mux, "/live/cam") }, 3*time.Second, 10*time.Millisecond)
-			if tt.wantABR {
-				assert.Eventually(t, func() bool { return published(mux, "/.abr/live/cam") }, 3*time.Second, 10*time.Millisecond)
+			if tt.wantOptIn {
+				assert.Eventually(t, func() bool { return published(mux, "/.hls/live/cam") }, 3*time.Second, 10*time.Millisecond)
 			} else {
-				assert.Never(t, func() bool { return published(mux, "/.abr/live/cam") }, 300*time.Millisecond, 50*time.Millisecond)
+				assert.Never(t, func() bool { return published(mux, "/.hls/live/cam") }, 300*time.Millisecond, 50*time.Millisecond)
 			}
-			assert.False(t, published(mux, "/.hls/live/cam"), "an egress the server does not offer")
 		})
 	}
 }
@@ -154,9 +153,9 @@ func TestRTMPServer_OptIns(t *testing.T) {
 // TestRTMPServer_RefusesOptInPaths verifies a push can't name an opt-in's
 // path itself: the server announces opt-ins there.
 func TestRTMPServer_RefusesOptInPaths(t *testing.T) {
-	mux, addr := startRTMPServer(t, nil, token.OptInABR)
+	mux, addr := startRTMPServer(t, nil, token.OptInHLS)
 
-	publishRTMP(t, addr, ".abr", "live/cam")
+	publishRTMP(t, addr, ".hls", "live/cam")
 
-	assert.Never(t, func() bool { return published(mux, "/.abr/live/cam") }, 300*time.Millisecond, 50*time.Millisecond)
+	assert.Never(t, func() bool { return published(mux, "/.hls/live/cam") }, 300*time.Millisecond, 50*time.Millisecond)
 }

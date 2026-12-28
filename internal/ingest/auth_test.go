@@ -26,7 +26,7 @@ func TestRTMPTarget(t *testing.T) {
 		"on the stream key":               {app: "live", streamKey: "cam?jwt=k", wantPath: "/live/cam", wantCredentials: []string{"k"}},
 		"on the app":                      {app: "live?jwt=a", streamKey: "cam", wantPath: "/live/cam", wantCredentials: []string{"a"}},
 		"on both, the stream key's first": {app: "live?jwt=a", streamKey: "cam?jwt=k", wantPath: "/live/cam", wantCredentials: []string{"k", "a"}},
-		"several, in order":               {app: "live", streamKey: "cam?jwt=k&jwt=abr", wantPath: "/live/cam", wantCredentials: []string{"k", "abr"}},
+		"several, in order":               {app: "live", streamKey: "cam?jwt=k&jwt=hls", wantPath: "/live/cam", wantCredentials: []string{"k", "hls"}},
 		"beside other parameters":         {app: "live", streamKey: "cam?x=1&jwt=k", wantPath: "/live/cam", wantCredentials: []string{"k"}},
 		"a query that doesn't parse":      {app: "live", streamKey: "cam?jwt=%zz", wantPath: "/live/cam"},
 		"an empty stream key":             {app: "live", streamKey: "", wantPath: "/live/"},
@@ -46,11 +46,10 @@ func TestRTMPTarget(t *testing.T) {
 func TestCheckPushPath(t *testing.T) {
 	for path, opt := range map[moqt.BroadcastPath]bool{
 		"/live/cam":      false,
-		"/.abr/live/cam": true,
 		"/.hls/live/cam": true,
 		"/.hlsx/cam":     false,
 		// Beneath the directory, though it names no broadcast.
-		"/.abr/live/../cam": true,
+		"/.hls/live/../cam": true,
 	} {
 		err := checkPushPath(path)
 		if opt {
@@ -158,9 +157,9 @@ func TestPublishAuthorizer(t *testing.T) {
 		},
 		"auth off, beneath RELAY_PUBLISH": {beneath: "/live/", path: "/live/cam"},
 		"auth off, outside RELAY_PUBLISH": {beneath: "/live/", path: "/other/cam", wantErr: errOutsidePublish},
-		// Cleaned, /.abr/other/../live/cam would pass RELAY_PUBLISH as
-		// /live/cam, while the relay grants and routes it beneath /.abr/other/.
-		"auth off, an opt-in with a .. segment": {beneath: "/live/", path: "/.abr/other/../live/cam", wantErr: errOptInNamesNone},
+		// Cleaned, /.hls/other/../live/cam would pass RELAY_PUBLISH as
+		// /live/cam, while the relay grants and routes it beneath /.hls/other/.
+		"auth off, an opt-in with a .. segment": {beneath: "/live/", path: "/.hls/other/../live/cam", wantErr: errOptInNamesNone},
 		"outside RELAY_PUBLISH, before the credential": {
 			verifier: v, beneath: "/other/", credential: sign(key, publishLive), path: "/live/cam", wantErr: errOutsidePublish,
 		},
@@ -197,7 +196,7 @@ func TestPublishAuthorizer(t *testing.T) {
 // TestPublishAuthorizer_OptIn verifies an opt-in's path is checked as its
 // broadcast's against RELAY_PUBLISH, and granted only to a token whose key
 // holds the opt-in in the key set, as a control plane sells it: a tenant's
-// key whose entry lists "abr" signs for /.abr/live/, one without does not.
+// key whose entry lists "hls" signs for /.hls/live/, one without does not.
 func TestPublishAuthorizer_OptIn(t *testing.T) {
 	newVerifier := func(optIns ...token.OptIn) (*auth.Verifier, token.SigningKey) {
 		key, err := token.GenerateKey("/live/")
@@ -212,9 +211,9 @@ func TestPublishAuthorizer_OptIn(t *testing.T) {
 		require.NoError(t, err)
 		return v, key
 	}
-	paid, paidKey := newVerifier(token.OptInABR)
+	paid, paidKey := newVerifier(token.OptInHLS)
 	unpaid, unpaidKey := newVerifier()
-	optInGrant := token.Grant{Root: "/.abr/live/", Publish: []string{"/cam"}}
+	optInGrant := token.Grant{Root: "/.hls/live/", Publish: []string{"/cam"}}
 	sign := func(k token.SigningKey) string {
 		credential, err := token.Sign(k, optInGrant, time.Minute)
 		require.NoError(t, err)
@@ -222,21 +221,21 @@ func TestPublishAuthorizer_OptIn(t *testing.T) {
 	}
 
 	t.Run("a key that holds the opt-in", func(t *testing.T) {
-		granted, err := publishAuthorizer(paid, "/live/")(sign(paidKey), "/.abr/live/cam")
+		granted, err := publishAuthorizer(paid, "/live/")(sign(paidKey), "/.hls/live/cam")
 		require.NoError(t, err)
 		assert.WithinDuration(t, time.Now().Add(time.Minute), granted.Lapses, 5*time.Second)
 		assert.Equal(t, paidKey.ID, granted.KeyID)
 	})
 	t.Run("a key that does not", func(t *testing.T) {
-		_, err := publishAuthorizer(unpaid, "/live/")(sign(unpaidKey), "/.abr/live/cam")
+		_, err := publishAuthorizer(unpaid, "/live/")(sign(unpaidKey), "/.hls/live/cam")
 		assert.Error(t, err)
 	})
 	t.Run("auth off: beneath RELAY_PUBLISH as its broadcast", func(t *testing.T) {
-		_, err := publishAuthorizer(nil, "/live/")("", "/.abr/live/cam")
+		_, err := publishAuthorizer(nil, "/live/")("", "/.hls/live/cam")
 		assert.NoError(t, err)
 	})
 	t.Run("auth off: its broadcast outside RELAY_PUBLISH", func(t *testing.T) {
-		_, err := publishAuthorizer(nil, "/live/")("", "/.abr/other/cam")
+		_, err := publishAuthorizer(nil, "/live/")("", "/.hls/other/cam")
 		assert.ErrorIs(t, err, errOutsidePublish)
 	})
 }
@@ -281,9 +280,9 @@ func TestOptIn_RequiresSameKey(t *testing.T) {
 			require.NoError(t, err)
 			defer sess.Close()
 
-			optIn(sess, authorize, tt.credentials, []token.OptIn{token.OptInABR}, tt.streamKeyID)
+			optIn(sess, authorize, tt.credentials, []token.OptIn{token.OptInHLS}, tt.streamKeyID)
 
-			ann, _ := mux.TrackHandler("/.abr/live/cam")
+			ann, _ := mux.TrackHandler("/.hls/live/cam")
 			if tt.wantOptedIn {
 				assert.NotNil(t, ann)
 			} else {

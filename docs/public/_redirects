@@ -34,8 +34,6 @@
 /docs/cli/rtsp-push/ /ingest/#rtsp-push 301
 /docs/cli/hls /hls/ 301
 /docs/cli/hls/ /hls/ 301
-/docs/cli/abr /abr/ 301
-/docs/cli/abr/ /abr/ 301
 /docs/cli/funnel /funnel/ 301
 /docs/cli/funnel/ /funnel/ 301
 /docs/cli/dns /dns/ 301

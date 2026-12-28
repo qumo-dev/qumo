@@ -31,7 +31,7 @@ import (
 //	args[0]           RTSP source URL (rtsp://[user:pass@]host/path)
 //	args[1] (opt)     broadcast path (default /live/camera)
 //	RTSP_SERVE_ADDR   MoQT listen address for subscribers to dial directly (default :4433 without RELAY_URL, none with it)
-//	INGEST_OPT_IN     the egresses (hls, abr) the broadcast is opted into, comma-separated (default none)
+//	INGEST_OPT_IN     the egresses (hls) the broadcast is opted into, comma-separated (default none)
 //	RELAY_URL, RELAY_SIGNING_KEY, RELAY_PUBLISH, RELAY_CA_FILE, RELAY_TLS_INSECURE
 //	                  the relay to publish through (upstream.FromEnv lists them)
 //	CERT_FILE         TLS certificate (default certs/server.crt)

@@ -762,8 +762,8 @@ func TestVerifier_OptInKey(t *testing.T) {
 	again := genKey(t, "acme/room") // the room's key while it is replaced
 	keys := []token.Key{tenant.Public(), room.Public(), plain.Public(), other.Public(), again.Public()}
 	for i := range keys {
-		if keys[i].ID != plain.ID {
-			keys[i].OptIns = []token.OptIn{token.OptInABR}
+		if keys[i].ID != plain.ID && keys[i].ID != other.ID {
+			keys[i].OptIns = []token.OptIn{token.OptInHLS}
 		}
 	}
 	raw, err := token.MarshalKeySet(keys...)
@@ -779,10 +779,10 @@ func TestVerifier_OptInKey(t *testing.T) {
 		want      string
 		wantOK    bool
 	}{
-		"the tenant's key":                  {broadcast: "/acme/live/cam", optIn: token.OptInABR, want: tenant.ID, wantOK: true},
-		"the longer prefix, then lower kid": {broadcast: "/acme/room/cam", optIn: token.OptInABR, want: min(room.ID, again.ID), wantOK: true},
-		"no key holds the opt-in":           {broadcast: "/acme/live/cam", optIn: token.OptInHLS},
-		"beneath no key":                    {broadcast: "/gamma/cam", optIn: token.OptInABR},
+		"the tenant's key":                  {broadcast: "/acme/live/cam", optIn: token.OptInHLS, want: tenant.ID, wantOK: true},
+		"the longer prefix, then lower kid": {broadcast: "/acme/room/cam", optIn: token.OptInHLS, want: min(room.ID, again.ID), wantOK: true},
+		"no key holds the opt-in":           {broadcast: "/beta/live/cam", optIn: token.OptInHLS},
+		"beneath no key":                    {broadcast: "/gamma/cam", optIn: token.OptInHLS},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -798,7 +798,7 @@ func TestVerifier_OptInKey(t *testing.T) {
 func TestVerifier_OptInKey_NotLoaded(t *testing.T) {
 	v := &Verifier{now: time.Now}
 
-	kid, ok := v.OptInKey("/acme/live/cam", token.OptInABR)
+	kid, ok := v.OptInKey("/acme/live/cam", token.OptInHLS)
 
 	assert.False(t, ok)
 	assert.Empty(t, kid)

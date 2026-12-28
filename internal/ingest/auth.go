@@ -20,7 +20,7 @@ import (
 // and returns the permission it grants. An error refuses the stream.
 //
 // A stream's opt-ins (see [optIn]) are asked for as well, with path the
-// opt-in's, such as /.abr/live/cam for /live/cam.
+// opt-in's, such as /.hls/live/cam for /live/cam.
 type PublishAuthorizer func(credential string, path moqt.BroadcastPath) (Permission, error)
 
 // A Permission is what a PublishAuthorizer grants a push.
@@ -58,7 +58,7 @@ func rtmpTarget(app, streamKey string) (moqt.BroadcastPath, []string) {
 }
 
 // errOptInPath refuses a push to a path beneath an opt-in directory, such as
-// /.abr/live/cam: the server announces opt-ins there on publishers' behalf,
+// /.hls/live/cam: the server announces opt-ins there on publishers' behalf,
 // and media there would answer an egress that expects a redirect.
 var errOptInPath = errors.New("the path lies beneath an opt-in directory, where the server opts streams in: push to the broadcast's own path")
 

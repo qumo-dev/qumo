@@ -22,8 +22,8 @@ type Key struct {
 	Public ed25519.PublicKey
 	// Prefix is the directory, in MoQ's form ("/acme/"), every root a token
 	// signed by this key may grant lies at or beneath, or at or beneath its
-	// mirror under the directory of an opt-in the key holds ("/.hls/acme/",
-	// "/.abr/acme/"; see OptIns). "/" leaves the key unconstrained.
+	// mirror under the directory of an opt-in the key holds ("/.hls/acme/";
+	// see OptIns). "/" leaves the key unconstrained.
 	Prefix string
 	// OptIns lists the opt-ins the key signs for: the key set's "optIns"
 	// member, which a control plane sets as its tenant pays for an egress.
