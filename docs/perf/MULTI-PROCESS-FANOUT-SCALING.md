@@ -523,24 +523,15 @@ P=8 X=2000:  Total=2250 (14.0%)  ← randomized ports (genuine ceiling)
 
 ## 10. Appendix: Benchmark Infrastructure
 
-### 10.1 Controller architecture
+### 10.1 Controller
 
-```
-bench-multiproc/
-  cmd/benchctl/main.go       — CLI entry point (run, sweep, validate subcommands)
-  controller/
-    config.go                — Config, flags, RandomizePorts
-    orchestrate.go           — RunOneCell orchestration, pass/fail, summary
-    subprocess.go            — startRelay, stopRelay, killPortProcesses, metrics scraping
-    subscriber.go            — SubscribeGroupSubprocess, PublishSubprocess
-    subscriber_summary.go    — SubResult, EdgeSummary, CellSummary, scaling efficiency
-  DESIGN_PRINCIPLES.md       — Benchmark design rules
-```
+The controller (`bench-multiproc/cmd/benchctl` and `bench-multiproc/controller`) was removed
+once these results were in; it is in git history. Only its latency probe,
+`bench-multiproc/tools/latency-probe`, remains.
 
 ### 10.2 Benchmark design principles
 
-The benchmark follows five design principles (documented fully in
-`bench-multiproc/DESIGN_PRINCIPLES.md`):
+The benchmark followed five design principles:
 
 1. **Client–server process isolation** — all relays, publishers, and
    subscribers run in separate OS processes. No Go runtime is shared.

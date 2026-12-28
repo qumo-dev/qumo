@@ -56,22 +56,11 @@ linters:
       - linters: [gosec]
         path: "tools/capacity/"
         text: "G304"
-      # False positive: the multi-relay benchmark controller launches the
-      # `qumo` binary (operator-supplied --qumo path) with args and reads
-      # certs/results from operator-supplied dirs — not external input.
-      # Mirrors the tools/capacity exclusion above.
+      # False positive: the latency probe appends to results.jsonl in the
+      # operator-supplied --results dir, not external input.
       - linters: [gosec]
-        path: "bench-multiproc/"
-        text: "G204"
-      - linters: [gosec]
-        path: "bench-multiproc/"
+        path: "bench-multiproc/tools/latency-probe/"
         text: "G304"
-      # False positive: math/rand is used only to pick a random sweep port
-      # base to avoid TIME_WAIT collisions — non-security, crypto-strength
-      # randomness is unnecessary.
-      - linters: [gosec]
-        path: "bench-multiproc/"
-        text: "G404"
       # InsecureSkipVerify is intentional: the latency probe's --insecure flag
       # is an explicit dev escape hatch for a self-signed relay, mirroring the
       # internal/.* G402 exclusion for the other client tools.

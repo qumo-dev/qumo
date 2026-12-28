@@ -19,7 +19,6 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 
 export RELAY_RING="${PARAM_RING:-8}"
 export RELAY_FRAME="${PARAM_FRAME:-1500}"
-export RELAY_NOTIFY_TIMEOUT_MS="${PARAM_NOTIFY_MS:-1}"
 K="${PARAM_FANOUT_K:-16}"
 
 # BENCH_RESULTS_DIR must be absolute: `go test` runs the binary in the package dir.

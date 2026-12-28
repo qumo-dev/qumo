@@ -7,7 +7,7 @@ name: Relay Bench (nightly + on-demand)
 # headline + decision summary + inline plots); uploads them as an artifact.
 #
 # A second job, `paramexp`, runs a Bayesian-optimization sweep of the relay's
-# tuning knobs (ring size / frame / notify-timeout × fan-out) — the scientific
+# tuning knobs (ring size / frame × fan-out) — the scientific
 # landscape exploration. Each vector runs the same integration fan-out bench
 # via tools/paramexp/example/relay/bench.sh; the GP + analysis produce a report
 # (knees, importance, interactions, stability, suggested-next).
@@ -196,7 +196,7 @@ jobs:
             results/
           if-no-files-found: warn
 
-  # Bayesian-optimization sweep of relay tuning knobs (ring/frame/notify × K).
+  # Bayesian-optimization sweep of relay tuning knobs (ring/frame × K).
   # Independent of `full` (runs in parallel); each vector shells out to the same
   # integration fan-out bench, so it needs the same UDP/FD headroom.
   paramexp:

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The multi-process benchmark controller (`bench-multiproc/cmd/benchctl`, `bench-multiproc/controller`).** No workflow or magefile ran it; its results stay in `docs/perf/MULTI-PROCESS-FANOUT-SCALING.md`. Its latency probe (`bench-multiproc/tools/latency-probe`) stays, since outside tooling builds it. `tools/paramexp`'s relay example no longer sweeps `notify_ms`: `RELAY_NOTIFY_TIMEOUT_MS` has been read by nothing since the egress poll timer went.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.
