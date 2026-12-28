@@ -254,7 +254,7 @@ func TestLoadKeySet_MissingFile(t *testing.T) {
 // Holds is what the relay re-checks a live session's tickets with, so it
 // must agree with Verify: the key's prefix and its mirrors beneath the
 // opt-ins it holds, at a "/" boundary, and nothing else. Every key here holds
-// HLS, and none ABR.
+// HLS.
 func TestKey_Holds(t *testing.T) {
 	tests := map[string]struct {
 		prefix string
@@ -273,12 +273,9 @@ func TestKey_Holds(t *testing.T) {
 		"above the mirror":                {prefix: "/acme/", root: "/.hls/", want: false},
 		"another tenant's mirror":         {prefix: "/acme/", root: "/.hls/other/", want: false},
 		"a mirror of the mirror":          {prefix: "/acme/", root: "/.hls/.hls/acme/", want: false},
-		"not the ABR directory":           {prefix: "/acme/", root: "/.abr/acme/room/42/", want: false},
-		"not the ABR directory itself":    {prefix: "/acme/", root: "/.abr/acme/", want: false},
-		"an ABR key, beneath its prefix":  {prefix: "/.abr/acme/", root: "/.abr/acme/room/42/", want: true},
-		"an ABR key, not the tenant":      {prefix: "/.abr/acme/", root: "/acme/room/42/", want: false},
-		"an ABR key, not another tenant":  {prefix: "/.abr/acme/", root: "/.abr/other/", want: false},
-		"an ABR key, not mirrored to HLS": {prefix: "/.abr/acme/", root: "/.hls/acme/", want: false},
+		"an HLS key, beneath its prefix":  {prefix: "/.hls/acme/", root: "/.hls/acme/room/42/", want: true},
+		"an HLS key, not the tenant":      {prefix: "/.hls/acme/", root: "/acme/room/42/", want: false},
+		"an HLS key, not another tenant":  {prefix: "/.hls/acme/", root: "/.hls/other/", want: false},
 		"a directory that is no opt-in":   {prefix: "/acme/", root: "/.other/acme/", want: false},
 	}
 	for name, tt := range tests {
@@ -295,11 +292,8 @@ func TestKey_HoldsOptIns(t *testing.T) {
 		want   bool
 	}{
 		"none listed: no HLS":       {optIns: nil, root: "/.hls/acme/x/", want: false},
-		"none listed: no ABR":       {optIns: nil, root: "/.abr/acme/x/", want: false},
 		"HLS held":                  {optIns: []OptIn{OptInHLS}, root: "/.hls/acme/x/", want: true},
-		"ABR held":                  {optIns: []OptIn{OptInABR}, root: "/.abr/acme/x/", want: true},
-		"ABR held, not another's":   {optIns: []OptIn{OptInABR}, root: "/.abr/other/x/", want: false},
-		"ABR held, HLS not":         {optIns: []OptIn{OptInABR}, root: "/.hls/acme/x/", want: false},
+		"HLS held, not another's":   {optIns: []OptIn{OptInHLS}, root: "/.hls/other/x/", want: false},
 		"none held":                 {optIns: []OptIn{}, root: "/.hls/acme/x/", want: false},
 		"none held, own prefix":     {optIns: []OptIn{}, root: "/acme/x/", want: true},
 		"unknown opt-in holds none": {optIns: []OptIn{"dash"}, root: "/.dash/acme/x/", want: false},
@@ -330,10 +324,11 @@ func TestKeySet_OptIns(t *testing.T) {
 		want    []OptIn
 		wantErr bool
 	}{
-		"absent holds none":          {member: "", want: nil},
-		"empty holds none":           {member: `"optIns":[]`, want: nil},
-		"listed, in canonical order": {member: `"optIns":["abr","hls","abr"]`, want: []OptIn{OptInHLS, OptInABR}},
-		"an unknown opt-in":          {member: `"optIns":["dash"]`, wantErr: true},
+		"absent holds none":      {member: "", want: nil},
+		"empty holds none":       {member: `"optIns":[]`, want: nil},
+		"listed, once each":      {member: `"optIns":["hls","hls"]`, want: []OptIn{OptInHLS}},
+		"an unknown opt-in":      {member: `"optIns":["dash"]`, wantErr: true},
+		"the removed ABR opt-in": {member: `"optIns":["abr"]`, wantErr: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

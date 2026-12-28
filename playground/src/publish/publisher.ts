@@ -48,22 +48,15 @@ export interface PublishSettings extends VideoWanted {
 	 * HLS egress (`qumo hls`) to serve the broadcast.
 	 */
 	hls?: boolean;
-	/**
-	 * Also announce the path beneath {@link OPT_IN_PREFIXES}.abr, asking the
-	 * ABR transcoder (`qumo abr`) to publish renditions of the broadcast
-	 * beside it, at the path with ".abr" appended.
-	 */
-	abr?: boolean;
 }
 
 /**
  * Where a publisher opts into an egress: announcing `/.hls/hls/x` asks the HLS
- * egress to serve the broadcast `/hls/x`, and `/.abr/live/x` asks the ABR
- * transcoder to transcode `/live/x`. The announcement carries no tracks: it
- * redirects every subscription to the broadcast, where the egress reads the
- * media.
+ * egress to serve the broadcast `/hls/x`. The announcement carries no tracks:
+ * it redirects every subscription to the broadcast, where the egress reads
+ * the media.
  */
-const OPT_IN_PREFIXES = { hls: "/.hls", abr: "/.abr" } as const;
+const OPT_IN_PREFIXES = { hls: "/.hls" } as const;
 
 /** The size of the picture being published, in pixels. */
 export interface Picture {
@@ -321,10 +314,8 @@ export class Publisher {
 					this.onerror?.(err);
 				});
 			announced = true;
-			for (const egress of ["hls", "abr"] as const) {
-				if (settings[egress] === true) {
-					this.#optIn(context.done(), run, egress, settings.path);
-				}
+			if (settings.hls === true) {
+				this.#optIn(context.done(), run, "hls", settings.path);
 			}
 
 			return { width: video.config.width, height: video.config.height };

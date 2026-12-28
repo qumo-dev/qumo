@@ -20,18 +20,18 @@ func TestBroadcast(t *testing.T) {
 	}{
 		"HLS, directory with a trailing slash":    {optIn: "/.hls/live/cam1", dir: "/.hls/", want: "/live/cam1", wantOK: true},
 		"HLS, directory without a trailing slash": {optIn: "/.hls/live/cam1", dir: "/.hls", want: "/live/cam1", wantOK: true},
-		"ABR":                               {optIn: "/.abr/live/cam1", dir: token.ABRDirectory, want: "/live/cam1", wantOK: true},
-		"a single segment":                  {optIn: "/.hls/cam", dir: "/.hls/", want: "/cam", wantOK: true},
-		"a broadcast named like hls":        {optIn: "/.hls/hls/live", dir: "/.hls/", want: "/hls/live", wantOK: true},
-		"another directory":                 {optIn: "/custom/stream/room1", dir: "/custom/stream/", want: "/room1", wantOK: true},
-		"the bare directory":                {optIn: "/.hls", dir: "/.hls/", want: "/", wantOK: true},
-		"a trailing slash":                  {optIn: "/.hls/live/cam1/", dir: "/.hls/", want: "/live/cam1", wantOK: true},
-		"a doubled slash":                   {optIn: "/.hls/live//cam1", dir: "/.hls/", want: "/live/cam1", wantOK: true},
-		"a name with dots":                  {optIn: "/.hls/live/cam1..hd", dir: "/.hls/", want: "/live/cam1..hd", wantOK: true},
-		"a . segment":                       {optIn: "/.abr/live/./cam1/", dir: "/.abr/", wantOK: false},
-		"climbing into another's directory": {optIn: "/.hls/acme/../victim/cam", dir: "/.hls/", wantOK: false},
-		"climbing out of the directory":     {optIn: "/.hls/../victim/cam", dir: "/.hls/", wantOK: false},
-		"a trailing ..":                     {optIn: "/.hls/acme/..", dir: "/.hls/", wantOK: false},
+		"HLS, the token package's directory":      {optIn: "/.hls/live/cam1", dir: token.HLSDirectory, want: "/live/cam1", wantOK: true},
+		"a single segment":                        {optIn: "/.hls/cam", dir: "/.hls/", want: "/cam", wantOK: true},
+		"a broadcast named like hls":              {optIn: "/.hls/hls/live", dir: "/.hls/", want: "/hls/live", wantOK: true},
+		"another directory":                       {optIn: "/custom/stream/room1", dir: "/custom/stream/", want: "/room1", wantOK: true},
+		"the bare directory":                      {optIn: "/.hls", dir: "/.hls/", want: "/", wantOK: true},
+		"a trailing slash":                        {optIn: "/.hls/live/cam1/", dir: "/.hls/", want: "/live/cam1", wantOK: true},
+		"a doubled slash":                         {optIn: "/.hls/live//cam1", dir: "/.hls/", want: "/live/cam1", wantOK: true},
+		"a name with dots":                        {optIn: "/.hls/live/cam1..hd", dir: "/.hls/", want: "/live/cam1..hd", wantOK: true},
+		"a . segment":                             {optIn: "/.hls/live/./cam1/", dir: "/.hls/", wantOK: false},
+		"climbing into another's directory":       {optIn: "/.hls/acme/../victim/cam", dir: "/.hls/", wantOK: false},
+		"climbing out of the directory":           {optIn: "/.hls/../victim/cam", dir: "/.hls/", wantOK: false},
+		"a trailing ..":                           {optIn: "/.hls/acme/..", dir: "/.hls/", wantOK: false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -47,11 +47,10 @@ func TestOf(t *testing.T) {
 		want   token.OptIn
 		wantOK bool
 	}{
-		"/.abr/live/cam1": {want: token.OptInABR, wantOK: true},
 		"/.hls/live/cam1": {want: token.OptInHLS, wantOK: true},
 		"/live/cam1":      {},
-		"/.abrx/cam1":     {},
-		"/live/.abr/cam1": {},
+		"/.hlsx/cam1":     {},
+		"/live/.hls/cam1": {},
 	}
 	for p, tt := range tests {
 		t.Run(string(p), func(t *testing.T) {
@@ -82,13 +81,13 @@ func TestHasDotSegment(t *testing.T) {
 }
 
 func TestPath(t *testing.T) {
-	assert.Equal(t, moqt.BroadcastPath("/.abr/live/cam1"), Path(token.ABRDirectory, "/live/cam1"))
+	assert.Equal(t, moqt.BroadcastPath("/.hls/live/cam1"), Path(token.HLSDirectory, "/live/cam1"))
 	assert.Equal(t, moqt.BroadcastPath("/.hls/live/cam1"), Path("/.hls", "/live/cam1"))
-	assert.Equal(t, moqt.BroadcastPath("/.abr/cam"), Path(token.ABRDirectory, "cam"))
+	assert.Equal(t, moqt.BroadcastPath("/.hls/cam"), Path(token.HLSDirectory, "cam"))
 }
 
 func TestPathRoundTrip(t *testing.T) {
-	for _, dir := range []string{token.HLSDirectory, token.ABRDirectory} {
+	for _, dir := range []string{token.HLSDirectory, "/.hls"} {
 		for _, b := range []string{"/live/cam1", "/a", "/room/42/cam"} {
 			got, ok := Broadcast(string(Path(dir, moqt.BroadcastPath(b))), dir)
 			assert.True(t, ok, "%s %s", dir, b)

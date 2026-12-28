@@ -68,7 +68,7 @@ export default defineConfig({
         {
           label: "Media in and out",
           collapsed: true,
-          items: ["ingest", "hls", "abr", "funnel"],
+          items: ["ingest", "hls", "funnel"],
         },
         {
           label: "Reference",

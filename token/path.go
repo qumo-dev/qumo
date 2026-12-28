@@ -58,10 +58,6 @@ func atAndBeneath(suffix string) ([]string, error) {
 // announcing /.hls/acme/cam asks it to serve /acme/cam.
 const HLSDirectory = "/.hls/"
 
-// ABRDirectory is where a publisher opts a broadcast into the ABR transcoder:
-// announcing /.abr/acme/cam asks qumo abr to publish renditions of /acme/cam.
-const ABRDirectory = "/.abr/"
-
 // An OptIn names an egress a publisher opts a broadcast into by announcing it
 // beneath the egress's directory. A key confined to a prefix signs for the
 // prefix's mirror beneath the directory of each opt-in its key set entry
@@ -70,30 +66,24 @@ const ABRDirectory = "/.abr/"
 // paid for.
 type OptIn string
 
-// The opt-ins.
-const (
-	OptInHLS OptIn = "hls" // qumo hls, beneath HLSDirectory
-	OptInABR OptIn = "abr" // qumo abr, beneath ABRDirectory
-)
+// OptInHLS is the opt-in into qumo hls, beneath HLSDirectory.
+const OptInHLS OptIn = "hls"
 
 // Directory returns the directory o's opt-ins are announced beneath, or ""
 // for an unknown opt-in.
 func (o OptIn) Directory() string {
-	switch o {
-	case OptInHLS:
+	if o == OptInHLS {
 		return HLSDirectory
-	case OptInABR:
-		return ABRDirectory
 	}
 	return ""
 }
 
 // OptIns returns every opt-in.
 func OptIns() []OptIn {
-	return []OptIn{OptInHLS, OptInABR}
+	return []OptIn{OptInHLS}
 }
 
-// ParseOptIns reads a comma-separated list of opt-ins, such as "hls,abr", in
+// ParseOptIns reads a comma-separated list of opt-ins, such as "hls", in
 // the canonical order OptIns returns them, each once. "" is none, nil. It
 // refuses an unknown opt-in.
 func ParseOptIns(s string) ([]OptIn, error) {

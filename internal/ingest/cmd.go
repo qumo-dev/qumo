@@ -45,7 +45,7 @@ const (
 //	QUMO_AUTH_KEYS_CACHE - a file a downloaded key set is kept in between runs
 //	QUMO_RELAY_TOKEN     - bearer token sent to a key-set URL and to QUMO_USAGE_URL
 //	QUMO_USAGE_URL       - where each stream's usage is reported, under the key of the publisher's token: the media it took in (package usage); needs QUMO_AUTH_KEYS (default: none, no reports)
-//	INGEST_OPT_IN        - the egresses (hls, abr) a stream is opted into on its publisher's behalf, comma-separated: with auth on, those a second ?jwt= on the stream key may publish the opt-in of (/.abr/live/cam for /live/cam); with it off, every stream's (default: none)
+//	INGEST_OPT_IN        - the egresses (hls) a stream is opted into on its publisher's behalf, comma-separated: with auth on, those a second ?jwt= on the stream key may publish the opt-in of (/.hls/live/cam for /live/cam); with it off, every stream's (default: none)
 //	RELAY_URL, RELAY_SIGNING_KEY, RELAY_PUBLISH, RELAY_CA_FILE, RELAY_TLS_INSECURE
 //	                     - the relay to publish through (upstream.FromEnv lists them)
 //	CERT_FILE            - TLS certificate file for the MoQT listener (default: "certs/server.crt")
@@ -304,7 +304,7 @@ var errNoCredential = errors.New("no credential: present a token that may publis
 // beneath, a directory the relay takes the server's broadcasts beneath (""
 // for anywhere), and, with v, its credential must let it publish there; the
 // push is then cut when the credential expires. It returns nil, accepting
-// every push, for neither. An opt-in's path, such as /.abr/live/cam, lies
+// every push, for neither. An opt-in's path, such as /.hls/live/cam, lies
 // beneath beneath when its broadcast's does; whether a credential may publish
 // it is v's, which grants it only to a key that holds the opt-in.
 func publishAuthorizer(v *auth.Verifier, beneath string) PublishAuthorizer {

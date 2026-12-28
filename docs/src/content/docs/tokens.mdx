@@ -23,7 +23,7 @@ broadcast they match. It is gomoqt's `moqt.Grant`, and the relay hands the root 
 
 **`root`** is written as a directory, `/acme/app/rooms/42/`, or `/` for everything. It must lie
 at or beneath the key's `prefix`, or beneath the prefix's mirror under the directory of an
-opt-in the key holds (`/.hls/acme/app/`, `/.abr/acme/app/`). Any other spelling is refused:
+opt-in the key holds (`/.hls/acme/app/`). Any other spelling is refused:
 without its slashes, with a doubled one, or holding `.`, `..`, `*`, `{` or `}`. The root's own
 path is not a broadcast, since no pattern reaches it: give each broadcast a path beneath a
 root, as a file lies in a directory.

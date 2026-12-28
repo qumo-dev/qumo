@@ -82,29 +82,29 @@ QUMO_AUTH_KEYS=keys.json qumo rtmp
 A missing, invalid or paused-key token is refused, and a push is cut when its token expires,
 an hour on at most: the encoder reconnects with a fresh one.
 
-## Opting streams into HLS and ABR
+## Opting streams into HLS
 
-An MoQ publisher opts its broadcast into [`qumo hls`](/hls/) or [`qumo abr`](/abr/) by
-announcing it again under `/.hls/` or `/.abr/`. A pushed or pulled stream can't, so the ingest
-announces the opt-in on its behalf: `/.abr/live/cam` beside `/live/cam`. `INGEST_OPT_IN` lists
-the ones it offers (`hls`, `abr`; none by default).
+An MoQ publisher opts its broadcast into [`qumo hls`](/hls/) by announcing it again under
+`/.hls/`. A pushed or pulled stream can't, so the ingest announces the opt-in on its behalf:
+`/.hls/live/cam` beside `/live/cam`. `INGEST_OPT_IN` lists the ones it offers (`hls`; none by
+default).
 
-- **Auth off:** every stream is opted into each of them.
+- **Auth off:** every stream is opted in.
 - **Auth on:** a stream is opted in only when it presents a second token, signed by the same
   key as the first, that may publish the opt-in's path. The key holds the opt-in only while its
   key-set entry lists it ([opting in with auth on](/hls/#opting-in-with-auth-on)). A refused
   opt-in token leaves the stream on air without it, and the opt-in ends when its token expires.
 
 ```sh
-QUMO_AUTH_KEYS=keys.json INGEST_OPT_IN=abr qumo rtsp-push
+QUMO_AUTH_KEYS=keys.json INGEST_OPT_IN=hls qumo rtsp-push
 ffmpeg -re -i in.mp4 -c copy -f rtsp \
-  "rtsp://host:8554/live/cam?jwt=$(qumo auth token -root /live/ -publish /cam)&jwt=$(qumo auth token -root /.abr/live/ -publish /cam)"
+  "rtsp://host:8554/live/cam?jwt=$(qumo auth token -root /live/ -publish /cam)&jwt=$(qumo auth token -root /.hls/live/ -publish /cam)"
 ```
 
 `qumo rtsp` opts its one broadcast in for as long as the pull runs. Through a relay with
 `RELAY_SIGNING_KEY`, the ingest also presents the relay a ticket per opt-in, which the relay
 grants when the signing key holds the opt-in (as a key for the whole namespace does). A push
-to an opt-in's own path (`/.abr/live/cam`) is refused.
+to an opt-in's own path (`/.hls/live/cam`) is refused.
 
 ## Usage
 
@@ -126,7 +126,7 @@ bills the stream's publisher ([Usage reports](/usage/)).
 | `RELAY_CA_FILE`, `RELAY_TLS_INSECURE` | unset, `false` | Trust this PEM for the relay, or skip verification (development). |
 | `QUMO_AUTH_KEYS` | unset | Key set for publishers' tokens. Unset accepts every push. `QUMO_AUTH_KEYS_CACHE` and `QUMO_RELAY_TOKEN` as on the relay. |
 | `QUMO_USAGE_URL` | unset | Where pushed streams are reported. Needs `QUMO_AUTH_KEYS`. |
-| `INGEST_OPT_IN` | unset | `hls`, `abr`: opt-ins announced on publishers' behalf. |
+| `INGEST_OPT_IN` | unset | `hls`: the opt-in announced on publishers' behalf. |
 | `CERT_FILE`, `KEY_FILE` | `certs/server.crt`, `certs/server.key` | Certificate of the MoQ listener. |
 | `CORS_ALLOWED_ORIGINS` | unset | Origins allowed to open WebTransport to the listener. |
 

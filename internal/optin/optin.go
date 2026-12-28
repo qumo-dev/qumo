@@ -1,9 +1,9 @@
 // Package optin serves and reads a publisher's opt-in to an egress: an
-// announcement beneath an opt-in directory (token.HLSDirectory,
-// token.ABRDirectory) that asks the egress to serve a broadcast. The opt-in
-// for /live/cam1 is /.hls/live/cam1 or /.abr/live/cam1. It carries no media:
-// it redirects every subscription to the broadcast, which the egress follows.
-// It is kept apart from the egresses so a publisher need not import them.
+// announcement beneath an opt-in directory (token.HLSDirectory) that asks the
+// egress to serve a broadcast. The opt-in for /live/cam1 is /.hls/live/cam1.
+// It carries no media: it redirects every subscription to the broadcast,
+// which the egress follows. It is kept apart from the egresses so a publisher
+// need not import them.
 package optin
 
 import (
@@ -25,7 +25,7 @@ func Handler(broadcast moqt.BroadcastPath) moqt.TrackHandler {
 }
 
 // Of returns the egress p opts a broadcast into, when p lies beneath an
-// opt-in directory: token.OptInABR for /.abr/live/cam1. It reports false for
+// opt-in directory: token.OptInHLS for /.hls/live/cam1. It reports false for
 // a path beneath none.
 func Of(p moqt.BroadcastPath) (token.OptIn, bool) {
 	for _, o := range token.OptIns() {
@@ -37,7 +37,7 @@ func Of(p moqt.BroadcastPath) (token.OptIn, bool) {
 }
 
 // Path returns the opt-in of broadcast beneath dir, an opt-in directory:
-// Path("/.abr/", "/live/cam1") is "/.abr/live/cam1".
+// Path("/.hls/", "/live/cam1") is "/.hls/live/cam1".
 func Path(dir string, broadcast moqt.BroadcastPath) moqt.BroadcastPath {
 	return moqt.BroadcastPath(strings.TrimSuffix(dir, "/") + "/" + strings.TrimPrefix(string(broadcast), "/"))
 }

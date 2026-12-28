@@ -48,7 +48,7 @@ refused one (`error`). `qumo dns` re-reads its peer pair the same way, with
 
 Every qumo command that dials a relay verifies its certificate unless told otherwise:
 
-- `qumo hls`, `abr`, `funnel` and the ingest commands verify against the system roots.
+- `qumo hls`, `funnel` and the ingest commands verify against the system roots.
   `RELAY_CA_FILE` trusts a given PEM instead (a self-signed relay's own certificate works);
   `RELAY_TLS_INSECURE=true` skips verification, for development only.
 - `qumo loadgen` needs `--ca <file>`, or `--insecure` for a self-signed dev relay.

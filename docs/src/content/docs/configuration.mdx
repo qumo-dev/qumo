@@ -6,7 +6,7 @@ description: "Every environment variable qumo relay reads, with defaults and cav
 `qumo relay` is configured by environment variables, apart from the `--role` label; there is
 no config file. This page lists them with what their names don't say. The ingest, egress and
 other commands have their tables on their own pages: [ingest](/ingest/#configuration),
-[hls](/hls/#configuration), [abr](/abr/#configuration), [funnel](/funnel/#configuration),
+[hls](/hls/#configuration), [funnel](/funnel/#configuration),
 [dns](/dns/#configuration). `relay-config.example.env` in the repository is a commented
 starting point.
 
@@ -84,7 +84,7 @@ container's, which carries only its own traffic, not the line its neighbours sha
 
 ## QUIC transport
 
-`relay`, `funnel`, `hls`, `abr`, `rtmp`, `rtsp`, `rtsp-push` and `loadgen` read these, for the
+`relay`, `funnel`, `hls`, `rtmp`, `rtsp`, `rtsp-push` and `loadgen` read these, for the
 sessions they accept and those they dial (`moqt://` and `https://` alike). Unset, each keeps
 the default shown. A value outside the range described stops the command at startup, naming
 the variable, and each command logs the `QUIC_*` values it found.
