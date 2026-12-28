@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Unused files at the root and in `docker/`: `plan.md`, `mediamtx.yml`, `docker/docker-compose.static.yml` and `docker/docker-compose.external.yml`.** Nothing referenced them; `docker/docker-compose.yml`, `docker-compose.demo.yml`, the Dockerfile and the Nomad simulation (`docker/nomad/`, linked from the peers docs) stay.
+
 ### Fixed
 
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.
