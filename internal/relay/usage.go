@@ -34,6 +34,36 @@ type usageSession struct {
 	// already holds. A viewer that became a publisher keeps it, and its
 	// usage records carry only what it moved beyond it.
 	counted auth.Bytes
+	// timed is up to when a viewer session's time is in its key's viewer
+	// total.
+	timed time.Time
+}
+
+// viewerTotal is what the viewer sessions of one key add up to in this run
+// of the relay. Nothing in it ever goes down.
+type viewerTotal struct {
+	bytes    auth.Bytes
+	sessions int64
+	drops    int64
+	// seconds and rest are how long the sessions were connected. They are not
+	// one time.Duration, which holds 292 years: a day of 100,000 viewers.
+	seconds int64
+	rest    time.Duration // less than a second
+}
+
+// connected adds d to how long the sessions were connected.
+func (t *viewerTotal) connected(d time.Duration) {
+	t.rest += d
+	t.seconds += int64(t.rest / time.Second)
+	t.rest %= time.Second
+}
+
+func (t *viewerTotal) metrics() map[string]int64 {
+	m := usageMetrics(t.bytes)
+	m[usage.ViewerSessions] = t.sessions
+	m[usage.ViewerSeconds] = t.seconds
+	m[usage.ViewerDrops] = t.drops
+	return m
 }
 
 // usageReporter reports the relay's sessions through a meter.Reporter.
@@ -42,15 +72,15 @@ type usageSession struct {
 // A session that may publish is reported by itself: an open when it is
 // admitted, its cumulative bytes at each revalidate, and a close with the
 // final totals. Every other session is a viewer, added up per key into one
-// running total for this run of the relay, sent as a viewers record. No open
-// or close is sent for viewers.
+// running total for this run of the relay (viewerTotal), sent as a viewers
+// record. No open or close is sent for viewers.
 type usageReporter struct {
 	meter *meter.Reporter
 	now   func() time.Time
 
 	mu       sync.Mutex
 	sessions map[string]usageSession
-	viewers  map[string]auth.Bytes // every viewer session's bytes this run, by kid
+	viewers  map[string]*viewerTotal // by kid
 	// closed is when each session that ended was closed, until it is
 	// forgotten as a stale one would be: an open that comes after its
 	// close, from a ticket granted as the session ended, is ignored.
@@ -62,7 +92,7 @@ func newUsageReporter(m *meter.Reporter) *usageReporter {
 		meter:    m,
 		now:      time.Now,
 		sessions: map[string]usageSession{},
-		viewers:  map[string]auth.Bytes{},
+		viewers:  map[string]*viewerTotal{},
 		closed:   map[string]time.Time{},
 	}
 }
@@ -79,17 +109,23 @@ func (r *usageReporter) open(id string, s usageSession) {
 		return
 	}
 	s.seen = r.now()
+	s.timed = s.seen
 	r.sessions[id] = s
 	if s.publishes {
 		r.meter.Open(id, s.kid)
+		return
 	}
+	t := r.viewerTotal(s.kid)
+	t.sessions++
+	r.meter.Total(s.kid, t.metrics())
 }
 
 // publishing records that a viewer session may now publish, such as by a
 // ticket it presented: it is reported by itself from now on, opening with a
 // session_open. What it moved as a viewer up to its last revalidate stays in
-// its key's viewer total; what it moved since is reported as its usage. A
-// session it doesn't know, or that publishes already, is left as it is.
+// its key's viewer total; what it moved since is reported as its usage. Its
+// time as a viewer ends now. A session it doesn't know, or that publishes
+// already, is left as it is.
 func (r *usageReporter) publishing(id string) {
 	if r == nil {
 		return
@@ -100,6 +136,9 @@ func (r *usageReporter) publishing(id string) {
 	if !ok || s.publishes {
 		return
 	}
+	t := r.viewerTotal(s.kid)
+	s = r.countTime(t, s)
+	r.meter.Total(s.kid, t.metrics())
 	s.publishes = true
 	r.sessions[id] = s
 	r.meter.Open(id, s.kid)
@@ -123,7 +162,9 @@ func (r *usageReporter) revalidated(id string, b auth.Bytes, live bool) {
 	}
 	switch {
 	case !s.publishes:
-		s = r.countViewer(s, b)
+		t := r.viewerTotal(s.kid)
+		s = r.countTime(t, countBytes(t, s, b))
+		r.meter.Total(s.kid, t.metrics())
 	case b.Sent > s.counted.Sent || b.Received > s.counted.Received:
 		r.meter.Report(id, usageMetrics(bytesSince(b, s.counted)))
 	}
@@ -145,28 +186,48 @@ func (r *usageReporter) close(id string, b auth.Bytes, reason string) bool {
 	}
 	delete(r.sessions, id)
 	if !s.publishes {
-		r.countViewer(s, b)
+		t := r.viewerTotal(s.kid)
+		r.countTime(t, countBytes(t, s, b))
+		if reason == endDropped {
+			t.drops++
+		}
+		r.meter.Total(s.kid, t.metrics())
 		return true
 	}
 	r.meter.Close(id, usageMetrics(bytesSince(b, s.counted)), reason)
 	return true
 }
 
-// countViewer adds what a viewer session moved since it was last counted to
-// its key's viewer total, and returns the session with that recorded. The
-// caller holds mu.
-func (r *usageReporter) countViewer(s usageSession, b auth.Bytes) usageSession {
-	t := r.viewers[s.kid]
+// viewerTotal returns the viewer total of key kid. The caller holds mu.
+func (r *usageReporter) viewerTotal(kid string) *viewerTotal {
+	t := r.viewers[kid]
+	if t == nil {
+		t = &viewerTotal{}
+		r.viewers[kid] = t
+	}
+	return t
+}
+
+// countTime adds to t how long viewer session s was connected since that was
+// last counted, and returns s with that recorded. The caller holds mu.
+func (r *usageReporter) countTime(t *viewerTotal, s usageSession) usageSession {
+	now := r.now()
+	t.connected(now.Sub(s.timed))
+	s.timed = now
+	return s
+}
+
+// countBytes adds to t what viewer session s moved since that was last
+// counted, and returns s with that recorded.
+func countBytes(t *viewerTotal, s usageSession, b auth.Bytes) usageSession {
 	if b.Sent > s.counted.Sent {
-		t.Sent += b.Sent - s.counted.Sent
+		t.bytes.Sent += b.Sent - s.counted.Sent
 		s.counted.Sent = b.Sent
 	}
 	if b.Received > s.counted.Received {
-		t.Received += b.Received - s.counted.Received
+		t.bytes.Received += b.Received - s.counted.Received
 		s.counted.Received = b.Received
 	}
-	r.viewers[s.kid] = t
-	r.meter.Total(s.kid, usageMetrics(t))
 	return s
 }
 

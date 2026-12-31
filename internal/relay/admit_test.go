@@ -1100,8 +1100,15 @@ func TestServer_ServeAuth_Anonymous(t *testing.T) {
 	require.NoError(t, err, "the first ticket may be of any trusted key")
 	assert.Equal(t, "/acme/room/42/", c.Grant().Root)
 	assert.Positive(t, c.Grant().MaxAge)
-	require.NoError(t, srv.Meter.Flush(t.Context()))
-	assert.Empty(t, sink.received(), "a viewer ticket opens no session")
+	// The presenter has its answer before the relay records the grant.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NoError(c, srv.Meter.Flush(t.Context()))
+		assert.NotEmpty(c, sink.received())
+	}, time.Second, 5*time.Millisecond)
+	require.Len(t, sink.received()[0], 1)
+	bound := sink.received()[0][0]
+	assert.Equal(t, usage.Viewers, bound.Type, "a viewer ticket opens no session")
+	assert.Equal(t, int64(1), bound.Metrics[usage.ViewerSessions], "it makes the session a viewer of its key")
 
 	_, err = authTest(t, sess, signTest(t, keys.session, listenRoom))
 	authErr, ok := errors.AsType[*moqt.AuthError](err)

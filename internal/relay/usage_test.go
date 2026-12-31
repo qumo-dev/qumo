@@ -177,6 +177,8 @@ func TestUsageReporter_OpenAfterClose(t *testing.T) {
 func TestUsageReporter_ViewersAreTotalled(t *testing.T) {
 	sink := &fakeUsageSink{}
 	r := newTestUsage(t, sink)
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now } // no time passes: only bytes and sessions count
 
 	for _, id := range []string{"v1", "v2", "v3"} {
 		r.open(id, viewerSession("k1"))
@@ -197,7 +199,7 @@ func TestUsageReporter_ViewersAreTotalled(t *testing.T) {
 		assert.NoError(t, rec.Validate())
 	}
 	assert.Equal(t, byKID["k1"].Run, byKID["k2"].Run, "every key's viewers carry the same run")
-	assert.Equal(t, map[string]int64{"gateway.egress_bytes": 300, "gateway.ingress_bytes": 30}, byKID["k1"].Metrics)
+	assert.Equal(t, viewerMetrics(30, 300, 3, 0, 0), byKID["k1"].Metrics)
 	assert.Equal(t, int64(7), byKID["k2"].Metrics["gateway.egress_bytes"])
 
 	t.Run("an unchanged total isn't sent again", func(t *testing.T) {
@@ -216,8 +218,182 @@ func TestUsageReporter_ViewersAreTotalled(t *testing.T) {
 		batches := sink.received()
 		require.Len(t, batches, 2)
 		require.Len(t, batches[1], 1, "only the key whose total changed; no close records")
-		assert.Equal(t, map[string]int64{"gateway.egress_bytes": 410, "gateway.ingress_bytes": 35}, batches[1][0].Metrics)
+		assert.Equal(t, viewerMetrics(35, 410, 3, 0, 0), batches[1][0].Metrics)
 	})
+}
+
+// viewerMetrics is what a viewers record carries.
+func viewerMetrics(ingress, egress, sessions, seconds, drops int64) map[string]int64 {
+	return map[string]int64{
+		"gateway.ingress_bytes": ingress, "gateway.egress_bytes": egress,
+		"gateway.viewer_sessions": sessions, "gateway.viewer_seconds": seconds, "gateway.viewer_drops": drops,
+	}
+}
+
+// TestUsageReporter_ViewerSessions pins what a key's viewer total says of
+// its sessions: how many began, how long they were connected and how many
+// were dropped.
+func TestUsageReporter_ViewerSessions(t *testing.T) {
+	const tick = 30 * time.Second
+	tests := map[string]struct {
+		run  func(r *usageReporter, pass func(time.Duration))
+		want map[string]int64
+	}{
+		"a session counts as it begins, before it moves a byte": {
+			run: func(r *usageReporter, _ func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+			},
+			want: viewerMetrics(0, 0, 1, 0, 0),
+		},
+		"time counts at each revalidate and at the end, once": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{}, true)
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{}, true)
+				pass(5 * time.Second)
+				r.close("v1", auth.Bytes{}, usage.ReasonClosed)
+			},
+			want: viewerMetrics(0, 0, 1, 65, 0),
+		},
+		"sessions at the same time add up": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+				r.open("v2", viewerSession("k1"))
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{Sent: 1}, true)
+				r.revalidated("v2", auth.Bytes{Sent: 2}, true)
+			},
+			want: viewerMetrics(0, 3, 2, 60, 0),
+		},
+		"parts of a second are kept until they make one": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				for _, id := range []string{"v1", "v2", "v3", "v4", "v5"} {
+					r.open(id, viewerSession("k1"))
+					pass(500 * time.Millisecond)
+					r.close(id, auth.Bytes{}, usage.ReasonClosed)
+				}
+			},
+			want: viewerMetrics(0, 0, 5, 2, 0),
+		},
+		"only a lost connection is a drop": {
+			run: func(r *usageReporter, _ func(time.Duration)) {
+				for _, reason := range []string{usage.ReasonDropped, usage.ReasonClosed, usage.ReasonRefused,
+					usage.ReasonUpgradeFailed, usage.ReasonUnauthenticated} {
+					r.open(reason, viewerSession("k1"))
+					r.close(reason, auth.Bytes{}, reason)
+				}
+			},
+			want: viewerMetrics(0, 0, 5, 0, 1),
+		},
+		"a session is closed once": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+				r.close("v1", auth.Bytes{}, usage.ReasonDropped)
+				pass(tick)
+				r.close("v1", auth.Bytes{}, usage.ReasonDropped)
+				r.revalidated("v1", auth.Bytes{}, true)
+				r.open("v1", viewerSession("k1"))
+			},
+			want: viewerMetrics(0, 0, 1, 0, 1),
+		},
+		"a viewer that publishes is one session, timed up to then": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{Sent: 10}, true)
+				pass(7 * time.Second)
+				r.publishing("v1")
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{Sent: 50}, true)
+				pass(tick)
+				r.close("v1", auth.Bytes{Sent: 90}, usage.ReasonDropped)
+			},
+			want: viewerMetrics(0, 10, 1, 37, 0),
+		},
+		"a session whose end never came counts up to when it was last heard of": {
+			run: func(r *usageReporter, pass func(time.Duration)) {
+				r.open("v1", viewerSession("k1"))
+				pass(tick)
+				r.revalidated("v1", auth.Bytes{}, true)
+				pass(sessionGrace + time.Second)
+				r.forgetStale()
+				r.close("v1", auth.Bytes{}, usage.ReasonDropped)
+			},
+			want: viewerMetrics(0, 0, 1, 30, 0),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sink := &fakeUsageSink{}
+			r := newTestUsage(t, sink)
+			now := time.Unix(1_700_000_000, 0)
+			r.now = func() time.Time { return now }
+
+			tt.run(r, func(d time.Duration) { now = now.Add(d) })
+			require.NoError(t, r.meter.Flush(context.Background()))
+
+			var viewers []usage.Record
+			for _, rec := range sink.received()[0] {
+				if rec.Type == usage.Viewers {
+					viewers = append(viewers, rec)
+				}
+			}
+			require.Len(t, viewers, 1, "one record, however many sessions")
+			assert.Equal(t, tt.want, viewers[0].Metrics)
+			assert.NoError(t, viewers[0].Validate())
+		})
+	}
+}
+
+// Time that passes with no bytes moved changes the total, so it is sent
+// again: one record, for all of the key's viewers.
+func TestUsageReporter_IdleViewersAreStillTimed(t *testing.T) {
+	sink := &fakeUsageSink{}
+	r := newTestUsage(t, sink)
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now }
+	ids := []string{"v1", "v2", "v3"}
+	for _, id := range ids {
+		r.open(id, viewerSession("k1"))
+	}
+	require.NoError(t, r.meter.Flush(context.Background()))
+
+	now = now.Add(30 * time.Second)
+	for _, id := range ids {
+		r.revalidated(id, auth.Bytes{}, true)
+	}
+	require.NoError(t, r.meter.Flush(context.Background()))
+
+	batches := sink.received()
+	require.Len(t, batches, 2)
+	require.Len(t, batches[1], 1)
+	assert.Equal(t, viewerMetrics(0, 0, 3, 90, 0), batches[1][0].Metrics)
+}
+
+// A publishing session's records carry its bytes alone.
+func TestUsageReporter_PublishersCarryNoViewerMetrics(t *testing.T) {
+	sink := &fakeUsageSink{}
+	r := newTestUsage(t, sink)
+	r.open("p1", testUsageSession)
+	r.close("p1", auth.Bytes{Sent: 1, Received: 2}, usage.ReasonDropped)
+	require.NoError(t, r.meter.Flush(context.Background()))
+
+	batch := sink.received()[0]
+	require.Len(t, batch, 2, "an open and a close, no viewers")
+	assert.Equal(t, map[string]int64{usage.IngressBytes: 2, usage.EgressBytes: 1}, batch[1].Metrics)
+}
+
+// A day of 100,000 viewers is more than a time.Duration holds.
+func TestViewerTotal_LongerThanADuration(t *testing.T) {
+	var total viewerTotal
+	const century = 100 * 365 * 24 * time.Hour
+	for range 4 {
+		total.connected(century)
+	}
+
+	assert.Equal(t, 4*int64(century/time.Second), total.metrics()[usage.ViewerSeconds])
 }
 
 func TestUsageReporter_ViewerTotalSurvivesAFailedSend(t *testing.T) {
@@ -304,7 +480,8 @@ func TestUsageReporter_Publishing(t *testing.T) {
 	for _, rec := range sink.received()[0] {
 		got = append(got, string(rec.Type)+" "+rec.SessionID)
 	}
-	assert.ElementsMatch(t, []string{"session_open p1", "session_open v1", "usage v1"}, got)
+	assert.ElementsMatch(t, []string{"session_open p1", "session_open v1", "usage v1", "viewers "}, got,
+		"the viewers total holds v1 from before it published")
 }
 
 func TestBytesSince(t *testing.T) {

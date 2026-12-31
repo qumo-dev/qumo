@@ -4,8 +4,10 @@
 // A session that publishes a broadcast is reported by itself: SessionOpen
 // when it is admitted, Usage with its cumulative bytes as it runs, and
 // SessionClose with its final bytes and why it ended. Every other session is
-// a viewer, and viewers are reported together: their bytes are added up per
-// key into one running total for the relay's run, sent as Viewers. Viewers
+// a viewer, and viewers are reported together: their bytes, how many they are
+// (ViewerSessions), how long they were connected (ViewerSeconds) and how many
+// lost their connection (ViewerDrops) are added up per key into one running
+// total for the relay's run, sent as Viewers. Viewers
 // outnumber publishers by orders of magnitude, so a record per viewer would
 // make a receiver's load grow with the audience.
 //
@@ -20,7 +22,7 @@
 // Broadcast, and every record names the Run of the server that sent it, so a
 // receiver can tell two egresses serving one broadcast apart.
 //
-// Byte counts are cumulative and from the relay's point of view (what it
+// Every metric is cumulative, and byte counts are from the relay's point of view (what it
 // received is ingress), so a receiver can take a resent record without
 // counting it twice. A relay that restarts begins a new Run, whose viewer
 // totals start again from zero rather than lowering the old ones.
@@ -44,8 +46,8 @@ const (
 	// SessionClose is a publishing session's end, with its final bytes and
 	// its Reason.
 	SessionClose Type = "session_close"
-	// Viewers is the cumulative bytes of every viewer session of one key in
-	// one Run of the relay.
+	// Viewers is the cumulative bytes, sessions, seconds and drops of every
+	// viewer session of one key in one Run of the relay.
 	Viewers Type = "viewers"
 )
 
@@ -55,6 +57,24 @@ const (
 	IngressBytes = "gateway.ingress_bytes"
 	// EgressBytes is what the relay sent.
 	EgressBytes = "gateway.egress_bytes"
+)
+
+// The metrics only a Viewers record carries, about the relay's own viewer
+// sessions. They count sessions, not people: someone who reconnects, or
+// watches in two tabs, is two. A viewer that watches through an HLS egress or
+// a CDN has no session with the relay and is in none of them.
+const (
+	// ViewerSessions is how many viewer sessions began: admitted by the
+	// relay, also one whose WebTransport upgrade then failed.
+	ViewerSessions = "gateway.viewer_sessions"
+	// ViewerSeconds is how long viewer sessions were connected, added up, in
+	// whole seconds. Over an interval, its growth divided by the interval's
+	// length is the average number of viewers connected at once. A session
+	// whose end the relay never saw counts up to when it last checked it.
+	ViewerSeconds = "gateway.viewer_seconds"
+	// ViewerDrops is how many viewer sessions ended because their connection
+	// was lost (ReasonDropped).
+	ViewerDrops = "gateway.viewer_drops"
 )
 
 // IngestMediaBytes is the media an RTMP or RTSP ingest took in from a
@@ -100,7 +120,8 @@ type Record struct {
 	Broadcast string `json:"broadcast,omitempty"`
 	// KID is the key that signed the sessions' credentials.
 	KID string `json:"kid"`
-	// Metrics are cumulative byte counts, on every record but a SessionOpen.
+	// Metrics are cumulative counts by metric name, on every record but a
+	// SessionOpen.
 	Metrics map[string]int64 `json:"metrics,omitempty"`
 	// Reason is why a SessionClose's session ended.
 	Reason string `json:"reason,omitempty"`
