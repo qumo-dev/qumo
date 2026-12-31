@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A WebTransport session whose connection is lost ends as `dropped` (`internal/relay`).** About half of them were logged and counted as `closed`: webtransport-go may report the loss as an `http3.Error` that holds only its text. A publisher's `session_close` reason and `reason` on the closed-sessions metric are right now too.
 - **A relay stopped with SIGTERM exits 0 (`internal/relay`).** After draining its sessions it logged `serveComponents failed err="relay ListenAndServe: moqt: server closed"` and exited 1, so systemd, Nomad or a container runtime counted every graceful stop, a scale-in drain included, as a failure. The server's `ErrServerClosed` now ends the relay cleanly; a real listen error still exits 1.
 
 ## [v0.25.261218] - 2026-12-18

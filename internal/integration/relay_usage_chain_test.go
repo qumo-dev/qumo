@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,4 +122,53 @@ func TestRelay_UsageAcrossAChain(t *testing.T) {
 	assert.Equal(t, int64(1), bRecords[len(bRecords)-1].Metrics[usage.ViewerSessions],
 		"the peer link is not a viewer session")
 	assert.NotEqual(t, aRecords[0].Run, bRecords[0].Run, "each relay names its own run")
+}
+
+// Viewers whose link is cut are drops, over WebTransport as over native QUIC.
+// A WebTransport session learns of the loss in one of two ways, by chance, so
+// several viewers are cut at once.
+func TestRelay_ViewerDrops(t *testing.T) {
+	const viewers = 12
+	key, err := token.GenerateKey("/live/")
+	require.NoError(t, err)
+	tok, err := token.Sign(key, token.Grant{Root: "/live/", Subscribe: []string{"/cam"}}, time.Minute)
+	require.NoError(t, err)
+
+	for name, scheme := range map[string]string{"WebTransport": "https://", "native QUIC": "moqt://"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := startUsageRelay(t, verifierFor(t, key.Public()).Authorize, nil)
+			link := &fakeDroppableConn{PacketConn: listenUDP(t)}
+			tr := &quic.Transport{Conn: link}
+			t.Cleanup(func() { _ = tr.Close() }) // not actionable: cleanup
+			dialer := &moqt.Dialer{TLSConfig: testClientTLS(), Transport: tr, QUICConfig: &quic.Config{
+				EnableDatagrams: true, KeepAlivePeriod: 250 * time.Millisecond, MaxIdleTimeout: time.Second,
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			for range viewers {
+				_, err := dialer.Dial(ctx, scheme+r.addr+"/?jwt="+tok, moqt.NewTrackMux(0))
+				require.NoError(t, err)
+			}
+
+			// reported is the last total the relay sent of metric.
+			reported := func(metric string) int64 {
+				records, err := r.flushed(ctx)
+				if err != nil || len(records) == 0 {
+					return -1
+				}
+				return records[len(records)-1].Metrics[metric]
+			}
+			// Dial returns before the relay has admitted a native session.
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				assert.Equal(c, int64(viewers), reported(usage.ViewerSessions))
+			}, 5*time.Second, 50*time.Millisecond)
+
+			link.down.Store(true)
+
+			assert.EventuallyWithT(t, func(c *assert.CollectT) {
+				assert.Equal(c, int64(viewers), reported(usage.ViewerDrops))
+			}, 20*time.Second, 100*time.Millisecond)
+		})
+	}
 }

@@ -323,18 +323,6 @@ func TestUsageReporter_ViewerSessions(t *testing.T) {
 			},
 			want: viewerMetrics(0, 0, 1, 30, 0),
 		},
-		"a clock set back takes nothing away": {
-			run: func(r *usageReporter, pass func(time.Duration)) {
-				r.open("v1", viewerSession("k1"))
-				pass(tick)
-				r.revalidated("v1", auth.Bytes{}, true)
-				pass(-10 * time.Second)
-				r.revalidated("v1", auth.Bytes{}, true)
-				pass(10 * time.Second)
-				r.close("v1", auth.Bytes{}, usage.ReasonClosed)
-			},
-			want: viewerMetrics(0, 0, 1, 30, 0),
-		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

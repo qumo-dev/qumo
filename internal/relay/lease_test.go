@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/transport"
 	"github.com/qumo-dev/qumo/internal/auth"
@@ -182,7 +183,19 @@ func TestEndReason(t *testing.T) {
 		"idle timeout":             {cause: &transport.IdleTimeoutError{}, want: endDropped},
 		"stateless reset":          {cause: &transport.StatelessResetError{}, want: endDropped},
 		"wrapped idle timeout":     {cause: fmt.Errorf("session: %w", &transport.IdleTimeoutError{}), want: endDropped},
-		"canceled":                 {cause: context.Canceled, want: endClosed},
+		"idle timeout under WebTransport": {
+			cause: &http3.Error{ErrorCode: http3.ErrCodeDatagramError, ErrorMessage: (&transport.IdleTimeoutError{}).Error()},
+			want:  endDropped,
+		},
+		"stateless reset under WebTransport": {
+			cause: &http3.Error{ErrorCode: http3.ErrCodeDatagramError, ErrorMessage: (&transport.StatelessResetError{}).Error()},
+			want:  endDropped,
+		},
+		"a WebTransport session's stream ended": {
+			cause: &http3.Error{ErrorCode: http3.ErrCodeDatagramError, ErrorMessage: io.EOF.Error()},
+			want:  endClosed,
+		},
+		"canceled": {cause: context.Canceled, want: endClosed},
 		"the stream ended without a close": {
 			cause: fmt.Errorf("qmux: transport closed: %w", io.EOF), want: endDropped,
 		},

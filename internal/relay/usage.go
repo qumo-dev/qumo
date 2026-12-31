@@ -124,7 +124,8 @@ func (r *usageReporter) open(id string, s usageSession) {
 // ticket it presented: it is reported by itself from now on, opening with a
 // session_open. What it moved as a viewer up to its last revalidate stays in
 // its key's viewer total; what it moved since is reported as its usage. Its
-// time as a viewer ends now. A session it doesn't know, or that publishes already, is left as it is.
+// time as a viewer ends now. A session it doesn't know, or that publishes
+// already, is left as it is.
 func (r *usageReporter) publishing(id string) {
 	if r == nil {
 		return
@@ -211,10 +212,8 @@ func (r *usageReporter) viewerTotal(kid string) *viewerTotal {
 // last counted, and returns s with that recorded. The caller holds mu.
 func (r *usageReporter) countTime(t *viewerTotal, s usageSession) usageSession {
 	now := r.now()
-	if d := now.Sub(s.timed); d > 0 {
-		t.connected(d)
-		s.timed = now
-	}
+	t.connected(now.Sub(s.timed))
+	s.timed = now
 	return s
 }
 

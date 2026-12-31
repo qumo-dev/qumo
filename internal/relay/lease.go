@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/qumo-dev/gomoqt/moqt"
 	"github.com/qumo-dev/gomoqt/transport"
 	"github.com/qumo-dev/qumo/internal/auth"
@@ -216,10 +217,24 @@ func endReason(l *lease, cause error) string {
 	if _, ok := errors.AsType[*transport.StatelessResetError](cause); ok {
 		return endDropped
 	}
-	if lostStream(cause) {
+	if lostStream(cause) || lostUnderWebTransport(cause) {
 		return endDropped
 	}
 	return endClosed
+}
+
+// lostUnderWebTransport reports whether cause is the loss of the QUIC
+// connection under a WebTransport session. webtransport-go keeps only the
+// text of the error that ended its CONNECT stream, in an http3.Error. The
+// session ends with that or with the connection's own error, whichever comes
+// first.
+func lostUnderWebTransport(cause error) bool {
+	h3Err, ok := errors.AsType[*http3.Error](cause)
+	if !ok || h3Err.Remote || h3Err.ErrorCode != http3.ErrCodeDatagramError {
+		return false
+	}
+	return h3Err.ErrorMessage == (&transport.IdleTimeoutError{}).Error() ||
+		h3Err.ErrorMessage == (&transport.StatelessResetError{}).Error()
 }
 
 // lostStream reports whether cause is the loss of a session's underlying
