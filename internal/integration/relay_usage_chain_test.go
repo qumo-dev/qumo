@@ -113,7 +113,12 @@ func TestRelay_UsageAcrossAChain(t *testing.T) {
 	}
 	assert.Equal(t, map[usage.Type]int{usage.SessionOpen: 1}, typesOf(aRecords),
 		"a reports the publisher alone: b's subscription over the link is not a viewer")
-	assert.Equal(t, map[usage.Type]int{usage.Viewers: 1}, typesOf(bRecords),
+	// b sends its running total each time it has grown: once as the viewer
+	// connects, and again with its bytes if a flush came between.
+	bTypes := typesOf(bRecords)
+	assert.Equal(t, len(bRecords), bTypes[usage.Viewers],
 		"b reports the viewer alone: a's broadcast over the link is not a publisher")
+	assert.Equal(t, int64(1), bRecords[len(bRecords)-1].Metrics[usage.ViewerSessions],
+		"the peer link is not a viewer session")
 	assert.NotEqual(t, aRecords[0].Run, bRecords[0].Run, "each relay names its own run")
 }

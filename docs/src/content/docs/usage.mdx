@@ -15,10 +15,11 @@ defines the format, `usage.Record`, for a receiver to decode and check (`Record.
  {"type": "session_close", "session_id": "…", "run": "…", "kid": "…",
   "metrics": {"gateway.ingress_bytes": 10438, "gateway.egress_bytes": 9165}, "reason": "closed", "ts": "…"},
  {"type": "viewers", "run": "…", "kid": "…",
-  "metrics": {"gateway.ingress_bytes": 120, "gateway.egress_bytes": 880412}, "ts": "…"}]
+  "metrics": {"gateway.ingress_bytes": 120, "gateway.egress_bytes": 880412,
+   "gateway.viewer_sessions": 12, "gateway.viewer_seconds": 5400, "gateway.viewer_drops": 1}, "ts": "…"}]
 ```
 
-Byte counts are cumulative and from the relay's side (what it received is ingress), so a
+Every metric is cumulative, and bytes are from the relay's side (what it received is ingress), so a
 receiver can take a resent record without counting it twice. `run` is new each time a server
 starts, so a restart begins new totals rather than lowering old ones.
 
@@ -30,6 +31,22 @@ starts, so a restart begins new totals rather than lowering old ones.
 - **Every other session is a viewer, and viewers are summed** per key into one running total
   since the relay started, sent as a `viewers` record when it changes. A record per viewer
   would make the receiver's load grow with the audience.
+
+A `viewers` record also says how the key's viewer sessions did:
+
+| Metric | What it adds up |
+|---|---|
+| `gateway.viewer_sessions` | Viewer sessions that began (admitted by the relay) |
+| `gateway.viewer_seconds` | How long they were connected, in whole seconds. Its growth over an interval, divided by the interval's length, is the average number of viewers connected at once |
+| `gateway.viewer_drops` | Viewer sessions that ended because their connection was lost |
+
+- **They count sessions, not people:** someone who reconnects, or watches in two tabs, is two.
+- **Viewers through [HLS](/hls/) or a CDN are not in them:** they have no session with the relay.
+- A viewer that starts to publish counts as one viewer session, with its time up to then.
+- A live session's time is added when the relay checks it again, every 30 s, as its bytes are.
+
+**Update a receiver that refuses metrics it doesn't know before the relays.** If it answers `400`,
+the relay drops the whole batch, bytes included.
 
 A session's `reason` is `closed` (ended normally), `dropped` (connection lost), `refused` (its
 key left the set), `upgrade_failed` (a WebTransport session admitted whose upgrade then
